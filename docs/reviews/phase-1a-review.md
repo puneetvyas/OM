@@ -5,8 +5,9 @@
 - **Round 1 + 2 Commit:** `e61b949` (`phase-1a: apply round 1 and round 2 review fixes`)
 - **Round 3 Commit:** `1a60ade` (`phase-1a: apply round 3 review fixes`)
 - **Round 4 Commit:** `a630b31` (`phase-1a: apply round 4 review fixes`)
+- **Round 5 Commit:** `b31b9c1` (`phase-1a: apply round 5 review fixes`)
 - **Date:** 2026-12-27
-- **Status:** Rounds 1–5 all resolved & verified (`26/26` active tests + 1 ignored Keychain test, `cargo fmt --check`, and `cargo clippy --all-targets -- -D warnings` clean)
+- **Status:** Rounds 1–6 all resolved & verified (`27/27` active tests + 1 ignored Keychain test, `cargo fmt --check`, and `cargo clippy --all-targets -- -D warnings` clean)
 
 ---
 
@@ -49,14 +50,14 @@
 - **On-disk SQLite reopen & crash-boot recovery test:** `ledger::tests::on_disk_reopen_preserves_halt_version_submitted_utc_and_anchor` verifies WAL persistence, `is_halted`, `version`, `submitted_utc`, `Submitting → Unknown` boot promotion, and file-backed audit anchor across close/reopen.
 - **Native macOS Keychain live test:** `keychain::tests::macos_native_keychain_round_trip_with_special_chars` verifies add, read, overwrite (`SecItemUpdate`), delete, and lossless round-trip of quotes, backslashes, and newlines against Login Keychain.
 
-### Verification Results (Post–Round 5)
+### Verification Results (Post–Round 6)
 
 ```text
 cargo fmt --all -- --check                              -> OK
 cargo clippy --offline --all-targets -- -D warnings     -> OK (0 warnings)
 cargo test --offline
   om-domain:  17 passed; 0 failed
-  om-storage:  9 passed; 0 failed (1 ignored: requires unlocked Login Keychain)
+  om-storage: 10 passed; 0 failed (1 ignored: requires unlocked Login Keychain)
 ```
 
 ---
@@ -120,3 +121,13 @@ cargo test --offline
 | **R5-5** | **Open Item** | `om-storage` Audit Log | Wiping the entire `audit_log` table AND deleting the external anchor file still opened cleanly on a DB containing ledger rows. | Added `has_any_ledger_rows` check across `accounts`, `orders`, `order_events`, `fills`, and `risk_decisions`; `Ledger::open`, `operator_recover_missing_anchor`, `sync_anchor`, and `verify_audit_chain` now reject `entries_checked == 0` whenever any ledger table has rows. | `crates/om-storage/src/ledger.rs` · `round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor` |
 | **R5-6** | **Open Item** | `om-storage` Audit Log | `operator_recover_missing_anchor` re-anchored without writing an audit trail row. | Updated `operator_recover_missing_anchor` to require a non-empty `operator_note` + `now_utc`, append an `AUDIT_ANCHOR_RECOVERED` entry to `audit_log`, and sign the new anchor at that entry. | `crates/om-storage/src/ledger.rs` · `round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor` |
 | **R5-7** | **Open Item** | `om-storage` Ledger | No query existed for orders with missing trades (`filled_quantity > SUM(fills.qty)`) needed by the Phase 1B reconciliation loop. | Added `OrderFillShortfall` and `Ledger::find_orders_with_fill_shortfall()` returning orders ordered oldest-first with `recorded_fills_qty` and `missing_qty`. Verified against multi-trade full and IOC partial-cancel cases. | `crates/om-storage/src/ledger.rs`, `lib.rs` · `round3_multi_trade_fills_for_full_and_ioc_partial_cancel_and_overfill_guard` |
+
+---
+
+## 8. Round 6 Review Findings & Resolutions
+
+| # | Severity | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- | --- |
+| **R6-1** | **Must Fix** | `om-domain` Order FSM | `100 → PendingReplace(120) → TradeFill(100) → stale ClosedPartialCancelled(90)` compared `90 >= 100` before merging fills, producing invalid terminal `PartiallyCancelled` with `100/100`. | Rejects any `ClosedPartialCancelled` where `cumulative_filled < self.filled_quantity` with `TransitionOutcome::AnomalyRequireHalt` before terminalizing or mutating the order (routing contradictory/stale closes to reconciliation). Added regression tests for both pending-replace (`100→120, fill 100, cancel 90`) and plain (`fill 60, cancel 40`) cases. | `crates/om-domain/src/order.rs` · `blocker_3_fills_racing_with_qty_increase_replace` |
+| **R6-2** | **Must Fix** | `om-storage` Audit Log | `verify_audit_chain()` lacked the active-session `expected_head` check added to `sync_anchor()` in Round 5, accepting a deleted tail row when the external anchor was behind. | Centralized audit validation into `validate_audit_integrity` shared by `Ledger::open`, `operator_recover_missing_anchor`, `verify_audit_chain`, and `sync_anchor`. Both `verify_audit_chain()` and `sync_anchor()` now consistently enforce HMAC chain, external anchor, non-wiped ledger invariant, `integrity_failed`, and `expected_head`. | `crates/om-storage/src/ledger.rs` · `round5_sync_anchor_rejects_tail_deletion_when_anchor_is_behind_expected_head` |
+| **R6-3** | **Must Fix** | `om-storage` Audit Log | Malformed anchor JSON returned `StorageError::Anchor` before latching `integrity_failed`, allowing subsequent ordinary writes to overwrite corruption evidence. | Split `AuditAnchorStore` errors into typed `AnchorStoreError::{Io, Malformed}`. `Malformed` maps to `StorageError::AuditIntegrity` and latches `integrity_failed` in `sync_anchor()` and pre-write `ensure_writable_integrity()` (blocking later writes and preserving the corrupted anchor untouched), while transient `Io` errors still return `StorageError::Anchor` without false-latching. | `crates/om-storage/src/audit.rs`, `ledger.rs`, `lib.rs` · `round6_corrupted_anchor_latches_integrity_failure_and_blocks_overwrite` |

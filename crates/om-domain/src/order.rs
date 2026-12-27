@@ -955,13 +955,26 @@ impl Order {
                         order_qty: max_qty,
                     });
                 }
+                // R6-1: A terminal partial-cancel reporting fewer cumulative fills than already recorded
+                // contradicts monotonic broker fills and could produce an invalid terminal state (e.g. 100/100).
+                // Refuse to terminalize and route to anomaly/reconciliation instead.
+                if cumulative_filled < self.filled_quantity {
+                    return Ok(TransitionOutcome::AnomalyRequireHalt {
+                        reason: format!(
+                            "ClosedPartialCancelled reported cumulative_filled={cumulative_filled} < recorded filled_quantity={} (contradictory/stale close requires reconciliation)",
+                            self.filled_quantity
+                        ),
+                    });
+                }
                 self.broker_order_id = Some(broker_order_id);
-                // R4-2 / R5: if fills reached or exceeded original qty via an in-flight qty-increase replace,
-                // reconcile `quantity` BEFORE clearing `in_flight` so `0 < filled_quantity < quantity` holds strictly!
+                // R4-2 / R5 / R6-1: `cumulative_filled >= self.filled_quantity` and `0 < cumulative_filled < max_qty`,
+                // so reconciling `quantity = max_qty` whenever `cumulative_filled >= self.quantity` guarantees
+                // `0 < filled_quantity < quantity` strictly.
                 if cumulative_filled >= self.quantity {
                     self.quantity = max_qty;
                 }
-                self.filled_quantity = self.filled_quantity.max(cumulative_filled);
+                self.filled_quantity = cumulative_filled;
+                debug_assert!(self.filled_quantity > 0 && self.filled_quantity < self.quantity);
                 self.state = OrderState::PartiallyCancelled;
                 self.in_flight.clear_all();
                 self.cancel_requested = false;
@@ -1490,6 +1503,77 @@ mod tests {
         assert_eq!(o_pc_exact.quantity, 120);
         assert_eq!(o_pc_exact.filled_quantity, 100);
         assert!(o_pc_exact.filled_quantity < o_pc_exact.quantity);
+
+        // R6-1: 100 -> PendingReplace(120) -> TradeFill(100) -> stale ClosedPartialCancelled(90)
+        // MUST NOT terminalize into invalid 100/100 PartiallyCancelled; must return AnomalyRequireHalt!
+        let mut o_stale_pc = order_in_state(OrderState::Acknowledged);
+        o_stale_pc
+            .apply(
+                OrderEvent::RequestReplace {
+                    new_price: None,
+                    new_trigger_price: None,
+                    new_qty: Some(120),
+                    reserved_exposure: Money::from_str_exact("180000").unwrap(),
+                    max_modifications: 25,
+                },
+                now,
+            )
+            .unwrap();
+        o_stale_pc
+            .apply(
+                OrderEvent::TradeFill {
+                    broker_order_id: "B-1".into(),
+                    cumulative_filled: 100,
+                },
+                now,
+            )
+            .unwrap();
+        let r6_outcome = o_stale_pc
+            .apply(
+                OrderEvent::ClosedPartialCancelled {
+                    broker_order_id: "B-1".into(),
+                    cumulative_filled: 90,
+                    reason: "stale partial cancel".into(),
+                },
+                now,
+            )
+            .unwrap();
+        assert!(matches!(
+            r6_outcome,
+            TransitionOutcome::AnomalyRequireHalt { .. }
+        ));
+        assert_eq!(o_stale_pc.state, OrderState::PartiallyFilled);
+        assert_eq!(o_stale_pc.quantity, 100);
+        assert_eq!(o_stale_pc.filled_quantity, 100);
+        assert!(o_stale_pc.in_flight.pending_replace.is_some());
+
+        // Also reject contradictory stale ClosedPartialCancelled without a pending replace (60 filled, cancel says 40).
+        let mut o_stale_no_rep = order_in_state(OrderState::Acknowledged);
+        o_stale_no_rep
+            .apply(
+                OrderEvent::TradeFill {
+                    broker_order_id: "B-1".into(),
+                    cumulative_filled: 60,
+                },
+                now,
+            )
+            .unwrap();
+        let r6_no_rep = o_stale_no_rep
+            .apply(
+                OrderEvent::ClosedPartialCancelled {
+                    broker_order_id: "B-1".into(),
+                    cumulative_filled: 40,
+                    reason: "stale close".into(),
+                },
+                now,
+            )
+            .unwrap();
+        assert!(matches!(
+            r6_no_rep,
+            TransitionOutcome::AnomalyRequireHalt { .. }
+        ));
+        assert_eq!(o_stale_no_rep.state, OrderState::PartiallyFilled);
+        assert_eq!(o_stale_no_rep.filled_quantity, 60);
 
         // Case B: Fill of 110 arrives BEFORE ReplaceAccepted for 100 -> 120!
         let mut o2 = order_in_state(OrderState::Acknowledged);

@@ -4,8 +4,8 @@ pub mod ledger;
 pub mod migrations;
 
 pub use audit::{
-    AuditAnchor, AuditAnchorStore, AuditEntry, AuditError, AuditVerification, FileAuditAnchor,
-    InMemoryAuditAnchor,
+    AnchorStoreError, AuditAnchor, AuditAnchorStore, AuditEntry, AuditError, AuditVerification,
+    FileAuditAnchor, InMemoryAuditAnchor,
 };
 pub use keychain::{
     InMemorySecretStore, KeychainError, MacOsKeychainStore, SecretStore, SecretString,

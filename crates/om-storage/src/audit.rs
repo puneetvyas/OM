@@ -44,9 +44,20 @@ impl AuditAnchor {
     }
 }
 
+/// Distinguishes transient storage/I/O failures from corrupted/malformed anchor contents (R6-3).
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum AnchorStoreError {
+    /// Transient storage / I/O failure (e.g., disk full, permissions, lock error).
+    #[error("anchor I/O error: {0}")]
+    Io(String),
+    /// Anchor exists on disk/store, but its contents are malformed/corrupted (fail-closed integrity error).
+    #[error("external audit anchor malformed/corrupted: {0}")]
+    Malformed(String),
+}
+
 pub trait AuditAnchorStore: Send + Sync {
-    fn save_anchor(&self, anchor: &AuditAnchor) -> Result<(), String>;
-    fn load_anchor(&self) -> Result<Option<AuditAnchor>, String>;
+    fn save_anchor(&self, anchor: &AuditAnchor) -> Result<(), AnchorStoreError>;
+    fn load_anchor(&self) -> Result<Option<AuditAnchor>, AnchorStoreError>;
 }
 
 /// Atomic file-backed anchor stored outside SQLite (e.g., `~/.om/audit.anchor`).
@@ -61,20 +72,23 @@ impl FileAuditAnchor {
 }
 
 impl AuditAnchorStore for FileAuditAnchor {
-    fn save_anchor(&self, anchor: &AuditAnchor) -> Result<(), String> {
-        let json = serde_json::to_string_pretty(anchor).map_err(|e| e.to_string())?;
+    fn save_anchor(&self, anchor: &AuditAnchor) -> Result<(), AnchorStoreError> {
+        let json = serde_json::to_string_pretty(anchor)
+            .map_err(|e| AnchorStoreError::Io(e.to_string()))?;
         let tmp = self.path.with_extension("anchor.tmp");
-        std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, json).map_err(|e| AnchorStoreError::Io(e.to_string()))?;
+        std::fs::rename(&tmp, &self.path).map_err(|e| AnchorStoreError::Io(e.to_string()))?;
         Ok(())
     }
 
-    fn load_anchor(&self) -> Result<Option<AuditAnchor>, String> {
+    fn load_anchor(&self) -> Result<Option<AuditAnchor>, AnchorStoreError> {
         if !self.path.exists() {
             return Ok(None);
         }
-        let raw = std::fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
-        let anchor: AuditAnchor = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let raw =
+            std::fs::read_to_string(&self.path).map_err(|e| AnchorStoreError::Io(e.to_string()))?;
+        let anchor: AuditAnchor =
+            serde_json::from_str(&raw).map_err(|e| AnchorStoreError::Malformed(e.to_string()))?;
         Ok(Some(anchor))
     }
 }
@@ -86,19 +100,19 @@ pub struct InMemoryAuditAnchor {
 }
 
 impl AuditAnchorStore for InMemoryAuditAnchor {
-    fn save_anchor(&self, anchor: &AuditAnchor) -> Result<(), String> {
+    fn save_anchor(&self, anchor: &AuditAnchor) -> Result<(), AnchorStoreError> {
         *self
             .inner
             .write()
-            .map_err(|_| "lock poisoned".to_string())? = Some(anchor.clone());
+            .map_err(|_| AnchorStoreError::Io("lock poisoned".to_string()))? = Some(anchor.clone());
         Ok(())
     }
 
-    fn load_anchor(&self) -> Result<Option<AuditAnchor>, String> {
+    fn load_anchor(&self) -> Result<Option<AuditAnchor>, AnchorStoreError> {
         Ok(self
             .inner
             .read()
-            .map_err(|_| "lock poisoned".to_string())?
+            .map_err(|_| AnchorStoreError::Io("lock poisoned".to_string()))?
             .clone())
     }
 }
