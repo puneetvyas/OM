@@ -1,0 +1,26 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+
+# Local runtime state & secrets (never commit!)
+.om/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.parquet
+.env
+.env.*
+
+# macOS & Editor junk
+.DS_Store
+.vscode/
+.idea/
+
+# Frontend / Python (upcoming phases)
+desktop/node_modules/
+desktop/dist/
+desktop/src-tauri/target/
+strategies/.venv/
+__pycache__/
+*.pyc

@@ -1,0 +1,160 @@
+use rusqlite::Connection;
+
+const MIGRATION_001_INIT: &str = r#"
+CREATE TABLE IF NOT EXISTS schema_migrations (
+    version     INTEGER PRIMARY KEY,
+    applied_utc TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS accounts (
+    account_id      TEXT PRIMARY KEY,
+    label           TEXT NOT NULL,
+    color_hex       TEXT NOT NULL,
+    mode_default    TEXT NOT NULL CHECK (mode_default IN ('paper', 'live')),
+    bod_capital_dec TEXT NOT NULL,
+    is_halted       INTEGER NOT NULL DEFAULT 0 CHECK (is_halted IN (0, 1)),
+    halt_reason     TEXT,
+    updated_utc     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS instruments (
+    instrument_token INTEGER NOT NULL,
+    valid_date       TEXT NOT NULL,
+    exchange         TEXT NOT NULL,
+    tradingsymbol    TEXT NOT NULL,
+    name             TEXT,
+    expiry           TEXT,
+    strike_dec       TEXT,
+    lot_size         INTEGER NOT NULL,
+    tick_size_dec    TEXT NOT NULL,
+    PRIMARY KEY (instrument_token, valid_date)
+);
+
+CREATE TABLE IF NOT EXISTS strategy_versions (
+    strategy_id      TEXT NOT NULL,
+    version          TEXT NOT NULL,
+    code_fingerprint TEXT NOT NULL,
+    settings_json    TEXT NOT NULL,
+    approved_live    INTEGER NOT NULL DEFAULT 0,
+    paper_summary    TEXT,
+    created_utc      TEXT NOT NULL,
+    PRIMARY KEY (strategy_id, version)
+);
+
+CREATE TABLE IF NOT EXISTS orders (
+    internal_id        TEXT PRIMARY KEY,
+    parent_internal_id TEXT,
+    request_id         TEXT,
+    client_tag         TEXT NOT NULL UNIQUE,
+    broker_order_id    TEXT,
+    account_id         TEXT NOT NULL REFERENCES accounts(account_id),
+    mode               TEXT NOT NULL CHECK (mode IN ('paper', 'live')),
+    source_json        TEXT NOT NULL,
+    role               TEXT NOT NULL,
+    exchange           TEXT NOT NULL,
+    tradingsymbol      TEXT NOT NULL,
+    instrument_token   INTEGER NOT NULL,
+    side               TEXT NOT NULL,
+    product            TEXT NOT NULL,
+    order_type         TEXT NOT NULL,
+    validity_json      TEXT NOT NULL,
+    quantity           INTEGER NOT NULL,
+    filled_quantity    INTEGER NOT NULL DEFAULT 0,
+    price_dec          TEXT,
+    trigger_price_dec  TEXT,
+    mkt_prot_json      TEXT,
+    state              TEXT NOT NULL,
+    pending_op_json    TEXT NOT NULL,
+    cancel_requested   INTEGER NOT NULL DEFAULT 0 CHECK (cancel_requested IN (0, 1)),
+    mod_count          INTEGER NOT NULL DEFAULT 0,
+    broker_sub_status  TEXT,
+    reject_plain       TEXT,
+    reject_raw         TEXT,
+    created_utc        TEXT NOT NULL,
+    updated_utc        TEXT NOT NULL,
+    UNIQUE (account_id, request_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_orders_broker_id ON orders(broker_order_id);
+CREATE INDEX IF NOT EXISTS idx_orders_state ON orders(account_id, state);
+
+CREATE TABLE IF NOT EXISTS order_events (
+    event_id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    internal_id  TEXT NOT NULL REFERENCES orders(internal_id),
+    from_state   TEXT,
+    to_state     TEXT NOT NULL,
+    event_label  TEXT NOT NULL,
+    detail_json  TEXT NOT NULL,
+    created_utc  TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS fills (
+    fill_id            TEXT PRIMARY KEY,
+    internal_id        TEXT NOT NULL REFERENCES orders(internal_id),
+    broker_order_id    TEXT NOT NULL,
+    broker_trade_id    TEXT NOT NULL,
+    qty                INTEGER NOT NULL,
+    price_dec          TEXT NOT NULL,
+    est_charges_dec    TEXT NOT NULL,
+    actual_charges_dec TEXT,
+    filled_utc         TEXT NOT NULL,
+    UNIQUE (broker_order_id, broker_trade_id)
+);
+
+CREATE TABLE IF NOT EXISTS position_snapshots (
+    snapshot_id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id     TEXT NOT NULL REFERENCES accounts(account_id),
+    mode           TEXT NOT NULL,
+    instrument_token INTEGER NOT NULL,
+    exchange       TEXT NOT NULL,
+    tradingsymbol  TEXT NOT NULL,
+    product        TEXT NOT NULL,
+    quantity       INTEGER NOT NULL,
+    avg_price_dec  TEXT NOT NULL,
+    captured_utc   TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS risk_decisions (
+    decision_id    TEXT PRIMARY KEY,
+    internal_id    TEXT NOT NULL REFERENCES orders(internal_id),
+    result         TEXT NOT NULL CHECK (result IN ('PASS', 'WARN', 'BLOCK')),
+    rules_json     TEXT NOT NULL,
+    snapshot_json  TEXT NOT NULL,
+    override_note  TEXT,
+    decided_utc    TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    seq          INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type   TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    prev_hash    TEXT NOT NULL,
+    entry_hash   TEXT NOT NULL,
+    created_utc  TEXT NOT NULL
+);
+"#;
+
+pub fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "synchronous", "FULL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.pragma_update(None, "busy_timeout", 5000)?;
+    Ok(())
+}
+
+pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
+    configure_connection(conn)?;
+    conn.execute_batch(MIGRATION_001_INIT)?;
+    let already_applied: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM schema_migrations WHERE version = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    if already_applied == 0 {
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_utc) VALUES (1, ?1)",
+            [chrono::Utc::now().to_rfc3339()],
+        )?;
+    }
+    Ok(())
+}

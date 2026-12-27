@@ -22,12 +22,12 @@ Tracks settled architectural decisions, pending owner decisions, and Zerodha API
 
 ---
 
-## 2. Pending Owner Decisions (Sign-off Before Build)
+## 2. Owner Decisions (Signed Off — Dec 27, 2026)
 
-- [ ] **OD-1 · Static IP Hosting:** Home/office static IP (local machine for R1–R2) or private server from the start? *(Required before R2 live orders; R1 paper mode runs locally without a static IP.)*
-- [ ] **OD-2 · Target Scope:** Confirm v1 stays strictly personal + immediate family (no multi-tenant / commercial features).
-- [ ] **OD-3 · Initial Markets Priority:** Equity, NSE index options, MCX commodities, or all segments enabled in R1?
-- [ ] **OD-4 · Opening Risk Limits:** Approve or adjust the proposed starting limits:
+- [x] **OD-1 · Static IP Hosting:** Local machine for R1–R2 (paper mode requires no static IP); private server support planned for R3 unattended strategies.
+- [x] **OD-2 · Target Scope:** Strictly personal & immediate family for v1 (no multi-tenant / commercial features).
+- [x] **OD-3 · Initial Markets Priority:** All Zerodha segments modeled cleanly from R1 (`NSE`, `BSE`, `NFO`, `CDS`, `MCX`), starting with paper trading & monitoring.
+- [x] **OD-4 · Opening Risk Limits:** Approved proposed defaults (stored in `config/defaults.toml`):
   - Order size: `10%` of start-of-day capital (`RSK-1`)
   - Limit price band: `3%` equity / `20%` options (`RSK-2`)
   - Risk-to-stop per trade: `1%` of capital (`RSK-3`)
@@ -37,8 +37,8 @@ Tracks settled architectural decisions, pending owner decisions, and Zerodha API
   - Duplicate order window: `3 s` (`RSK-7`)
   - Internal order rate cap: `8/s`, `1,000/day` (`RSK-8`, `RSK-9`)
   - Stale price threshold: `5 s` (`RSK-10`)
-- [ ] **OD-5 · Data Retention:** Confirm `8 years` ledger/audit retention with accountant (`30 days` default for raw ticks).
-- [ ] **OD-6 · Tech Stack Confirmation:** Confirm **Rust + Tauri/TypeScript + SQLite + DuckDB/Parquet** (and verify local Rust/Node toolchains).
+- [x] **OD-5 · Data Retention:** `8 years` ledger/audit retention (to confirm with accountant before R2 live); `30 days` default for raw ticks.
+- [x] **OD-6 · Tech Stack Confirmation:** Approved **Rust (`om-core`, `tt`) + Tauri/TypeScript + SQLite + DuckDB/Parquet + Python strategies**.
 
 ---
 

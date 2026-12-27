@@ -1,0 +1,47 @@
+# OM — Default Configuration (Phase 1A)
+# All broker/regulatory limits are stored here because Zerodha/SEBI rules evolve.
+# Tightening any risk limit applies immediately; loosening queues for next trading day.
+
+[general]
+default_mode = "paper"              # CLI-2: Paper mode is default on new installs
+display_timezone = "Asia/Kolkata"   # UTC persisted internally, IST displayed
+ledger_retention_years = 8          # OD-5: Proposed 8-year ledger/audit retention
+tick_retention_days = 30            # Default rolling retention for raw ticks
+
+[broker.zerodha_limits]
+max_orders_per_sec = 10             # SEBI retail algo / Zerodha hard ceiling
+max_orders_per_min = 400
+max_orders_per_day = 5000           # Verify Z-3 before R2 live
+max_modifications_per_order = 25    # Hard cap per order
+modification_warn_at = 20           # Warn trader before hitting cap
+max_quote_requests_per_sec = 1
+max_historical_requests_per_sec = 3
+max_other_requests_per_sec = 10
+max_ws_instruments_per_conn = 3000
+max_ws_connections_per_key = 3
+token_expiry_ist = "06:00"
+default_market_protection_pct = "auto" # Never zero
+
+[risk]
+max_order_size_pct_capital = "10.0"          # RSK-1: equity notional / F&O margin
+max_limit_band_equity_pct = "3.0"            # RSK-2: warn + confirm
+max_limit_band_options_pct = "20.0"          # RSK-2: warn + confirm
+max_risk_to_stop_pct_capital = "1.0"         # RSK-3: block
+max_daily_loss_pct_capital = "3.0"           # RSK-4: block new risk, allow exits, auto-Halt
+max_margin_utilisation_pct = "80.0"          # RSK-5: block new risk, allow exits
+max_single_underlying_pct_capital = "25.0"   # RSK-6: block
+duplicate_order_window_secs = 3              # RSK-7: confirm manual / block auto
+internal_max_orders_per_sec = 8              # RSK-8: below Zerodha's 10/s, exits first
+queue_ttl_secs = 5                           # RSK-8: drop stale queued orders at dequeue
+internal_max_orders_per_day = 1000           # RSK-9: block new risk, allow exits
+stale_price_threshold_secs = 5               # RSK-10: block auto & market orders
+consecutive_reject_halt_threshold = 5        # STP-4: auto-Halt after consecutive broker rejects
+unknown_escalation_secs = 30                 # ADR-10: escalate non-terminally to Symbol Held
+restricted_symbols = []                      # RSK-11
+restricted_products = []                     # RSK-11
+
+[operations]
+clock_warn_drift_ms = 500                    # NFR-8
+clock_halt_automation_drift_ms = 2000        # NFR-8
+reconcile_open_orders_interval_secs = 60     # INT-4
+idle_lock_minutes = 15                       # SEC-2
