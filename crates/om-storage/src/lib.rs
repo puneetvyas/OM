@@ -11,6 +11,6 @@ pub use keychain::{
     InMemorySecretStore, KeychainError, MacOsKeychainStore, SecretStore, SecretString,
 };
 pub use ledger::{
-    AccountRecord, FillCompleteness, FillRecord, FillWriteOutcome, Ledger, RiskDecisionRecord,
-    StorageError, WriteOutcome,
+    AccountRecord, FillCompleteness, FillRecord, FillWriteOutcome, Ledger, OrderFillShortfall,
+    RiskDecisionRecord, StorageError, WriteOutcome,
 };

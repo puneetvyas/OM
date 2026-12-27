@@ -956,9 +956,9 @@ impl Order {
                     });
                 }
                 self.broker_order_id = Some(broker_order_id);
-                // R4-2: if fills exceeded original qty via an in-flight qty-increase replace,
-                // reconcile `quantity` BEFORE clearing `in_flight` so `filled_quantity <= quantity` holds!
-                if cumulative_filled > self.quantity {
+                // R4-2 / R5: if fills reached or exceeded original qty via an in-flight qty-increase replace,
+                // reconcile `quantity` BEFORE clearing `in_flight` so `0 < filled_quantity < quantity` holds strictly!
+                if cumulative_filled >= self.quantity {
                     self.quantity = max_qty;
                 }
                 self.filled_quantity = self.filled_quantity.max(cumulative_filled);
@@ -1459,8 +1459,37 @@ mod tests {
         assert_eq!(o_pc.state, OrderState::PartiallyCancelled);
         assert_eq!(o_pc.quantity, 120);
         assert_eq!(o_pc.filled_quantity, 110);
-        assert!(o_pc.filled_quantity <= o_pc.quantity);
+        assert!(o_pc.filled_quantity < o_pc.quantity);
         assert_eq!(o_pc.max_remaining_quantity(), 0);
+
+        // R5 boundary: 100 -> PendingReplace(120) -> ClosedPartialCancelled(exactly 100) must also promote qty to 120!
+        let mut o_pc_exact = order_in_state(OrderState::Acknowledged);
+        o_pc_exact
+            .apply(
+                OrderEvent::RequestReplace {
+                    new_price: None,
+                    new_trigger_price: None,
+                    new_qty: Some(120),
+                    reserved_exposure: Money::from_str_exact("180000").unwrap(),
+                    max_modifications: 25,
+                },
+                now,
+            )
+            .unwrap();
+        o_pc_exact
+            .apply(
+                OrderEvent::ClosedPartialCancelled {
+                    broker_order_id: "B-1".into(),
+                    cumulative_filled: 100,
+                    reason: "cancelled remaining 20".into(),
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(o_pc_exact.state, OrderState::PartiallyCancelled);
+        assert_eq!(o_pc_exact.quantity, 120);
+        assert_eq!(o_pc_exact.filled_quantity, 100);
+        assert!(o_pc_exact.filled_quantity < o_pc_exact.quantity);
 
         // Case B: Fill of 110 arrives BEFORE ReplaceAccepted for 100 -> 120!
         let mut o2 = order_in_state(OrderState::Acknowledged);

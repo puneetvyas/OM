@@ -4,8 +4,9 @@
 - **Baseline Commit:** `e3832a4` (`phase-1a: baseline om-domain and om-storage before review fixes`)
 - **Round 1 + 2 Commit:** `e61b949` (`phase-1a: apply round 1 and round 2 review fixes`)
 - **Round 3 Commit:** `1a60ade` (`phase-1a: apply round 3 review fixes`)
+- **Round 4 Commit:** `a630b31` (`phase-1a: apply round 4 review fixes`)
 - **Date:** 2026-12-27
-- **Status:** Rounds 1–4 all resolved & verified (`25/25` tests, `cargo fmt --check`, and `cargo clippy --all-targets -- -D warnings` clean)
+- **Status:** Rounds 1–5 all resolved & verified (`26/26` active tests + 1 ignored Keychain test, `cargo fmt --check`, and `cargo clippy --all-targets -- -D warnings` clean)
 
 ---
 
@@ -48,14 +49,14 @@
 - **On-disk SQLite reopen & crash-boot recovery test:** `ledger::tests::on_disk_reopen_preserves_halt_version_submitted_utc_and_anchor` verifies WAL persistence, `is_halted`, `version`, `submitted_utc`, `Submitting → Unknown` boot promotion, and file-backed audit anchor across close/reopen.
 - **Native macOS Keychain live test:** `keychain::tests::macos_native_keychain_round_trip_with_special_chars` verifies add, read, overwrite (`SecItemUpdate`), delete, and lossless round-trip of quotes, backslashes, and newlines against Login Keychain.
 
-### Verification Results (Post–Round 3)
+### Verification Results (Post–Round 5)
 
 ```text
 cargo fmt --all -- --check                              -> OK
 cargo clippy --offline --all-targets -- -D warnings     -> OK (0 warnings)
 cargo test --offline
   om-domain:  17 passed; 0 failed
-  om-storage:  8 passed; 0 failed (1 ignored: requires unlocked Login Keychain)
+  om-storage:  9 passed; 0 failed (1 ignored: requires unlocked Login Keychain)
 ```
 
 ---
@@ -105,3 +106,17 @@ cargo test --offline
 | **R4-2** | **Blocker** | `om-domain` Order FSM | `100 → PendingReplace(120) → ClosedPartialCancelled(110)` cleared `in_flight` while leaving `quantity = 100`, violating `filled_quantity <= quantity`. | Reconciles `self.quantity = max_qty` whenever `cumulative_filled > self.quantity` before clearing `in_flight` in `ClosedPartialCancelled`. Added regression test. | `crates/om-domain/src/order.rs` · `blocker_3_fills_racing_with_qty_increase_replace` |
 | **R4-3** | **Should Fix** | `om-storage` Audit Log | During an active session, ordinary writes could still append and advance the external anchor without verifying that the DB head matched the expected head. | Tracked `expected_head: Option<(i64, String)>` on `Ledger` and replaced `append_entry` with `audit::append_entry_checked`, verifying `(seq, entry_hash)` continuity inside every write transaction and failing closed (rolling back without touching the anchor) on divergence. | `crates/om-storage/src/audit.rs`, `ledger.rs` · `round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor` |
 | **R4-4** | **Should Fix** | `om-domain` Order FSM | `remaining_quantity()` returned `0` for `100` filled while a `100 → 120` replacement was pending, understating open exposure by `20`. | Added explicit `Order::max_remaining_quantity()` returning `effective_max_quantity().saturating_sub(filled_quantity)` for risk consumers (0 once terminal). Added regression test. | `crates/om-domain/src/order.rs` · `blocker_3_fills_racing_with_qty_increase_replace` |
+
+---
+
+## 7. Round 5 Review Findings & Resolutions
+
+| # | Severity | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- | --- |
+| **R5-1** | **Must Fix** | `om-storage` Ledger | `R4-1` compared persisted and incoming fill prices as raw text (`"1499.50"` vs `"1499.5"`), causing false-alarm `ConflictingDuplicateFill` errors when Kite JSON trailing zeros differed. | Parsed `price_dec` via `Price::from_str_exact` and compared numerically (`Price`/`Decimal` equality) on duplicate fill conflict. Added `"1499.50"` vs `"1499.5"` replay regression test. | `crates/om-storage/src/ledger.rs` · `round3_multi_trade_fills_for_full_and_ioc_partial_cancel_and_overfill_guard` |
+| **R5-2** | **Should Fix** | `om-domain` Order FSM | `R4-2` boundary check used `>` instead of `>=`: `100 → PendingReplace(120) → ClosedPartialCancelled(100)` left `PartiallyCancelled` with `100/100` filled instead of `100/120`, violating `filled < quantity`. | Changed boundary condition to `cumulative_filled >= self.quantity` (only reachable at `100` when a quantity increase is pending). Added regression test asserting `quantity == 120`, `filled_quantity == 100`. | `crates/om-domain/src/order.rs` · `blocker_3_fills_racing_with_qty_increase_replace` |
+| **R5-3** | **Should Fix** | `om-storage` Ledger | Once mid-session audit divergence blocked `set_account_halted`, `is_account_halted()` still returned `false`, leaving the account looking tradable. | Added fail-closed `integrity_failed: bool` (`is_integrity_failed()`) on `Ledger`, latched on any `AuditIntegrity` write or `sync_anchor` error; subsequent writes/syncs fail closed and `is_account_halted()` returns `Ok(true)`. | `crates/om-storage/src/ledger.rs` · `round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor` |
+| **R5-4** | **Should Fix** | `om-storage` Audit Log | `sync_anchor()` verified DB chain against the older anchor file without comparing the DB head to active-session `expected_head`, missing tail deletion (e.g. row 3 of 3) when the anchor was behind at row 1. | `sync_anchor()` now compares `audit::latest_entry` against `self.expected_head`; any mismatch sets `integrity_failed = true` and fails closed without advancing the anchor. | `crates/om-storage/src/ledger.rs` · `round5_sync_anchor_rejects_tail_deletion_when_anchor_is_behind_expected_head` |
+| **R5-5** | **Open Item** | `om-storage` Audit Log | Wiping the entire `audit_log` table AND deleting the external anchor file still opened cleanly on a DB containing ledger rows. | Added `has_any_ledger_rows` check across `accounts`, `orders`, `order_events`, `fills`, and `risk_decisions`; `Ledger::open`, `operator_recover_missing_anchor`, `sync_anchor`, and `verify_audit_chain` now reject `entries_checked == 0` whenever any ledger table has rows. | `crates/om-storage/src/ledger.rs` · `round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor` |
+| **R5-6** | **Open Item** | `om-storage` Audit Log | `operator_recover_missing_anchor` re-anchored without writing an audit trail row. | Updated `operator_recover_missing_anchor` to require a non-empty `operator_note` + `now_utc`, append an `AUDIT_ANCHOR_RECOVERED` entry to `audit_log`, and sign the new anchor at that entry. | `crates/om-storage/src/ledger.rs` · `round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor` |
+| **R5-7** | **Open Item** | `om-storage` Ledger | No query existed for orders with missing trades (`filled_quantity > SUM(fills.qty)`) needed by the Phase 1B reconciliation loop. | Added `OrderFillShortfall` and `Ledger::find_orders_with_fill_shortfall()` returning orders ordered oldest-first with `recorded_fills_qty` and `missing_qty`. Verified against multi-trade full and IOC partial-cancel cases. | `crates/om-storage/src/ledger.rs`, `lib.rs` · `round3_multi_trade_fills_for_full_and_ioc_partial_cancel_and_overfill_guard` |
