@@ -29,13 +29,15 @@ pub enum StorageError {
     },
     #[error("fill does not match order: {0}")]
     FillOrderMismatch(String),
-    #[error("sum of fills ({fills_sum}) disagrees with order.filled_quantity ({order_filled})")]
-    FillQuantityMismatch { fills_sum: u64, order_filled: u64 },
+    #[error("sum of fills ({fills_sum}) exceeds order.filled_quantity ({order_filled})")]
+    FillQuantityExceedsOrder { fills_sum: u64, order_filled: u64 },
+    #[error("audit integrity check failed: {0}")]
+    AuditIntegrity(String),
     #[error("audit anchor persistence failed: {0}")]
     Anchor(String),
 }
 
-/// Outcome of a committed ledger write (Should Fix #6).
+/// Outcome of a committed ledger write.
 ///
 /// Separates a successful SQLite commit from an external anchor I/O error so callers NEVER
 /// mistake a committed DB write for a failed transaction or retry a duplicate insert.
@@ -45,9 +47,22 @@ pub enum WriteOutcome {
     CommittedAnchorPending { anchor_error: String },
 }
 
+/// Whether recorded `fills` rows account for all of `order.filled_quantity` yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FillCompleteness {
+    /// `SUM(fills.qty) == order.filled_quantity`.
+    Complete,
+    /// Valid trade saved, but remaining individual trades from `GET /trades` have not all arrived yet.
+    /// Reconciliation flags an unresolved shortfall as a mismatch.
+    Incomplete { missing: u64 },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FillWriteOutcome {
-    Applied(WriteOutcome),
+    Applied {
+        write: WriteOutcome,
+        fills: FillCompleteness,
+    },
     DuplicateIgnored,
 }
 
@@ -92,11 +107,17 @@ pub struct Ledger {
     conn: Connection,
     audit_hmac_key: SecretString,
     audit_anchor: Option<Box<dyn AuditAnchorStore>>,
+    /// Tracks whether an anchor has ever been persisted (prevents deleted anchor auto-recovery).
+    anchor_ever_persisted: bool,
 }
 
 impl Ledger {
-    /// Production constructor: requires BOTH an HMAC key (from OS Keychain) and an external anchor store
-    /// so an unkeyed or unanchored write can never corrupt a production audit chain (Should Fix #5).
+    /// Production constructor: requires BOTH an HMAC key (from OS Keychain) and an external anchor store,
+    /// and **verifies the existing audit chain + signed anchor BEFORE allowing any write**.
+    ///
+    /// - Rejects truncated logs, tampered rows, wrong HMAC keys, edited anchors, or missing anchors on non-empty DBs.
+    /// - Allows an anchor legitimately behind the DB (crash between SQLite commit and anchor write)
+    ///   provided the anchor's HMAC signature and matching row hash both verify cleanly.
     pub fn open(
         path: impl AsRef<Path>,
         audit_hmac_key: SecretString,
@@ -104,10 +125,68 @@ impl Ledger {
     ) -> Result<Self, StorageError> {
         let conn = Connection::open(path)?;
         migrations::run_migrations(&conn)?;
+        let existing_anchor = audit_anchor.load_anchor().map_err(StorageError::Anchor)?;
+        let verification = audit::verify_chain(
+            &conn,
+            audit_hmac_key.expose_secret().as_bytes(),
+            true,
+            existing_anchor.as_ref(),
+        )
+        .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
+
+        let anchor_ever_persisted = existing_anchor.is_some() || verification.entries_checked > 0;
         Ok(Self {
             conn,
             audit_hmac_key,
             audit_anchor: Some(audit_anchor),
+            anchor_ever_persisted,
+        })
+    }
+
+    /// Explicit operator-only recovery step when an anchor file was legitimately lost (e.g. backup restore).
+    ///
+    /// Verifies the full HMAC-keyed chain with the provided key, refuses if an anchor file already exists
+    /// (so it can never silently mask a conflicting/ahead anchor), and writes a fresh signed anchor.
+    pub fn operator_recover_missing_anchor(
+        path: impl AsRef<Path>,
+        audit_hmac_key: SecretString,
+        audit_anchor: Box<dyn AuditAnchorStore>,
+    ) -> Result<Self, StorageError> {
+        let conn = Connection::open(path)?;
+        migrations::run_migrations(&conn)?;
+        if audit_anchor
+            .load_anchor()
+            .map_err(StorageError::Anchor)?
+            .is_some()
+        {
+            return Err(StorageError::AuditIntegrity(
+                "cannot run missing-anchor recovery: an anchor already exists".into(),
+            ));
+        }
+        audit::verify_chain(
+            &conn,
+            audit_hmac_key.expose_secret().as_bytes(),
+            false,
+            None,
+        )
+        .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
+
+        if let Some(head) = audit::latest_entry(&conn)? {
+            let signed = AuditAnchor::sign(
+                audit_hmac_key.expose_secret().as_bytes(),
+                head.seq,
+                head.entry_hash,
+                head.created_utc,
+            );
+            audit_anchor
+                .save_anchor(&signed)
+                .map_err(StorageError::Anchor)?;
+        }
+        Ok(Self {
+            conn,
+            audit_hmac_key,
+            audit_anchor: Some(audit_anchor),
+            anchor_ever_persisted: true,
         })
     }
 
@@ -122,6 +201,7 @@ impl Ledger {
             conn,
             audit_hmac_key,
             audit_anchor,
+            anchor_ever_persisted: false,
         })
     }
 
@@ -133,7 +213,7 @@ impl Ledger {
         self.audit_hmac_key.expose_secret().as_bytes()
     }
 
-    fn persist_anchor_nonfatal(&self, entry: &audit::AuditEntry) -> WriteOutcome {
+    fn persist_anchor_nonfatal(&mut self, entry: &audit::AuditEntry) -> WriteOutcome {
         let Some(store) = &self.audit_anchor else {
             return WriteOutcome::Committed;
         };
@@ -144,16 +224,37 @@ impl Ledger {
             entry.created_utc.clone(),
         );
         match store.save_anchor(&signed) {
-            Ok(()) => WriteOutcome::Committed,
+            Ok(()) => {
+                self.anchor_ever_persisted = true;
+                WriteOutcome::Committed
+            }
             Err(anchor_error) => WriteOutcome::CommittedAnchorPending { anchor_error },
         }
     }
 
-    /// Retries persisting the signed external anchor from the committed `audit_log` head (Should Fix #6).
-    pub fn sync_anchor(&self) -> Result<(), StorageError> {
-        let Some(store) = &self.audit_anchor else {
+    /// Advances the signed external anchor to the committed `audit_log` head **only after verifying**
+    /// that the chain and existing anchor are valid (refuses to erase truncation or tampering).
+    pub fn sync_anchor(&mut self) -> Result<(), StorageError> {
+        if self.audit_anchor.is_none() {
             return Ok(());
-        };
+        }
+        // If an anchor was ever persisted on this DB, it MUST still exist and verify (cannot auto-recover a deleted anchor).
+        // If this brand-new DB's very first anchor write failed (CommittedAnchorPending), verify the HMAC chain first.
+        let existing_anchor = self
+            .audit_anchor
+            .as_ref()
+            .unwrap()
+            .load_anchor()
+            .map_err(StorageError::Anchor)?;
+
+        audit::verify_chain(
+            &self.conn,
+            self.key_bytes(),
+            self.anchor_ever_persisted,
+            existing_anchor.as_ref(),
+        )
+        .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
+
         if let Some(head) = audit::latest_entry(&self.conn)? {
             let signed = AuditAnchor::sign(
                 self.key_bytes(),
@@ -161,7 +262,12 @@ impl Ledger {
                 head.entry_hash,
                 head.created_utc,
             );
-            store.save_anchor(&signed).map_err(StorageError::Anchor)?;
+            self.audit_anchor
+                .as_ref()
+                .unwrap()
+                .save_anchor(&signed)
+                .map_err(StorageError::Anchor)?;
+            self.anchor_ever_persisted = true;
         }
         Ok(())
     }
@@ -297,9 +403,14 @@ impl Ledger {
         Ok(self.persist_anchor_nonfatal(&entry))
     }
 
-    /// **Blocker #10 + Should Fix #7:** Atomically cross-checks fill vs. order (`internal_id`,
-    /// `broker_order_id`, `qty > 0`), inserts the deduplicated fill, verifies `SUM(fills.qty) == order.filled_quantity`,
+    /// Atomically cross-checks `fill` vs. `order` (`internal_id`, `broker_order_id`, `qty > 0`),
+    /// inserts the deduplicated fill, checks `SUM(fills.qty)` against `order.filled_quantity`,
     /// updates `orders` with optimistic `version`, and seals `audit_log` inside ONE SQLite transaction.
+    ///
+    /// - `SUM(fills.qty) > order.filled_quantity`: rolls back and returns `Err(FillQuantityExceedsOrder)`.
+    /// - `SUM(fills.qty) < order.filled_quantity`: commits and returns `FillCompleteness::Incomplete { missing }`
+    ///   (normal when Kite reports cumulative `filled_quantity` ahead of individual `GET /trades` arrivals).
+    /// - `SUM(fills.qty) == order.filled_quantity`: commits and returns `FillCompleteness::Complete`.
     pub fn record_fill_and_order_transition(
         &mut self,
         order: &mut Order,
@@ -353,18 +464,26 @@ impl Ledger {
             return Ok(FillWriteOutcome::DuplicateIgnored);
         }
 
-        let fills_sum: i64 = tx.query_row(
+        let fills_sum = tx.query_row(
             "SELECT COALESCE(SUM(qty), 0) FROM fills WHERE internal_id = ?1",
             [order.internal_id.to_string()],
-            |r| r.get(0),
-        )?;
-        if fills_sum as u64 != order.filled_quantity {
+            |r| r.get::<_, i64>(0),
+        )? as u64;
+
+        if fills_sum > order.filled_quantity {
             tx.rollback()?;
-            return Err(StorageError::FillQuantityMismatch {
-                fills_sum: fills_sum as u64,
+            return Err(StorageError::FillQuantityExceedsOrder {
+                fills_sum,
                 order_filled: order.filled_quantity,
             });
         }
+        let completeness = if fills_sum == order.filled_quantity {
+            FillCompleteness::Complete
+        } else {
+            FillCompleteness::Incomplete {
+                missing: order.filled_quantity - fills_sum,
+            }
+        };
 
         let new_version = persist_order_in_tx(
             &tx,
@@ -388,9 +507,11 @@ impl Ledger {
             audit::append_entry(&tx, key_bytes, "ORDER_TRANSITION", &audit_payload, now_utc)?;
         tx.commit()?;
         order.version = new_version;
-        Ok(FillWriteOutcome::Applied(
-            self.persist_anchor_nonfatal(&entry),
-        ))
+        let write = self.persist_anchor_nonfatal(&entry);
+        Ok(FillWriteOutcome::Applied {
+            write,
+            fills: completeness,
+        })
     }
 
     /// Strict idempotency lookup by `(account_id, request_id)` (CLI-6, ACT-2).
@@ -500,7 +621,7 @@ impl Ledger {
         Ok(self.persist_anchor_nonfatal(&entry))
     }
 
-    /// Verifies the full HMAC-SHA256 audit chain AND signed external anchor (Should Fix #4).
+    /// Verifies the full HMAC-SHA256 audit chain AND signed external anchor.
     pub fn verify_audit_chain(
         &self,
     ) -> Result<audit::AuditVerification, Box<dyn std::error::Error>> {
@@ -863,6 +984,68 @@ mod tests {
         }
     }
 
+    fn make_live_order(
+        ledger: &mut Ledger,
+        broker_id: &str,
+        qty: u64,
+        now: DateTime<Utc>,
+    ) -> Order {
+        let mut order = Order::new_draft(
+            "puneet-main",
+            TradingMode::Paper,
+            OrderSource::Cli,
+            OrderRole::Entry,
+            Exchange::NSE,
+            "INFY",
+            408065,
+            Side::Buy,
+            Product::CNC,
+            OrderType::Limit,
+            Validity::Day,
+            qty,
+            Some(Price::from_str_exact("1500.00").unwrap()),
+            None,
+            None,
+            None,
+            None,
+            now,
+        )
+        .unwrap();
+        ledger
+            .save_order_transition(&mut order, None, "Draft", "{}", now)
+            .unwrap();
+        order.apply(OrderEvent::BeginRiskCheck, now).unwrap();
+        order.apply(OrderEvent::RiskPassedAndDequeued, now).unwrap();
+        ledger
+            .save_order_transition(
+                &mut order,
+                Some(OrderState::RiskCheck),
+                "Submitting",
+                "{}",
+                now,
+            )
+            .unwrap();
+        order
+            .apply(
+                OrderEvent::BrokerAcknowledged {
+                    broker_order_id: broker_id.into(),
+                    sub_status: Some("OPEN".into()),
+                },
+                now,
+            )
+            .unwrap();
+        ledger
+            .save_order_transition(
+                &mut order,
+                Some(OrderState::Submitting),
+                "Acknowledged",
+                "{}",
+                now,
+            )
+            .unwrap();
+        order
+    }
+
     struct FlakyAnchor {
         fail: Arc<AtomicBool>,
         inner: InMemoryAuditAnchor,
@@ -909,97 +1092,41 @@ mod tests {
     }
 
     #[test]
-    fn blocker_10_and_round2_7_atomic_fill_cross_checks_and_stale_version() {
+    fn round3_multi_trade_fills_for_full_and_ioc_partial_cancel_and_overfill_guard() {
         let mut ledger =
             Ledger::open_in_memory(test_key(), Some(Box::new(InMemoryAuditAnchor::default())))
                 .unwrap();
         ledger.upsert_account(&sample_account(false)).unwrap();
         let now = Utc::now();
 
-        let mut order = Order::new_draft(
-            "puneet-main",
-            TradingMode::Paper,
-            OrderSource::Cli,
-            OrderRole::Entry,
-            Exchange::NSE,
-            "INFY",
-            408065,
-            Side::Buy,
-            Product::CNC,
-            OrderType::Limit,
-            Validity::Day,
-            100,
-            Some(Price::from_str_exact("1500.00").unwrap()),
-            None,
-            None,
-            Some("cli-req-42".into()),
-            None,
+        // Case 1: Order update says 100 filled, then individual trades of 40 and 60 arrive.
+        let mut o1 = make_live_order(&mut ledger, "B-FULL", 100, now);
+        let mut stale_o1 = o1.clone();
+        o1.apply(
+            OrderEvent::TradeFill {
+                broker_order_id: "B-FULL".into(),
+                cumulative_filled: 100,
+            },
             now,
         )
         .unwrap();
 
-        ledger
-            .save_order_transition(&mut order, None, "DraftCreated", "{}", now)
-            .unwrap();
-        order.apply(OrderEvent::BeginRiskCheck, now).unwrap();
-        order.apply(OrderEvent::RiskPassedAndDequeued, now).unwrap();
-        ledger
-            .save_order_transition(
-                &mut order,
-                Some(OrderState::RiskCheck),
-                "Submitting",
-                "{}",
-                now,
-            )
-            .unwrap();
-        order
-            .apply(
-                OrderEvent::BrokerAcknowledged {
-                    broker_order_id: "B-100".into(),
-                    sub_status: Some("OPEN".into()),
-                },
-                now,
-            )
-            .unwrap();
-        ledger
-            .save_order_transition(
-                &mut order,
-                Some(OrderState::Submitting),
-                "Acknowledged",
-                "{}",
-                now,
-            )
-            .unwrap();
-
-        let mut stale_copy = order.clone();
-
-        order
-            .apply(
-                OrderEvent::TradeFill {
-                    broker_order_id: "B-100".into(),
-                    cumulative_filled: 100,
-                },
-                now,
-            )
-            .unwrap();
-
-        // Should Fix #7a: fill for WRONG order internal_id MUST fail!
         let wrong_order_fill = FillRecord {
             fill_id: Uuid::now_v7(),
             internal_id: Uuid::now_v7(),
-            broker_order_id: "B-100".into(),
-            broker_trade_id: "T-BAD-1".into(),
-            qty: 100,
-            price: Price::from_str_exact("1499.50").unwrap(),
-            est_charges: Money::from_str_exact("18.25").unwrap(),
+            broker_order_id: "B-FULL".into(),
+            broker_trade_id: "T-WRONG".into(),
+            qty: 40,
+            price: Price::from_str_exact("1500").unwrap(),
+            est_charges: Money::ZERO,
             actual_charges: None,
             filled_utc: now,
         };
         assert!(matches!(
             ledger.record_fill_and_order_transition(
-                &mut order,
+                &mut o1,
                 OrderState::Acknowledged,
-                "Filled",
+                "Fill1",
                 "{}",
                 &wrong_order_fill,
                 now
@@ -1007,79 +1134,110 @@ mod tests {
             Err(StorageError::FillOrderMismatch(_))
         ));
 
-        // Should Fix #7b: 5-share fill when order claims 100 filled MUST fail & roll back!
-        let bad_qty_fill = FillRecord {
+        let t1 = FillRecord {
             fill_id: Uuid::now_v7(),
-            internal_id: order.internal_id,
-            broker_order_id: "B-100".into(),
-            broker_trade_id: "T-BAD-2".into(),
-            qty: 5,
+            internal_id: o1.internal_id,
+            broker_order_id: "B-FULL".into(),
+            broker_trade_id: "T-40".into(),
+            qty: 40,
             price: Price::from_str_exact("1499.50").unwrap(),
-            est_charges: Money::from_str_exact("1.00").unwrap(),
-            actual_charges: None,
-            filled_utc: now,
-        };
-        assert!(matches!(
-            ledger.record_fill_and_order_transition(
-                &mut order,
-                OrderState::Acknowledged,
-                "Filled",
-                "{}",
-                &bad_qty_fill,
-                now
-            ),
-            Err(StorageError::FillQuantityMismatch {
-                fills_sum: 5,
-                order_filled: 100
-            })
-        ));
-
-        // Valid 100-share fill succeeds atomically!
-        let good_fill = FillRecord {
-            fill_id: Uuid::now_v7(),
-            internal_id: order.internal_id,
-            broker_order_id: "B-100".into(),
-            broker_trade_id: "T-900".into(),
-            qty: 100,
-            price: Price::from_str_exact("1499.50").unwrap(),
-            est_charges: Money::from_str_exact("18.25").unwrap(),
+            est_charges: Money::from_str_exact("8.00").unwrap(),
             actual_charges: None,
             filled_utc: now,
         };
         assert_eq!(
             ledger
                 .record_fill_and_order_transition(
-                    &mut order,
+                    &mut o1,
                     OrderState::Acknowledged,
-                    "Filled",
+                    "Fill40",
                     "{}",
-                    &good_fill,
+                    &t1,
                     now
                 )
                 .unwrap(),
-            FillWriteOutcome::Applied(WriteOutcome::Committed)
+            FillWriteOutcome::Applied {
+                write: WriteOutcome::Committed,
+                fills: FillCompleteness::Incomplete { missing: 60 },
+            }
         );
-        // Replay is DuplicateIgnored
+
+        let t2 = FillRecord {
+            fill_id: Uuid::now_v7(),
+            internal_id: o1.internal_id,
+            broker_order_id: "B-FULL".into(),
+            broker_trade_id: "T-60".into(),
+            qty: 60,
+            price: Price::from_str_exact("1500.00").unwrap(),
+            est_charges: Money::from_str_exact("10.00").unwrap(),
+            actual_charges: None,
+            filled_utc: now,
+        };
         assert_eq!(
             ledger
                 .record_fill_and_order_transition(
-                    &mut order,
-                    OrderState::Acknowledged,
-                    "Filled",
+                    &mut o1,
+                    OrderState::Filled,
+                    "Fill60",
                     "{}",
-                    &good_fill,
+                    &t2,
+                    now
+                )
+                .unwrap(),
+            FillWriteOutcome::Applied {
+                write: WriteOutcome::Committed,
+                fills: FillCompleteness::Complete,
+            }
+        );
+
+        // Duplicate replay ignored
+        assert_eq!(
+            ledger
+                .record_fill_and_order_transition(
+                    &mut o1,
+                    OrderState::Filled,
+                    "Fill60Dup",
+                    "{}",
+                    &t2,
                     now
                 )
                 .unwrap(),
             FillWriteOutcome::DuplicateIgnored
         );
 
-        // Stale copy rejected by version guard
+        // Over-fill (sum 105 > 100) MUST fail & roll back!
+        let t_over = FillRecord {
+            fill_id: Uuid::now_v7(),
+            internal_id: o1.internal_id,
+            broker_order_id: "B-FULL".into(),
+            broker_trade_id: "T-OVER".into(),
+            qty: 5,
+            price: Price::from_str_exact("1500.00").unwrap(),
+            est_charges: Money::ZERO,
+            actual_charges: None,
+            filled_utc: now,
+        };
+        assert!(matches!(
+            ledger.record_fill_and_order_transition(
+                &mut o1,
+                OrderState::Filled,
+                "OverFill",
+                "{}",
+                &t_over,
+                now
+            ),
+            Err(StorageError::FillQuantityExceedsOrder {
+                fills_sum: 105,
+                order_filled: 100
+            })
+        ));
+
+        // Stale copy rejected by optimistic version guard
         assert!(matches!(
             ledger.save_order_transition(
-                &mut stale_copy,
+                &mut stale_o1,
                 Some(OrderState::Acknowledged),
-                "StaleOverwrite",
+                "Stale",
                 "{}",
                 now
             ),
@@ -1088,11 +1246,183 @@ mod tests {
                 ..
             })
         ));
+
+        // Case 2: IOC order closes PartiallyCancelled with 40 filled, from trades of 15 and 25.
+        let mut o2 = make_live_order(&mut ledger, "B-IOC", 100, now);
+        o2.apply(
+            OrderEvent::ClosedPartialCancelled {
+                broker_order_id: "B-IOC".into(),
+                cumulative_filled: 40,
+                reason: "IOC partial".into(),
+            },
+            now,
+        )
+        .unwrap();
+
+        let ioc1 = FillRecord {
+            fill_id: Uuid::now_v7(),
+            internal_id: o2.internal_id,
+            broker_order_id: "B-IOC".into(),
+            broker_trade_id: "T-IOC-15".into(),
+            qty: 15,
+            price: Price::from_str_exact("1500.00").unwrap(),
+            est_charges: Money::from_str_exact("3.00").unwrap(),
+            actual_charges: None,
+            filled_utc: now,
+        };
+        assert_eq!(
+            ledger
+                .record_fill_and_order_transition(
+                    &mut o2,
+                    OrderState::Acknowledged,
+                    "Ioc15",
+                    "{}",
+                    &ioc1,
+                    now
+                )
+                .unwrap(),
+            FillWriteOutcome::Applied {
+                write: WriteOutcome::Committed,
+                fills: FillCompleteness::Incomplete { missing: 25 },
+            }
+        );
+
+        let ioc2 = FillRecord {
+            fill_id: Uuid::now_v7(),
+            internal_id: o2.internal_id,
+            broker_order_id: "B-IOC".into(),
+            broker_trade_id: "T-IOC-25".into(),
+            qty: 25,
+            price: Price::from_str_exact("1500.25").unwrap(),
+            est_charges: Money::from_str_exact("5.00").unwrap(),
+            actual_charges: None,
+            filled_utc: now,
+        };
+        assert_eq!(
+            ledger
+                .record_fill_and_order_transition(
+                    &mut o2,
+                    OrderState::PartiallyCancelled,
+                    "Ioc25",
+                    "{}",
+                    &ioc2,
+                    now
+                )
+                .unwrap(),
+            FillWriteOutcome::Applied {
+                write: WriteOutcome::Committed,
+                fills: FillCompleteness::Complete,
+            }
+        );
     }
 
     #[test]
-    fn round2_4_deleted_or_edited_anchor_file_detected() {
-        let dir = std::env::temp_dir().join(format!("om_anchor_test_{}", Uuid::now_v7()));
+    fn round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor() {
+        let dir = std::env::temp_dir().join(format!("om_trunc_test_{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("ledger.db");
+        let anchor_path = dir.join("audit.anchor");
+        let now = Utc::now();
+
+        // 1) Create 3 audit rows (account upsert, halt, resume) -> anchor at seq=3.
+        {
+            let mut ledger = Ledger::open(
+                &db_path,
+                test_key(),
+                Box::new(FileAuditAnchor::new(&anchor_path)),
+            )
+            .unwrap();
+            ledger.upsert_account(&sample_account(false)).unwrap();
+            ledger
+                .set_account_halted("puneet-main", true, Some("drill"), now)
+                .unwrap();
+            ledger
+                .set_account_halted("puneet-main", false, Some("clear"), now)
+                .unwrap();
+
+            // Mid-session truncation: delete rows 2..=3 -> BOTH verify AND sync_anchor MUST fail!
+            ledger
+                .connection()
+                .execute("DELETE FROM audit_log WHERE seq >= 2", [])
+                .unwrap();
+            assert!(ledger.verify_audit_chain().is_err());
+            assert!(matches!(
+                ledger.sync_anchor(),
+                Err(StorageError::AuditIntegrity(_))
+            ));
+        }
+
+        // 2) Reopening the truncated DB MUST FAIL BEFORE ANY WRITE (cannot overwrite anchor)!
+        let reopen_trunc = Ledger::open(
+            &db_path,
+            test_key(),
+            Box::new(FileAuditAnchor::new(&anchor_path)),
+        );
+        assert!(matches!(reopen_trunc, Err(StorageError::AuditIntegrity(_))));
+
+        // 3) Clean DB + wrong HMAC key MUST FAIL on open!
+        let db2 = dir.join("ledger2.db");
+        let anchor2 = dir.join("audit2.anchor");
+        {
+            let mut l2 =
+                Ledger::open(&db2, test_key(), Box::new(FileAuditAnchor::new(&anchor2))).unwrap();
+            l2.upsert_account(&sample_account(false)).unwrap();
+            l2.set_account_halted("puneet-main", true, Some("h"), now)
+                .unwrap();
+        }
+        let wrong_key = Ledger::open(
+            &db2,
+            SecretString::new("WRONG-KEY"),
+            Box::new(FileAuditAnchor::new(&anchor2)),
+        );
+        assert!(matches!(wrong_key, Err(StorageError::AuditIntegrity(_))));
+
+        // 4) Crash between DB commit (seq=2) and anchor save (anchor still validly signed at seq=1):
+        // Reopening MUST SUCCEED and sync_anchor() advances cleanly from 1 -> 2!
+        let db3 = dir.join("ledger3.db");
+        let anchor3 = dir.join("audit3.anchor");
+        {
+            let mut l3 =
+                Ledger::open(&db3, test_key(), Box::new(FileAuditAnchor::new(&anchor3))).unwrap();
+            l3.upsert_account(&sample_account(false)).unwrap();
+            let saved_anchor_seq1 = std::fs::read_to_string(&anchor3).unwrap();
+            l3.set_account_halted("puneet-main", true, Some("halt"), now)
+                .unwrap();
+            // Simulate crash before anchor update by restoring valid signed anchor at seq=1
+            std::fs::write(&anchor3, saved_anchor_seq1).unwrap();
+        }
+        {
+            let mut l3_reopen =
+                Ledger::open(&db3, test_key(), Box::new(FileAuditAnchor::new(&anchor3))).unwrap();
+            assert!(l3_reopen.verify_audit_chain().is_ok());
+            l3_reopen.sync_anchor().unwrap();
+            let head_anchor = FileAuditAnchor::new(&anchor3)
+                .load_anchor()
+                .unwrap()
+                .unwrap();
+            assert_eq!(head_anchor.seq, 2);
+        }
+
+        // 5) Deleted anchor file fails Ledger::open, and only explicit operator recovery restores it!
+        std::fs::remove_file(&anchor3).unwrap();
+        assert!(matches!(
+            Ledger::open(&db3, test_key(), Box::new(FileAuditAnchor::new(&anchor3)),),
+            Err(StorageError::AuditIntegrity(_))
+        ));
+        let recovered = Ledger::operator_recover_missing_anchor(
+            &db3,
+            test_key(),
+            Box::new(FileAuditAnchor::new(&anchor3)),
+        )
+        .unwrap();
+        assert!(recovered.verify_audit_chain().is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round2_4_edited_anchor_file_signature_invalid() {
+        let dir = std::env::temp_dir().join(format!("om_anchor_sig_{}", Uuid::now_v7()));
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("ledger.db");
         let anchor_path = dir.join("audit.anchor");
@@ -1108,9 +1438,7 @@ mod tests {
         ledger
             .set_account_halted("puneet-main", true, Some("drill"), now)
             .unwrap();
-        assert!(ledger.verify_audit_chain().is_ok());
 
-        // Editing the anchor file to point to seq=1 without valid HMAC signature MUST fail!
         let first_hash: String = ledger
             .connection()
             .query_row("SELECT entry_hash FROM audit_log WHERE seq = 1", [], |r| {
@@ -1126,11 +1454,10 @@ mod tests {
         std::fs::write(&anchor_path, forged.to_string()).unwrap();
         let err = ledger.verify_audit_chain().unwrap_err();
         assert!(err.to_string().contains("signature invalid"), "got: {err}");
-
-        // Deleting the anchor file altogether MUST also fail (cannot hide truncation)!
-        std::fs::remove_file(&anchor_path).unwrap();
-        let err2 = ledger.verify_audit_chain().unwrap_err();
-        assert!(err2.to_string().contains("anchor missing"), "got: {err2}");
+        assert!(matches!(
+            ledger.sync_anchor(),
+            Err(StorageError::AuditIntegrity(_))
+        ));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1145,18 +1472,14 @@ mod tests {
         let mut ledger = Ledger::open_in_memory(test_key(), Some(anchor)).unwrap();
         let now = Utc::now();
 
-        // DB commit succeeds even when anchor store fails -> CommittedAnchorPending, NOT Err!
         let out = ledger.upsert_account(&sample_account(false)).unwrap();
         assert!(matches!(out, WriteOutcome::CommittedAnchorPending { .. }));
-        assert!(!ledger.is_account_halted("puneet-main").unwrap());
-
         let out2 = ledger
             .set_account_halted("puneet-main", true, Some("halt"), now)
             .unwrap();
         assert!(matches!(out2, WriteOutcome::CommittedAnchorPending { .. }));
         assert!(ledger.is_account_halted("puneet-main").unwrap());
 
-        // Once disk recovers, sync_anchor() persists the signed head and verify passes!
         fail.store(false, Ordering::SeqCst);
         ledger.sync_anchor().unwrap();
         assert!(ledger.verify_audit_chain().is_ok());
