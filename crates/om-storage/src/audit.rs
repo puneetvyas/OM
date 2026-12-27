@@ -107,15 +107,16 @@ impl AuditAnchorStore for FileAuditAnchor {
     }
 
     fn load_anchor(&self) -> Result<Option<AuditAnchor>, AnchorStoreError> {
-        // R7-3: Do NOT call `path.exists()` (it returns false on permission errors).
-        // Treat only `ErrorKind::NotFound` as absent; surface all other I/O errors as `Io`.
-        let raw = match std::fs::read_to_string(&self.path) {
-            Ok(s) => s,
+        // R7-3 & R8-1: Do NOT call `path.exists()` (returns false on permission errors) and
+        // read raw bytes (not `read_to_string`) so binary / non-UTF-8 corruption (e.g. 0xFF)
+        // is classified as `Malformed` rather than a transient `Io` error.
+        let raw = match std::fs::read(&self.path) {
+            Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(AnchorStoreError::Io(e.to_string())),
         };
         let anchor: AuditAnchor =
-            serde_json::from_str(&raw).map_err(|e| AnchorStoreError::Malformed(e.to_string()))?;
+            serde_json::from_slice(&raw).map_err(|e| AnchorStoreError::Malformed(e.to_string()))?;
         Ok(Some(anchor))
     }
 
@@ -219,15 +220,41 @@ pub enum AuditError {
         expected: Option<(i64, String)>,
         found: Option<(i64, String)>,
     },
+    #[error("audit log row contains invalid/corrupted persisted data: {0}")]
+    CorruptedRowData(String),
 }
 
-/// Typed audit operation error separating transient SQLite failures from true integrity violations (R7-1).
+/// Typed audit operation error separating transient SQLite failures from true integrity violations (R7-1, R8-2).
 #[derive(Debug, Error)]
 pub enum AuditOpError {
     #[error("sqlite error: {0}")]
     Sqlite(#[from] rusqlite::Error),
     #[error(transparent)]
     Integrity(#[from] AuditError),
+}
+
+/// Classifies SQLite errors when reading/writing `audit_log` so invalid persisted column types,
+/// invalid UTF-8/conversion errors, or DB file corruption map to `AuditError::CorruptedRowData`
+/// (fail-closed integrity failure), while busy/locked/disk-full/trigger errors stay operational (R8-2).
+fn classify_audit_sqlite_error(err: rusqlite::Error) -> AuditOpError {
+    match &err {
+        rusqlite::Error::InvalidColumnType(_, _, _)
+        | rusqlite::Error::IntegralValueOutOfRange(_, _)
+        | rusqlite::Error::Utf8Error(_)
+        | rusqlite::Error::NulError(_)
+        | rusqlite::Error::FromSqlConversionFailure(_, _, _) => {
+            AuditOpError::Integrity(AuditError::CorruptedRowData(err.to_string()))
+        }
+        rusqlite::Error::SqliteFailure(ffi_err, _)
+            if matches!(
+                ffi_err.code,
+                rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase
+            ) =>
+        {
+            AuditOpError::Integrity(AuditError::CorruptedRowData(err.to_string()))
+        }
+        _ => AuditOpError::Sqlite(err),
+    }
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -324,7 +351,8 @@ pub fn append_entry_checked(
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .optional()?;
+        .optional()
+        .map_err(classify_audit_sqlite_error)?;
 
     let matches = match (expected_head, &last) {
         (None, None) => true,
@@ -366,7 +394,8 @@ pub fn append_entry_checked(
             entry_hash,
             created_utc
         ],
-    )?;
+    )
+    .map_err(classify_audit_sqlite_error)?;
 
     Ok(AuditEntry {
         seq: next_seq,
@@ -379,7 +408,7 @@ pub fn append_entry_checked(
 }
 
 /// Fetches the latest committed audit entry (used by `Ledger::sync_anchor`).
-pub fn latest_entry(conn: &Connection) -> rusqlite::Result<Option<AuditEntry>> {
+pub fn latest_entry(conn: &Connection) -> Result<Option<AuditEntry>, AuditOpError> {
     conn.query_row(
         "SELECT seq, event_type, payload_json, prev_hash, entry_hash, created_utc
          FROM audit_log ORDER BY seq DESC LIMIT 1",
@@ -396,6 +425,7 @@ pub fn latest_entry(conn: &Connection) -> rusqlite::Result<Option<AuditEntry>> {
         },
     )
     .optional()
+    .map_err(classify_audit_sqlite_error)
 }
 
 /// Verifies the full HMAC-SHA256 audit chain AND signed external anchor.
@@ -414,21 +444,25 @@ pub fn verify_chain(
         }
     }
 
-    let mut stmt = conn.prepare(
-        "SELECT seq, event_type, payload_json, prev_hash, entry_hash, created_utc
-         FROM audit_log ORDER BY seq ASC",
-    )?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT seq, event_type, payload_json, prev_hash, entry_hash, created_utc
+             FROM audit_log ORDER BY seq ASC",
+        )
+        .map_err(classify_audit_sqlite_error)?;
 
-    let rows = stmt.query_map([], |r| {
-        Ok(AuditEntry {
-            seq: r.get(0)?,
-            event_type: r.get(1)?,
-            payload_json: r.get(2)?,
-            prev_hash: r.get(3)?,
-            entry_hash: r.get(4)?,
-            created_utc: r.get(5)?,
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(AuditEntry {
+                seq: r.get(0)?,
+                event_type: r.get(1)?,
+                payload_json: r.get(2)?,
+                prev_hash: r.get(3)?,
+                entry_hash: r.get(4)?,
+                created_utc: r.get(5)?,
+            })
         })
-    })?;
+        .map_err(classify_audit_sqlite_error)?;
 
     let mut expected_prev = GENESIS_HASH.to_string();
     let mut latest_seq: i64 = 0;
@@ -436,7 +470,7 @@ pub fn verify_chain(
     let mut hash_at_anchor_seq: Option<String> = None;
 
     for (expected_seq, row) in (1_i64..).zip(rows) {
-        let e = row?;
+        let e = row.map_err(classify_audit_sqlite_error)?;
         if e.seq != expected_seq {
             return Err(AuditOpError::Integrity(AuditError::SequenceGap {
                 expected: expected_seq,

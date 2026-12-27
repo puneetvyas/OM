@@ -126,6 +126,20 @@ pub struct RiskDecisionRecord {
 }
 
 /// Transactional SQLite Ledger & Keyed Tamper-Evident Audit Store (INT-1..2, INT-5, STP-5, SEC-7).
+///
+/// ## Audit Failure-Handling Contract (Round 8 Matrix)
+///
+/// | Failure | Latch `integrity_failed` | Allow SQLite commit | Replace external anchor |
+/// | --- | --- | --- | --- |
+/// | Valid anchor and chain | No | Yes | Yes |
+/// | Malformed JSON anchor | Yes | No | No |
+/// | Invalid binary / non-UTF-8 anchor | Yes | No | No |
+/// | Invalid anchor HMAC signature | Yes | No | No |
+/// | Audit row data corruption (`BLOB` in `TEXT`, etc.) | Yes | No | No |
+/// | Unexpected audit head / deleted tail | Yes | No | No |
+/// | Temporary anchor read I/O failure | No | Yes (`CommittedAnchorPending`) | **No** (deferred until verified) |
+/// | Temporary anchor write I/O failure | No | Yes (`CommittedAnchorPending`) | Retry via `sync_anchor()` |
+/// | Temporary SQLite failure (busy / disk full) | No | Transaction fails (`Sqlite`) | No |
 pub struct Ledger {
     conn: Connection,
     audit_hmac_key: SecretString,
@@ -310,11 +324,13 @@ impl Ledger {
         Ok(())
     }
 
-    /// Pre-write fail-closed guard: refuses if `integrity_failed` is latched OR if the external
-    /// anchor has been corrupted, signature-tampered, or deleted mid-session (preventing ordinary
-    /// writes from overwriting tamper/corruption evidence, R6-3).
-    /// Transient `AnchorStoreError::Io` errors do NOT latch `integrity_failed`.
-    fn ensure_writable_integrity(&mut self) -> Result<(), StorageError> {
+    /// Pre-write fail-closed guard enforcing the Round 8 failure-handling matrix:
+    /// - Refuses & latches `integrity_failed` on malformed/non-UTF-8 anchor, invalid signature,
+    ///   or mid-session anchor deletion (preserving evidence untouched).
+    /// - On transient `AnchorStoreError::Io` during anchor read, does NOT latch and allows the
+    ///   SQLite commit for fill durability, but returns `AnchorWritePolicy::DeferReplace` so an
+    ///   unverified external anchor is NEVER overwritten (`CommittedAnchorPending`, R8-3).
+    fn ensure_writable_integrity(&mut self) -> Result<AnchorWritePolicy, StorageError> {
         self.ensure_integrity_ok()?;
         let anchor_check = match &self.audit_anchor {
             Some(store) => match store.load_anchor() {
@@ -324,21 +340,22 @@ impl Ledger {
                             audit::AuditError::AnchorSignatureInvalid.to_string(),
                         ))
                     } else {
-                        Ok(())
+                        Ok(AnchorWritePolicy::AllowReplace)
                     }
                 }
                 Ok(None) if self.anchor_ever_persisted => Err(StorageError::AuditIntegrity(
                     "external audit anchor missing mid-session".into(),
                 )),
-                Ok(None) => Ok(()),
+                Ok(None) => Ok(AnchorWritePolicy::AllowReplace),
                 Err(AnchorStoreError::Malformed(msg)) => Err(StorageError::AuditIntegrity(
                     format!("external audit anchor malformed/corrupted: {msg}"),
                 )),
-                // Transient I/O failure while reading anchor does not latch integrity failure;
-                // SQLite commit remains primary and persist_anchor_nonfatal reports CommittedAnchorPending.
-                Err(AnchorStoreError::Io(_)) => Ok(()),
+                // R8-3: Never overwrite an anchor whose existing contents could not be verified!
+                Err(AnchorStoreError::Io(msg)) => {
+                    Ok(AnchorWritePolicy::DeferReplace { read_error: msg })
+                }
             },
-            None => Ok(()),
+            None => Ok(AnchorWritePolicy::AllowReplace),
         };
         self.mark_integrity_failed_if_audit_err(anchor_check)
     }
@@ -357,7 +374,18 @@ impl Ledger {
         self.audit_hmac_key.expose_secret().as_bytes()
     }
 
-    fn persist_anchor_nonfatal(&mut self, entry: &audit::AuditEntry) -> WriteOutcome {
+    fn persist_anchor_nonfatal(
+        &mut self,
+        entry: &audit::AuditEntry,
+        policy: AnchorWritePolicy,
+    ) -> WriteOutcome {
+        if let AnchorWritePolicy::DeferReplace { read_error } = policy {
+            return WriteOutcome::CommittedAnchorPending {
+                anchor_error: format!(
+                    "deferred anchor replacement until existing anchor can be verified: {read_error}"
+                ),
+            };
+        }
         let Some(store) = &self.audit_anchor else {
             return WriteOutcome::Committed;
         };
@@ -393,9 +421,9 @@ impl Ledger {
         let (verification, _) = self.mark_integrity_failed_if_audit_err(res)?;
 
         if verification.entries_checked > 0 {
-            if let (Some(store), Some(head)) =
-                (&self.audit_anchor, audit::latest_entry(&self.conn)?)
-            {
+            let latest_res = audit::latest_entry(&self.conn).map_err(StorageError::from);
+            let latest = self.mark_integrity_failed_if_audit_err(latest_res)?;
+            if let (Some(store), Some(head)) = (&self.audit_anchor, latest) {
                 let signed = AuditAnchor::sign(
                     self.key_bytes(),
                     head.seq,
@@ -424,7 +452,7 @@ impl Ledger {
     ///
     /// **STP-5 (Blocker #9):** Never overwrites `is_halted` or `halt_reason` on an existing account.
     pub fn upsert_account(&mut self, acc: &AccountRecord) -> Result<WriteOutcome, StorageError> {
-        self.ensure_writable_integrity()?;
+        let anchor_policy = self.ensure_writable_integrity()?;
         let key = self.audit_hmac_key.clone();
         let expected = self.expected_head.clone();
         let entry_res = (|| -> Result<audit::AuditEntry, StorageError> {
@@ -469,7 +497,7 @@ impl Ledger {
         })();
         let entry = self.mark_integrity_failed_if_audit_err(entry_res)?;
         self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry))
+        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
     }
 
     /// Persists Halt / Resume state across restarts (STP-5, Blocker #8).
@@ -480,7 +508,7 @@ impl Ledger {
         reason: Option<&str>,
         now_utc: DateTime<Utc>,
     ) -> Result<WriteOutcome, StorageError> {
-        self.ensure_writable_integrity()?;
+        let anchor_policy = self.ensure_writable_integrity()?;
         let key = self.audit_hmac_key.clone();
         let expected = self.expected_head.clone();
         let entry_res = (|| -> Result<audit::AuditEntry, StorageError> {
@@ -511,7 +539,7 @@ impl Ledger {
         })();
         let entry = self.mark_integrity_failed_if_audit_err(entry_res)?;
         self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry))
+        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
     }
 
     /// Returns `true` if the account is halted OR if active-session audit integrity has failed (fail-closed).
@@ -543,7 +571,7 @@ impl Ledger {
         detail_json: &str,
         now_utc: DateTime<Utc>,
     ) -> Result<WriteOutcome, StorageError> {
-        self.ensure_writable_integrity()?;
+        let anchor_policy = self.ensure_writable_integrity()?;
         let key = self.audit_hmac_key.clone();
         let expected = self.expected_head.clone();
         let res = (|| -> Result<(u64, audit::AuditEntry), StorageError> {
@@ -566,7 +594,7 @@ impl Ledger {
         let (new_version, entry) = self.mark_integrity_failed_if_audit_err(res)?;
         order.version = new_version;
         self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry))
+        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
     }
 
     /// Atomically cross-checks `fill` vs. `order` (`internal_id`, `broker_order_id`, `qty > 0`),
@@ -582,7 +610,7 @@ impl Ledger {
         fill: &FillRecord,
         now_utc: DateTime<Utc>,
     ) -> Result<FillWriteOutcome, StorageError> {
-        self.ensure_writable_integrity()?;
+        let anchor_policy = self.ensure_writable_integrity()?;
         if fill.internal_id != order.internal_id {
             return Err(StorageError::FillOrderMismatch(format!(
                 "fill.internal_id ({}) != order.internal_id ({})",
@@ -730,7 +758,7 @@ impl Ledger {
             } => {
                 order.version = new_version;
                 self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-                let write = self.persist_anchor_nonfatal(&entry);
+                let write = self.persist_anchor_nonfatal(&entry, anchor_policy);
                 Ok(FillWriteOutcome::Applied {
                     write,
                     fills: completeness,
@@ -803,7 +831,7 @@ impl Ledger {
         &mut self,
         now_utc: DateTime<Utc>,
     ) -> Result<(usize, WriteOutcome), StorageError> {
-        self.ensure_writable_integrity()?;
+        let anchor_policy = self.ensure_writable_integrity()?;
         let key = self.audit_hmac_key.clone();
         let initial_head = self.expected_head.clone();
         let res = (|| -> Result<(usize, Option<audit::AuditEntry>), StorageError> {
@@ -851,7 +879,7 @@ impl Ledger {
         let outcome = match last_entry {
             Some(entry) => {
                 self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-                self.persist_anchor_nonfatal(&entry)
+                self.persist_anchor_nonfatal(&entry, anchor_policy)
             }
             None => WriteOutcome::Committed,
         };
@@ -862,7 +890,7 @@ impl Ledger {
         &mut self,
         dec: &RiskDecisionRecord,
     ) -> Result<WriteOutcome, StorageError> {
-        self.ensure_writable_integrity()?;
+        let anchor_policy = self.ensure_writable_integrity()?;
         let key = self.audit_hmac_key.clone();
         let expected = self.expected_head.clone();
         let res = (|| -> Result<audit::AuditEntry, StorageError> {
@@ -894,7 +922,7 @@ impl Ledger {
         })();
         let entry = self.mark_integrity_failed_if_audit_err(res)?;
         self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry))
+        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
     }
 
     /// Verifies the full HMAC-SHA256 audit chain, signed external anchor, non-wiped invariant,
@@ -912,6 +940,14 @@ impl Ledger {
         let (verification, _) = self.mark_integrity_failed_if_audit_err(res)?;
         Ok(verification)
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AnchorWritePolicy {
+    /// Existing anchor verified cleanly (or no anchor store configured): safe to update anchor.
+    AllowReplace,
+    /// Existing anchor could not be read due to transient I/O: keep SQLite commit, defer anchor overwrite.
+    DeferReplace { read_error: String },
 }
 
 struct AuditValidationRequest<'a> {
@@ -2305,6 +2341,201 @@ mod tests {
         assert_eq!(std::fs::read(&anchor2).unwrap(), b"corrupt");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round8_1_binary_non_utf8_anchor_latches_blocks_and_recovers_with_evidence() {
+        let dir = std::env::temp_dir().join(format!("om_bin_anchor_{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("ledger.db");
+        let anchor_path = dir.join("audit.anchor");
+        let now = Utc::now();
+        let binary_corrupt: &[u8] = &[0xFF, 0xFE, 0x00, 0xFF];
+
+        {
+            let mut ledger = Ledger::open(
+                &db_path,
+                test_key(),
+                Box::new(FileAuditAnchor::new(&anchor_path)),
+            )
+            .unwrap();
+            ledger.upsert_account(&sample_account(false)).unwrap();
+            assert!(!ledger.is_account_halted("puneet-main").unwrap());
+
+            // Replace anchor with invalid UTF-8 binary bytes.
+            std::fs::write(&anchor_path, binary_corrupt).unwrap();
+
+            // Ordinary write MUST fail with AuditIntegrity, latch halt, and preserve binary evidence!
+            assert!(matches!(
+                ledger.set_account_halted("puneet-main", true, Some("after bin corrupt"), now),
+                Err(StorageError::AuditIntegrity(_))
+            ));
+            assert!(ledger.is_integrity_failed());
+            assert!(ledger.is_account_halted("puneet-main").unwrap());
+            assert_eq!(std::fs::read(&anchor_path).unwrap(), binary_corrupt);
+        }
+
+        // Open refuses binary corruption with AuditIntegrity.
+        assert!(matches!(
+            Ledger::open(
+                &db_path,
+                test_key(),
+                Box::new(FileAuditAnchor::new(&anchor_path))
+            ),
+            Err(StorageError::AuditIntegrity(_))
+        ));
+
+        // Operator recovery quarantines the exact binary evidence and re-anchors cleanly.
+        let mut recovered = Ledger::operator_recover_missing_anchor(
+            &db_path,
+            test_key(),
+            Box::new(FileAuditAnchor::new(&anchor_path)),
+            "binary corruption on anchor",
+            now,
+        )
+        .unwrap();
+        assert!(recovered.verify_audit_chain().is_ok());
+        let payload: String = recovered
+            .connection()
+            .query_row(
+                "SELECT payload_json FROM audit_log ORDER BY seq DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&payload).unwrap();
+        assert_eq!(parsed["recovery_kind"], "malformed_anchor");
+        let quarantined = parsed["quarantined_anchor_path"].as_str().unwrap();
+        assert_eq!(std::fs::read(quarantined).unwrap(), binary_corrupt);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round8_2_invalid_sqlite_column_type_in_audit_log_latches_halt_and_blocks_writes() {
+        let now = Utc::now();
+
+        // Case A: BLOB placed in row 1's TEXT `payload_json` -> verify_audit_chain MUST return
+        // AuditIntegrity (not Sqlite), latch halt, and block subsequent writes!
+        let mut l1 =
+            Ledger::open_in_memory(test_key(), Some(Box::new(InMemoryAuditAnchor::default())))
+                .unwrap();
+        l1.upsert_account(&sample_account(false)).unwrap();
+        l1.set_account_halted("puneet-main", true, Some("h"), now)
+            .unwrap();
+        l1.set_account_halted("puneet-main", false, Some("r"), now)
+            .unwrap();
+        assert!(!l1.is_account_halted("puneet-main").unwrap());
+
+        l1.connection()
+            .execute(
+                "UPDATE audit_log SET payload_json = X'DEADBEEF' WHERE seq = 1",
+                [],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            l1.verify_audit_chain(),
+            Err(StorageError::AuditIntegrity(_))
+        ));
+        assert!(l1.is_integrity_failed());
+        assert!(l1.is_account_halted("puneet-main").unwrap());
+        assert!(matches!(
+            l1.set_account_halted("puneet-main", false, Some("must block"), now),
+            Err(StorageError::AuditIntegrity(_))
+        ));
+
+        // Case B: BLOB placed in latest row's `entry_hash` -> direct write's head check MUST
+        // also classify InvalidColumnType as AuditIntegrity and latch halt!
+        let mut l2 =
+            Ledger::open_in_memory(test_key(), Some(Box::new(InMemoryAuditAnchor::default())))
+                .unwrap();
+        l2.upsert_account(&sample_account(false)).unwrap();
+        l2.connection()
+            .execute(
+                "UPDATE audit_log SET entry_hash = X'01020304' WHERE seq = 1",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            l2.set_account_halted("puneet-main", true, Some("head blob"), now),
+            Err(StorageError::AuditIntegrity(_))
+        ));
+        assert!(l2.is_integrity_failed());
+        assert!(l2.is_account_halted("puneet-main").unwrap());
+    }
+
+    #[test]
+    fn round8_3_anchor_read_io_failure_defers_replacement_without_overwriting_anchor() {
+        let fail_save = Arc::new(AtomicBool::new(false));
+        let fail_load = Arc::new(AtomicBool::new(false));
+        let shared_inner = Arc::new(InMemoryAuditAnchor::default());
+
+        struct SharedFlakyAnchor {
+            fail_save: Arc<AtomicBool>,
+            fail_load: Arc<AtomicBool>,
+            inner: Arc<InMemoryAuditAnchor>,
+        }
+        impl AuditAnchorStore for SharedFlakyAnchor {
+            fn save_anchor(&self, anchor: &AuditAnchor) -> Result<(), AnchorStoreError> {
+                if self.fail_save.load(Ordering::SeqCst) {
+                    return Err(AnchorStoreError::Io("disk full".into()));
+                }
+                self.inner.save_anchor(anchor)
+            }
+            fn load_anchor(&self) -> Result<Option<AuditAnchor>, AnchorStoreError> {
+                if self.fail_load.load(Ordering::SeqCst) {
+                    return Err(AnchorStoreError::Io("transient read error".into()));
+                }
+                self.inner.load_anchor()
+            }
+            fn quarantine_malformed_anchor(
+                &self,
+                suffix: &str,
+            ) -> Result<Option<String>, AnchorStoreError> {
+                self.inner.quarantine_malformed_anchor(suffix)
+            }
+        }
+
+        let mut ledger = Ledger::open_in_memory(
+            test_key(),
+            Some(Box::new(SharedFlakyAnchor {
+                fail_save: Arc::clone(&fail_save),
+                fail_load: Arc::clone(&fail_load),
+                inner: Arc::clone(&shared_inner),
+            })),
+        )
+        .unwrap();
+        let now = Utc::now();
+
+        // Row 1 commits and anchors at seq=1.
+        assert_eq!(
+            ledger.upsert_account(&sample_account(false)).unwrap(),
+            WriteOutcome::Committed
+        );
+        assert_eq!(shared_inner.load_anchor().unwrap().unwrap().seq, 1);
+
+        // Anchor read fails transiently while anchor write remains operational!
+        fail_load.store(true, Ordering::SeqCst);
+        let outcome = ledger
+            .set_account_halted("puneet-main", true, Some("during read fault"), now)
+            .unwrap();
+        // SQLite commits cleanly, does NOT latch integrity_failed, returns CommittedAnchorPending,
+        // AND does NOT overwrite the unverified seq=1 anchor!
+        assert!(matches!(
+            outcome,
+            WriteOutcome::CommittedAnchorPending { .. }
+        ));
+        assert!(!ledger.is_integrity_failed());
+        assert!(ledger.is_account_halted("puneet-main").unwrap());
+        assert_eq!(shared_inner.load_anchor().unwrap().unwrap().seq, 1);
+
+        // Once anchor reads recover, sync_anchor verifies seq=1 anchor + chain + expected_head (seq=2)
+        // and cleanly advances the external anchor to seq=2.
+        fail_load.store(false, Ordering::SeqCst);
+        ledger.sync_anchor().unwrap();
+        assert_eq!(shared_inner.load_anchor().unwrap().unwrap().seq, 2);
+        assert!(ledger.verify_audit_chain().is_ok());
     }
 
     #[test]

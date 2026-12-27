@@ -7,8 +7,10 @@
 - **Round 4 Commit:** `a630b31` (`phase-1a: apply round 4 review fixes`)
 - **Round 5 Commit:** `b31b9c1` (`phase-1a: apply round 5 review fixes`)
 - **Round 6 Commit:** `a9aafe9` (`phase-1a: apply round 6 review fixes`)
+- **Round 7 Commit:** `b8c279d` (`phase-1a: apply round 7 review fixes`)
+- **Release Tag:** `v0.02` (Phase 1A signed off — Round 8 fixes + complete review log)
 - **Date:** 2026-12-27
-- **Status:** Rounds 1–7 all resolved & verified (`31/31` active tests + 1 ignored Keychain test, `cargo fmt --check`, and `cargo clippy --all-targets -- -D warnings` clean)
+- **Status:** Signed off (`v0.02`); Rounds 1–8 all resolved & verified (`34/34` active tests + 1 ignored Keychain test, `cargo fmt --check`, and `cargo clippy --all-targets -- -D warnings` clean)
 
 ---
 
@@ -51,14 +53,14 @@
 - **On-disk SQLite reopen & crash-boot recovery test:** `ledger::tests::on_disk_reopen_preserves_halt_version_submitted_utc_and_anchor` verifies WAL persistence, `is_halted`, `version`, `submitted_utc`, `Submitting → Unknown` boot promotion, and file-backed audit anchor across close/reopen.
 - **Native macOS Keychain live test:** `keychain::tests::macos_native_keychain_round_trip_with_special_chars` verifies add, read, overwrite (`SecItemUpdate`), delete, and lossless round-trip of quotes, backslashes, and newlines against Login Keychain.
 
-### Verification Results (Post–Round 7)
+### Verification Results (Post–Round 8)
 
 ```text
 cargo fmt --all -- --check                              -> OK
 cargo clippy --offline --all-targets -- -D warnings     -> OK (0 warnings)
 cargo test --offline
   om-domain:  17 passed; 0 failed
-  om-storage: 14 passed; 0 failed (1 ignored: requires unlocked Login Keychain)
+  om-storage: 17 passed; 0 failed (1 ignored: requires unlocked Login Keychain)
 ```
 
 ---
@@ -143,3 +145,27 @@ cargo test --offline
 | **R7-2** | **Should Fix** | `om-storage` Ledger | Mid-session tampering caught by `verify_audit_chain()` (e.g., editing audit row 1) returned `Err` without latching `integrity_failed`, leaving `is_account_halted` `false` and letting subsequent writes succeed. | Changed `verify_audit_chain(&mut self)` to take `&mut self` and latch `integrity_failed = true` on `StorageError::AuditIntegrity`, matching `sync_anchor()`. Added mid-session row-1 tampering test. | `crates/om-storage/src/ledger.rs` · `round7_2_verify_audit_chain_tampering_latches_halt_and_blocks_writes` |
 | **R7-3** | **Should Fix** | `om-storage` Audit Anchor | `FileAuditAnchor::load_anchor` checked `path.exists()`, which returns `false` on directory permission errors (`EACCES`), misclassifying a transient access issue as a deleted anchor (`MissingAnchor`) and latching failure. | Dropped `path.exists()`; directly reads the file, returning `Ok(None)` ONLY on `ErrorKind::NotFound` and `Err(AnchorStoreError::Io(_))` for all other OS/permission errors. Added Unix `chmod 000` directory permission test. | `crates/om-storage/src/audit.rs`, `ledger.rs` · `round7_3_unreadable_anchor_dir_is_transient_io_not_deleted_anchor` |
 | **R7-4** | **Should Fix** | `om-storage` Audit Anchor | `FileAuditAnchor::save_anchor` did not `fsync` the temp file or parent directory (risking 0-byte anchors on power cut), and both `open` and `operator_recover_missing_anchor` refused a 0-byte/malformed anchor with no programmatic recovery path. | Added `file.sync_all()` before atomic rename + `sync_parent_dir()` after rename/quarantine. Added `AuditAnchorStore::quarantine_malformed_anchor` so `operator_recover_missing_anchor` verifies the intact HMAC chain first, renames a malformed/0-byte anchor aside as preserved forensic evidence, logs `quarantined_anchor_path` + `recovery_kind` in `AUDIT_ANCHOR_RECOVERED`, and writes a fresh signed anchor (still refusing tampered DBs without moving the file). | `crates/om-storage/src/audit.rs`, `ledger.rs` · `round7_4_zero_byte_anchor_recovery_quarantines_evidence_and_audits` |
+
+---
+
+## 10. Round 8 Review Findings & Failure-Handling Matrix
+
+| # | Severity | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- | --- |
+| **R8-1** | **Must Fix** | `om-storage` Audit Anchor | `FileAuditAnchor::load_anchor` used `read_to_string()`, misclassifying non-UTF-8 binary corruption (`0xFF`) as transient `AnchorStoreError::Io` and letting ordinary writes overwrite the corrupted anchor. | Replaced `read_to_string()` with `std::fs::read()` + `serde_json::from_slice()`, classifying any invalid UTF-8 or JSON bytes as `AnchorStoreError::Malformed` (latches `integrity_failed`, blocks writes, preserves binary evidence, and enables quarantine recovery). | `crates/om-storage/src/audit.rs`, `ledger.rs` · `round8_1_binary_non_utf8_anchor_latches_blocks_and_recovers_with_evidence` |
+| **R8-2** | **Must Fix** | `om-storage` Audit Log | Invalid SQLite column types in `audit_log` (e.g., a `BLOB` written into `TEXT payload_json`) returned `StorageError::Sqlite`, bypassing the integrity latch and leaving trading unhalted. | Added `classify_audit_sqlite_error` in `audit.rs` mapping `InvalidColumnType`, `IntegralValueOutOfRange`, `Utf8Error`, `NulError`, `FromSqlConversionFailure`, and `DatabaseCorrupt`/`NotADatabase` to `AuditError::CorruptedRowData` (`StorageError::AuditIntegrity`), while keeping busy/locked/disk-full/trigger faults operational (`StorageError::Sqlite`). Applied across `verify_chain`, `append_entry_checked`, and `latest_entry`. | `crates/om-storage/src/audit.rs`, `ledger.rs` · `round8_2_invalid_sqlite_column_type_in_audit_log_latches_halt_and_blocks_writes` |
+| **R8-3** | **Should Fix** | `om-storage` Ledger | When anchor reads failed transiently (`AnchorStoreError::Io`) while anchor writes remained operational, ordinary writes replaced an anchor whose contents could not be verified and returned `Committed`. | Added `AnchorWritePolicy::{AllowReplace, DeferReplace { read_error }}` returned by `ensure_writable_integrity()`. On transient anchor read failure, SQLite still commits for durability without latching, but `persist_anchor_nonfatal` defers anchor replacement (leaving the unverified anchor untouched) and returns `WriteOutcome::CommittedAnchorPending` until `sync_anchor()` can verify and advance it. | `crates/om-storage/src/ledger.rs` · `round8_3_anchor_read_io_failure_defers_replacement_without_overwriting_anchor` |
+
+### Failure-Handling Matrix Contract (Implemented & Verified)
+
+| Failure | Latch `integrity_failed` | Allow SQLite commit | Replace external anchor |
+| --- | --- | --- | --- |
+| Valid anchor and chain | No | Yes | Yes |
+| Malformed JSON anchor | Yes | No | No |
+| Invalid binary / non-UTF-8 anchor | Yes | No | No |
+| Invalid anchor HMAC signature | Yes | No | No |
+| Audit row data corruption (`BLOB` in `TEXT`, etc.) | Yes | No | No |
+| Unexpected audit head / deleted tail | Yes | No | No |
+| Temporary anchor read I/O failure | No | Yes (`CommittedAnchorPending`) | No (deferred until verified) |
+| Temporary anchor write I/O failure | No | Yes (`CommittedAnchorPending`) | Retry via `sync_anchor()` |
+| Temporary SQLite failure (busy / disk full) | No | Transaction fails (`Sqlite`) | No |

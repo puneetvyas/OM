@@ -11,7 +11,7 @@ Built around a single **Core Service** with a fail-closed **Risk Gate**, tamper-
 - **[Decisions & Pre-Build Checklist](docs/DECISIONS.md)** — Settled ADRs (`ADR-01`–`ADR-13`), signed-off owner decisions (`OD-1`–`OD-6`), and Zerodha API verification items (`Z-1`–`Z-8`).
 - **[Business & Functional Specification](docs/spec/functional-specification.md)** — Original business & functional spec (`ACC`, `WSP`, `MKT`, `CHT`, `ORD`, `POS`, `OPT`, `ALT`, `STR`, `REP`, `CLI`, `RSK`, `STP`, `INT`, `NFR`, `SEC`, `ACT-1`–`ACT-12`) plus diagrams under `docs/spec/images/`.
 - **Phase Code Reviews**
-  - **[Phase 1A Review & Resolution Log](docs/reviews/phase-1a-review.md)** — All 10 blockers, 9 should-fix items, and test gaps from the Phase 1A audit with exact fixes and verification proofs.
+  - **[Phase 1A Review & Resolution Log](docs/reviews/phase-1a-review.md)** — Complete 8-round audit log (`v0.02`, Phase 1A signed off): all blockers, should-fix items, failure-handling matrix, and 34 automated proof tests.
 
 ## Planned Architecture
 
