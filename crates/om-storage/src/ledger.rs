@@ -1,4 +1,4 @@
-use crate::audit::{self, AnchorStoreError, AuditAnchor, AuditAnchorStore};
+use crate::audit::{self, AnchorStoreError, AuditAnchor, AuditAnchorStore, AuditOpError};
 use crate::keychain::SecretString;
 use crate::migrations;
 use chrono::{DateTime, Utc};
@@ -41,6 +41,15 @@ pub enum StorageError {
     AuditIntegrity(String),
     #[error("audit anchor persistence failed: {0}")]
     Anchor(String),
+}
+
+impl From<AuditOpError> for StorageError {
+    fn from(err: AuditOpError) -> Self {
+        match err {
+            AuditOpError::Sqlite(e) => Self::Sqlite(e),
+            AuditOpError::Integrity(e) => Self::AuditIntegrity(e.to_string()),
+        }
+    }
 }
 
 /// Outcome of a committed ledger write.
@@ -166,11 +175,14 @@ impl Ledger {
         })
     }
 
-    /// Explicit operator-only recovery step when an anchor file was legitimately lost (e.g. backup restore).
+    /// Explicit operator-only recovery step when an anchor file was legitimately lost or damaged
+    /// (e.g., backup restore or zero-byte file after power loss — R7-4).
     ///
-    /// Verifies the full HMAC-keyed chain with the provided key, refuses if an anchor file already exists
-    /// (including malformed/corrupted anchors) or if `audit_log` was wiped on a non-empty DB,
-    /// appends an `AUDIT_ANCHOR_RECOVERED` audit entry, and writes a fresh signed anchor at that entry.
+    /// - Refuses if a parseable anchor already exists (never masks an ahead or forged anchor).
+    /// - Verifies the full HMAC-keyed chain and non-wiped ledger invariant BEFORE moving any file.
+    /// - If the existing anchor is malformed/damaged, renames it aside as preserved forensic evidence
+    ///   and records the quarantine path & parse error inside the `AUDIT_ANCHOR_RECOVERED` audit entry.
+    /// - Writes and fsyncs a fresh signed anchor at the new audit head.
     pub fn operator_recover_missing_anchor(
         path: impl AsRef<Path>,
         audit_hmac_key: SecretString,
@@ -185,20 +197,16 @@ impl Ledger {
         }
         let mut conn = Connection::open(path)?;
         migrations::run_migrations(&conn)?;
-        match audit_anchor.load_anchor() {
+        let malformed_err = match audit_anchor.load_anchor() {
             Ok(Some(_)) => {
                 return Err(StorageError::AuditIntegrity(
-                    "cannot run missing-anchor recovery: an anchor already exists".into(),
+                    "cannot run anchor recovery: a parseable anchor already exists".into(),
                 ));
             }
-            Err(AnchorStoreError::Malformed(msg)) => {
-                return Err(StorageError::AuditIntegrity(format!(
-                    "cannot run missing-anchor recovery: existing anchor is malformed/corrupted: {msg}"
-                )));
-            }
+            Err(AnchorStoreError::Malformed(msg)) => Some(msg),
             Err(AnchorStoreError::Io(msg)) => return Err(StorageError::Anchor(msg)),
-            Ok(None) => {}
-        }
+            Ok(None) => None,
+        };
 
         let key_bytes = audit_hmac_key.expose_secret().as_bytes().to_vec();
         let (verification, _) = validate_audit_integrity(AuditValidationRequest {
@@ -209,11 +217,28 @@ impl Ledger {
             expected_head: None,
         })?;
 
+        let quarantined_anchor_path = if malformed_err.is_some() {
+            let suffix = now_utc.format("%Y%m%dT%H%M%S%.3fZ").to_string();
+            audit_anchor
+                .quarantine_malformed_anchor(&suffix)
+                .map_err(map_anchor_store_error)?
+        } else {
+            None
+        };
+
         let prev_head = (verification.latest_seq > 0)
             .then_some((verification.latest_seq, verification.latest_hash.clone()));
+        let recovery_kind = if malformed_err.is_some() {
+            "malformed_anchor"
+        } else {
+            "missing_anchor"
+        };
         let payload = serde_json::json!({
+            "recovery_kind": recovery_kind,
             "previous_latest_seq": verification.latest_seq,
             "previous_latest_hash": verification.latest_hash,
+            "malformed_parse_error": malformed_err,
+            "quarantined_anchor_path": quarantined_anchor_path,
             "operator_note": operator_note,
             "recovered_utc": now_utc.to_rfc3339(),
         })
@@ -226,8 +251,7 @@ impl Ledger {
             "AUDIT_ANCHOR_RECOVERED",
             &payload,
             now_utc,
-        )
-        .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
+        )?;
         tx.commit()?;
 
         let signed = AuditAnchor::sign(
@@ -439,8 +463,7 @@ impl Ledger {
                 "ACCOUNT_UPSERT",
                 &payload,
                 acc.updated_utc,
-            )
-            .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
+            )?;
             tx.commit()?;
             Ok(entry)
         })();
@@ -482,8 +505,7 @@ impl Ledger {
                 if halted { "RISK_HALT" } else { "RISK_RESUME" },
                 &payload,
                 now_utc,
-            )
-            .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
+            )?;
             tx.commit()?;
             Ok(entry)
         })();
@@ -537,8 +559,7 @@ impl Ledger {
                 "ORDER_TRANSITION",
                 &audit_payload,
                 now_utc,
-            )
-            .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
+            )?;
             tx.commit()?;
             Ok((new_version, entry))
         })();
@@ -681,8 +702,7 @@ impl Ledger {
                 "FILL_RECORDED",
                 &fill_payload,
                 fill.filled_utc,
-            )
-            .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
+            )?;
             let audit_payload =
                 build_order_audit_payload(order, Some(from_state), event_label, new_version);
             let entry = audit::append_entry_checked(
@@ -692,8 +712,7 @@ impl Ledger {
                 "ORDER_TRANSITION",
                 &audit_payload,
                 now_utc,
-            )
-            .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
+            )?;
             tx.commit()?;
             Ok(TxOutcome::Applied {
                 new_version,
@@ -821,8 +840,7 @@ impl Ledger {
                     "BOOT_PROMOTE_UNKNOWN",
                     &payload,
                     now_utc,
-                )
-                .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
+                )?;
                 running_head = Some((entry.seq, entry.entry_hash.clone()));
                 last_entry = Some(entry);
             }
@@ -870,8 +888,7 @@ impl Ledger {
                 "RISK_DECISION",
                 &payload,
                 dec.decided_utc,
-            )
-            .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
+            )?;
             tx.commit()?;
             Ok(entry)
         })();
@@ -882,15 +899,17 @@ impl Ledger {
 
     /// Verifies the full HMAC-SHA256 audit chain, signed external anchor, non-wiped invariant,
     /// and active-session `expected_head` via the centralized audit validator (R6-2).
-    pub fn verify_audit_chain(&self) -> Result<audit::AuditVerification, StorageError> {
+    /// Latches `integrity_failed = true` (halting trading) on any `AuditIntegrity` error (R7-2).
+    pub fn verify_audit_chain(&mut self) -> Result<audit::AuditVerification, StorageError> {
         self.ensure_integrity_ok()?;
-        let (verification, _) = validate_audit_integrity(AuditValidationRequest {
+        let res = validate_audit_integrity(AuditValidationRequest {
             conn: &self.conn,
             hmac_key: self.key_bytes(),
             anchor_store: self.audit_anchor.as_deref(),
             anchor_required: self.audit_anchor.is_some(),
             expected_head: Some(self.expected_head.clone()),
-        })?;
+        });
+        let (verification, _) = self.mark_integrity_failed_if_audit_err(res)?;
         Ok(verification)
     }
 }
@@ -913,7 +932,7 @@ fn map_anchor_store_error(err: AnchorStoreError) -> StorageError {
 }
 
 /// Centralized audit integrity validator shared by `open`, `operator_recover_missing_anchor`,
-/// `verify_audit_chain`, and `sync_anchor` (R6-2 & R6-3).
+/// `verify_audit_chain`, and `sync_anchor` (R6-2, R6-3, R7-1).
 fn validate_audit_integrity(
     req: AuditValidationRequest<'_>,
 ) -> Result<(audit::AuditVerification, bool), StorageError> {
@@ -924,8 +943,7 @@ fn validate_audit_integrity(
     let anchor_present = anchor.is_some();
 
     let verification =
-        audit::verify_chain(req.conn, req.hmac_key, req.anchor_required, anchor.as_ref())
-            .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
+        audit::verify_chain(req.conn, req.hmac_key, req.anchor_required, anchor.as_ref())?;
 
     if verification.entries_checked == 0 && has_any_ledger_rows(req.conn)? {
         return Err(StorageError::AuditIntegrity(
@@ -1384,6 +1402,12 @@ mod tests {
             }
             self.inner.load_anchor()
         }
+        fn quarantine_malformed_anchor(
+            &self,
+            _suffix: &str,
+        ) -> Result<Option<String>, AnchorStoreError> {
+            Ok(None)
+        }
     }
 
     #[test]
@@ -1724,21 +1748,23 @@ mod tests {
                 .set_account_halted("puneet-main", false, Some("clear"), now)
                 .unwrap();
 
-            // Mid-session truncation: delete rows 2..=3 -> verify, ordinary writes, AND sync_anchor MUST fail closed (R4-3)!
+            // Mid-session truncation: delete rows 2..=3 -> ordinary write MUST fail closed (R4-3),
+            // latch integrity_failed, make is_account_halted return true, and NOT overwrite the anchor!
             ledger
                 .connection()
                 .execute("DELETE FROM audit_log WHERE seq >= 2", [])
                 .unwrap();
-            assert!(ledger.verify_audit_chain().is_err());
             assert!(!ledger.is_integrity_failed());
-            // Ordinary write MUST fail closed, set integrity_failed, make is_account_halted return true,
-            // and NOT overwrite the external anchor!
             assert!(matches!(
                 ledger.set_account_halted("puneet-main", true, Some("after trunc"), now),
                 Err(StorageError::AuditIntegrity(_))
             ));
             assert!(ledger.is_integrity_failed());
             assert!(ledger.is_account_halted("puneet-main").unwrap());
+            assert!(matches!(
+                ledger.verify_audit_chain(),
+                Err(StorageError::AuditIntegrity(_))
+            ));
             assert!(matches!(
                 ledger.sync_anchor(),
                 Err(StorageError::AuditIntegrity(_))
@@ -1807,7 +1833,7 @@ mod tests {
             Ledger::open(&db3, test_key(), Box::new(FileAuditAnchor::new(&anchor3)),),
             Err(StorageError::AuditIntegrity(_))
         ));
-        let recovered = Ledger::operator_recover_missing_anchor(
+        let mut recovered = Ledger::operator_recover_missing_anchor(
             &db3,
             test_key(),
             Box::new(FileAuditAnchor::new(&anchor3)),
@@ -1860,59 +1886,62 @@ mod tests {
 
     #[test]
     fn round5_sync_anchor_rejects_tail_deletion_when_anchor_is_behind_expected_head() {
-        let fail = Arc::new(AtomicBool::new(false));
-        let fail_load_io = Arc::new(AtomicBool::new(false));
-        let inner = InMemoryAuditAnchor::default();
-        let anchor = Box::new(FlakyAnchor {
-            fail: Arc::clone(&fail),
-            fail_load_io,
-            inner,
-        });
-        let mut ledger = Ledger::open_in_memory(test_key(), Some(anchor)).unwrap();
         let now = Utc::now();
-
-        // Row 1 committed & anchored at seq=1.
-        assert_eq!(
-            ledger.upsert_account(&sample_account(false)).unwrap(),
-            WriteOutcome::Committed
-        );
-        // Simulate external anchor failure for rows 2 and 3 -> anchor stays at seq=1 while expected_head is seq=3.
-        fail.store(true, Ordering::SeqCst);
-        assert!(matches!(
+        let make_behind_truncated = || {
+            let fail = Arc::new(AtomicBool::new(false));
+            let fail_load_io = Arc::new(AtomicBool::new(false));
+            let anchor = Box::new(FlakyAnchor {
+                fail: Arc::clone(&fail),
+                fail_load_io,
+                inner: InMemoryAuditAnchor::default(),
+            });
+            let mut ledger = Ledger::open_in_memory(test_key(), Some(anchor)).unwrap();
+            // Row 1 committed & anchored at seq=1.
+            assert_eq!(
+                ledger.upsert_account(&sample_account(false)).unwrap(),
+                WriteOutcome::Committed
+            );
+            // Simulate external anchor failure for rows 2 and 3 -> anchor stays at seq=1 while expected_head is seq=3.
+            fail.store(true, Ordering::SeqCst);
+            assert!(matches!(
+                ledger
+                    .set_account_halted("puneet-main", true, Some("h1"), now)
+                    .unwrap(),
+                WriteOutcome::CommittedAnchorPending { .. }
+            ));
+            assert!(matches!(
+                ledger
+                    .set_account_halted("puneet-main", false, Some("r1"), now)
+                    .unwrap(),
+                WriteOutcome::CommittedAnchorPending { .. }
+            ));
+            assert!(!ledger.is_account_halted("puneet-main").unwrap());
+            // Attacker deletes row 3 of 3 while anchor is still at seq=1, then disk recovers.
             ledger
-                .set_account_halted("puneet-main", true, Some("h1"), now)
-                .unwrap(),
-            WriteOutcome::CommittedAnchorPending { .. }
-        ));
-        assert!(matches!(
+                .connection()
+                .execute("DELETE FROM audit_log WHERE seq = 3", [])
+                .unwrap();
+            fail.store(false, Ordering::SeqCst);
             ledger
-                .set_account_halted("puneet-main", false, Some("r1"), now)
-                .unwrap(),
-            WriteOutcome::CommittedAnchorPending { .. }
-        ));
-        assert!(!ledger.is_account_halted("puneet-main").unwrap());
+        };
 
-        // Attacker deletes row 3 of 3 while anchor is still at seq=1, then disk recovers.
-        ledger
-            .connection()
-            .execute("DELETE FROM audit_log WHERE seq = 3", [])
-            .unwrap();
-        fail.store(false, Ordering::SeqCst);
-
-        // R6-2: verify_audit_chain() MUST ALSO reject the deleted tail (expected seq=3 vs found seq=2)!
+        // Path A (R6-2 + R7-2): verify_audit_chain() independently rejects the deleted tail and latches halt!
+        let mut l_verify = make_behind_truncated();
         assert!(matches!(
-            ledger.verify_audit_chain(),
+            l_verify.verify_audit_chain(),
             Err(StorageError::AuditIntegrity(_))
         ));
+        assert!(l_verify.is_integrity_failed());
+        assert!(l_verify.is_account_halted("puneet-main").unwrap());
 
-        // sync_anchor MUST detect head divergence (expected seq=3 vs found seq=2), fail closed,
-        // and mark integrity_failed so is_account_halted reports true!
+        // Path B (R5-4): sync_anchor() independently rejects the deleted tail and latches halt!
+        let mut l_sync = make_behind_truncated();
         assert!(matches!(
-            ledger.sync_anchor(),
+            l_sync.sync_anchor(),
             Err(StorageError::AuditIntegrity(_))
         ));
-        assert!(ledger.is_integrity_failed());
-        assert!(ledger.is_account_halted("puneet-main").unwrap());
+        assert!(l_sync.is_integrity_failed());
+        assert!(l_sync.is_account_halted("puneet-main").unwrap());
     }
 
     #[test]
@@ -1955,22 +1984,12 @@ mod tests {
             );
         }
 
-        // Case 2: Reopening and recovery also refuse the malformed anchor with AuditIntegrity.
+        // Case 2: Reopening refuses the malformed anchor with AuditIntegrity.
         assert!(matches!(
             Ledger::open(
                 &db_path,
                 test_key(),
                 Box::new(FileAuditAnchor::new(&anchor_path))
-            ),
-            Err(StorageError::AuditIntegrity(_))
-        ));
-        assert!(matches!(
-            Ledger::operator_recover_missing_anchor(
-                &db_path,
-                test_key(),
-                Box::new(FileAuditAnchor::new(&anchor_path)),
-                "cannot overwrite corrupted anchor",
-                now,
             ),
             Err(StorageError::AuditIntegrity(_))
         ));
@@ -2015,6 +2034,275 @@ mod tests {
         fail_load.store(false, Ordering::SeqCst);
         l3.sync_anchor().unwrap();
         assert!(l3.verify_audit_chain().is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round7_1_transient_sqlite_error_does_not_latch_integrity_failure() {
+        let mut ledger =
+            Ledger::open_in_memory(test_key(), Some(Box::new(InMemoryAuditAnchor::default())))
+                .unwrap();
+        let now = Utc::now();
+        ledger.upsert_account(&sample_account(false)).unwrap();
+        let mut order = make_live_order(&mut ledger, "B-DISK", 50, now);
+
+        // Simulate transient SQLite write failure on audit_log (e.g., full disk).
+        ledger
+            .connection()
+            .execute(
+                "CREATE TRIGGER fail_audit_insert BEFORE INSERT ON audit_log
+                 BEGIN SELECT RAISE(ABORT, 'simulated disk full'); END;",
+                [],
+            )
+            .unwrap();
+
+        assert!(matches!(
+            ledger.set_account_halted("puneet-main", true, Some("during fault"), now),
+            Err(StorageError::Sqlite(_))
+        ));
+        assert!(!ledger.is_integrity_failed());
+        assert!(!ledger.is_account_halted("puneet-main").unwrap());
+
+        order
+            .apply(
+                OrderEvent::TradeFill {
+                    broker_order_id: "B-DISK".into(),
+                    cumulative_filled: 50,
+                },
+                now,
+            )
+            .unwrap();
+        let fill = FillRecord {
+            fill_id: Uuid::now_v7(),
+            internal_id: order.internal_id,
+            broker_order_id: "B-DISK".into(),
+            broker_trade_id: "T-DISK-50".into(),
+            qty: 50,
+            price: Price::from_str_exact("1500.00").unwrap(),
+            est_charges: Money::from_str_exact("5.00").unwrap(),
+            actual_charges: None,
+            filled_utc: now,
+        };
+        assert!(matches!(
+            ledger.record_fill_and_order_transition(
+                &mut order,
+                OrderState::Acknowledged,
+                "FillDuringFault",
+                "{}",
+                &fill,
+                now
+            ),
+            Err(StorageError::Sqlite(_))
+        ));
+        assert!(!ledger.is_integrity_failed());
+
+        // Clear simulated disk fault -> fill and verification MUST succeed without restart!
+        ledger
+            .connection()
+            .execute("DROP TRIGGER fail_audit_insert", [])
+            .unwrap();
+        assert_eq!(
+            ledger
+                .record_fill_and_order_transition(
+                    &mut order,
+                    OrderState::Acknowledged,
+                    "FillAfterFault",
+                    "{}",
+                    &fill,
+                    now
+                )
+                .unwrap(),
+            FillWriteOutcome::Applied {
+                write: WriteOutcome::Committed,
+                fills: FillCompleteness::Complete,
+            }
+        );
+        assert!(ledger.verify_audit_chain().is_ok());
+    }
+
+    #[test]
+    fn round7_2_verify_audit_chain_tampering_latches_halt_and_blocks_writes() {
+        let mut ledger =
+            Ledger::open_in_memory(test_key(), Some(Box::new(InMemoryAuditAnchor::default())))
+                .unwrap();
+        let now = Utc::now();
+        ledger.upsert_account(&sample_account(false)).unwrap();
+        ledger
+            .set_account_halted("puneet-main", true, Some("h"), now)
+            .unwrap();
+        ledger
+            .set_account_halted("puneet-main", false, Some("r"), now)
+            .unwrap();
+        assert!(!ledger.is_account_halted("puneet-main").unwrap());
+
+        // Tamper with audit row 1 mid-session (expected_head at seq=3 is unchanged!).
+        ledger
+            .connection()
+            .execute(
+                "UPDATE audit_log SET payload_json = '{\"tampered\":true}' WHERE seq = 1",
+                [],
+            )
+            .unwrap();
+
+        // verify_audit_chain() MUST fail, latch integrity_failed, halt trading, and block subsequent writes!
+        assert!(matches!(
+            ledger.verify_audit_chain(),
+            Err(StorageError::AuditIntegrity(_))
+        ));
+        assert!(ledger.is_integrity_failed());
+        assert!(ledger.is_account_halted("puneet-main").unwrap());
+        assert!(matches!(
+            ledger.set_account_halted("puneet-main", false, Some("should block"), now),
+            Err(StorageError::AuditIntegrity(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn round7_3_unreadable_anchor_dir_is_transient_io_not_deleted_anchor() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestoreMode(std::path::PathBuf);
+        impl Drop for RestoreMode {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!("om_perm_anchor_{}", Uuid::now_v7()));
+        let anchor_dir = dir.join("anchors");
+        std::fs::create_dir_all(&anchor_dir).unwrap();
+        let _restore = RestoreMode(anchor_dir.clone());
+        let db_path = dir.join("ledger.db");
+        let anchor_path = anchor_dir.join("audit.anchor");
+
+        let mut ledger = Ledger::open(
+            &db_path,
+            test_key(),
+            Box::new(FileAuditAnchor::new(&anchor_path)),
+        )
+        .unwrap();
+        ledger.upsert_account(&sample_account(false)).unwrap();
+        assert!(!ledger.is_account_halted("puneet-main").unwrap());
+
+        // Make anchor folder unreadable -> MUST be reported as transient Anchor I/O error, NOT MissingAnchor!
+        std::fs::set_permissions(&anchor_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+        assert!(matches!(ledger.sync_anchor(), Err(StorageError::Anchor(_))));
+        assert!(!ledger.is_integrity_failed());
+        assert!(matches!(
+            ledger.verify_audit_chain(),
+            Err(StorageError::Anchor(_))
+        ));
+        assert!(!ledger.is_integrity_failed());
+        assert!(!ledger.is_account_halted("puneet-main").unwrap());
+
+        // Restore permissions -> verification and sync recover cleanly!
+        std::fs::set_permissions(&anchor_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        ledger.sync_anchor().unwrap();
+        assert!(ledger.verify_audit_chain().is_ok());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn round7_4_zero_byte_anchor_recovery_quarantines_evidence_and_audits() {
+        let dir = std::env::temp_dir().join(format!("om_zero_anchor_{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("ledger.db");
+        let anchor_path = dir.join("audit.anchor");
+        let now = Utc::now();
+
+        {
+            let mut ledger = Ledger::open(
+                &db_path,
+                test_key(),
+                Box::new(FileAuditAnchor::new(&anchor_path)),
+            )
+            .unwrap();
+            ledger.upsert_account(&sample_account(false)).unwrap();
+            ledger
+                .set_account_halted("puneet-main", true, Some("h"), now)
+                .unwrap();
+        }
+
+        // Simulate power cut leaving a zero-byte anchor file.
+        std::fs::write(&anchor_path, b"").unwrap();
+        assert!(matches!(
+            Ledger::open(
+                &db_path,
+                test_key(),
+                Box::new(FileAuditAnchor::new(&anchor_path))
+            ),
+            Err(StorageError::AuditIntegrity(_))
+        ));
+
+        // Explicit operator recovery verifies the intact HMAC chain, moves the 0-byte anchor aside as evidence,
+        // records AUDIT_ANCHOR_RECOVERED with the quarantine path, and writes a fresh signed anchor.
+        let mut recovered = Ledger::operator_recover_missing_anchor(
+            &db_path,
+            test_key(),
+            Box::new(FileAuditAnchor::new(&anchor_path)),
+            "power cut left 0-byte anchor",
+            now,
+        )
+        .unwrap();
+        assert!(recovered.verify_audit_chain().is_ok());
+
+        let (rec_seq, rec_event, rec_payload): (i64, String, String) = recovered
+            .connection()
+            .query_row(
+                "SELECT seq, event_type, payload_json FROM audit_log ORDER BY seq DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(rec_seq, 3);
+        assert_eq!(rec_event, "AUDIT_ANCHOR_RECOVERED");
+        let parsed: serde_json::Value = serde_json::from_str(&rec_payload).unwrap();
+        assert_eq!(parsed["recovery_kind"], "malformed_anchor");
+        let quarantined = parsed["quarantined_anchor_path"]
+            .as_str()
+            .expect("quarantined_anchor_path must be recorded");
+        assert!(std::path::Path::new(quarantined).exists());
+        assert_eq!(std::fs::read(quarantined).unwrap(), b"");
+
+        drop(recovered);
+        let mut reopened = Ledger::open(
+            &db_path,
+            test_key(),
+            Box::new(FileAuditAnchor::new(&anchor_path)),
+        )
+        .unwrap();
+        assert!(reopened.verify_audit_chain().is_ok());
+
+        // If the DB itself is tampered AND the anchor is malformed, recovery MUST fail and NOT move the anchor!
+        let db2 = dir.join("ledger2.db");
+        let anchor2 = dir.join("audit2.anchor");
+        {
+            let mut l2 =
+                Ledger::open(&db2, test_key(), Box::new(FileAuditAnchor::new(&anchor2))).unwrap();
+            l2.upsert_account(&sample_account(false)).unwrap();
+            l2.connection()
+                .execute(
+                    "UPDATE audit_log SET payload_json = '{\"bad\":1}' WHERE seq = 1",
+                    [],
+                )
+                .unwrap();
+        }
+        std::fs::write(&anchor2, b"corrupt").unwrap();
+        assert!(matches!(
+            Ledger::operator_recover_missing_anchor(
+                &db2,
+                test_key(),
+                Box::new(FileAuditAnchor::new(&anchor2)),
+                "must fail on tampered DB",
+                now,
+            ),
+            Err(StorageError::AuditIntegrity(_))
+        ));
+        assert_eq!(std::fs::read(&anchor2).unwrap(), b"corrupt");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

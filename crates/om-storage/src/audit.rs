@@ -58,9 +58,25 @@ pub enum AnchorStoreError {
 pub trait AuditAnchorStore: Send + Sync {
     fn save_anchor(&self, anchor: &AuditAnchor) -> Result<(), AnchorStoreError>;
     fn load_anchor(&self) -> Result<Option<AuditAnchor>, AnchorStoreError>;
+    /// Quarantines (renames aside) a malformed/damaged anchor so it is preserved as forensic
+    /// evidence during explicit operator recovery, returning the archived path/identifier if any.
+    fn quarantine_malformed_anchor(&self, suffix: &str)
+        -> Result<Option<String>, AnchorStoreError>;
 }
 
-/// Atomic file-backed anchor stored outside SQLite (e.g., `~/.om/audit.anchor`).
+fn sync_parent_dir(path: &std::path::Path) -> Result<(), AnchorStoreError> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    let dir_file = std::fs::File::open(dir).map_err(|e| AnchorStoreError::Io(e.to_string()))?;
+    dir_file
+        .sync_all()
+        .map_err(|e| AnchorStoreError::Io(e.to_string()))?;
+    Ok(())
+}
+
+/// Atomic, fsync-durable file-backed anchor stored outside SQLite (e.g., `~/.om/audit.anchor`).
 pub struct FileAuditAnchor {
     path: PathBuf,
 }
@@ -73,23 +89,60 @@ impl FileAuditAnchor {
 
 impl AuditAnchorStore for FileAuditAnchor {
     fn save_anchor(&self, anchor: &AuditAnchor) -> Result<(), AnchorStoreError> {
+        use std::io::Write;
         let json = serde_json::to_string_pretty(anchor)
             .map_err(|e| AnchorStoreError::Io(e.to_string()))?;
         let tmp = self.path.with_extension("anchor.tmp");
-        std::fs::write(&tmp, json).map_err(|e| AnchorStoreError::Io(e.to_string()))?;
+        {
+            let mut file =
+                std::fs::File::create(&tmp).map_err(|e| AnchorStoreError::Io(e.to_string()))?;
+            file.write_all(json.as_bytes())
+                .map_err(|e| AnchorStoreError::Io(e.to_string()))?;
+            file.sync_all()
+                .map_err(|e| AnchorStoreError::Io(e.to_string()))?;
+        }
         std::fs::rename(&tmp, &self.path).map_err(|e| AnchorStoreError::Io(e.to_string()))?;
+        sync_parent_dir(&self.path)?;
         Ok(())
     }
 
     fn load_anchor(&self) -> Result<Option<AuditAnchor>, AnchorStoreError> {
-        if !self.path.exists() {
-            return Ok(None);
-        }
-        let raw =
-            std::fs::read_to_string(&self.path).map_err(|e| AnchorStoreError::Io(e.to_string()))?;
+        // R7-3: Do NOT call `path.exists()` (it returns false on permission errors).
+        // Treat only `ErrorKind::NotFound` as absent; surface all other I/O errors as `Io`.
+        let raw = match std::fs::read_to_string(&self.path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(AnchorStoreError::Io(e.to_string())),
+        };
         let anchor: AuditAnchor =
             serde_json::from_str(&raw).map_err(|e| AnchorStoreError::Malformed(e.to_string()))?;
         Ok(Some(anchor))
+    }
+
+    fn quarantine_malformed_anchor(
+        &self,
+        suffix: &str,
+    ) -> Result<Option<String>, AnchorStoreError> {
+        let stem = self
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("audit");
+        let ext = self
+            .path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("anchor");
+        let quarantine_name = format!("{stem}.corrupt-{suffix}.{ext}");
+        let quarantined = self.path.with_file_name(quarantine_name);
+        match std::fs::rename(&self.path, &quarantined) {
+            Ok(()) => {
+                sync_parent_dir(&self.path)?;
+                Ok(Some(quarantined.display().to_string()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(AnchorStoreError::Io(e.to_string())),
+        }
     }
 }
 
@@ -114,6 +167,13 @@ impl AuditAnchorStore for InMemoryAuditAnchor {
             .read()
             .map_err(|_| AnchorStoreError::Io("lock poisoned".to_string()))?
             .clone())
+    }
+
+    fn quarantine_malformed_anchor(
+        &self,
+        _suffix: &str,
+    ) -> Result<Option<String>, AnchorStoreError> {
+        Ok(None)
     }
 }
 
@@ -159,6 +219,15 @@ pub enum AuditError {
         expected: Option<(i64, String)>,
         found: Option<(i64, String)>,
     },
+}
+
+/// Typed audit operation error separating transient SQLite failures from true integrity violations (R7-1).
+#[derive(Debug, Error)]
+pub enum AuditOpError {
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error(transparent)]
+    Integrity(#[from] AuditError),
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -248,7 +317,7 @@ pub fn append_entry_checked(
     event_type: &str,
     payload_json: &str,
     now_utc: DateTime<Utc>,
-) -> Result<AuditEntry, Box<dyn std::error::Error>> {
+) -> Result<AuditEntry, AuditOpError> {
     let last: Option<(i64, String)> = conn
         .query_row(
             "SELECT seq, entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1",
@@ -265,7 +334,7 @@ pub fn append_entry_checked(
         _ => false,
     };
     if !matches {
-        return Err(Box::new(AuditError::HeadDiverged {
+        return Err(AuditOpError::Integrity(AuditError::HeadDiverged {
             expected: expected_head.map(|(s, h)| (s, h.to_string())),
             found: last,
         }));
@@ -338,10 +407,10 @@ pub fn verify_chain(
     hmac_key: &[u8],
     anchor_required: bool,
     anchor: Option<&AuditAnchor>,
-) -> Result<AuditVerification, Box<dyn std::error::Error>> {
+) -> Result<AuditVerification, AuditOpError> {
     if let Some(a) = anchor {
         if !a.verify_signature(hmac_key) {
-            return Err(Box::new(AuditError::AnchorSignatureInvalid));
+            return Err(AuditOpError::Integrity(AuditError::AnchorSignatureInvalid));
         }
     }
 
@@ -369,13 +438,13 @@ pub fn verify_chain(
     for (expected_seq, row) in (1_i64..).zip(rows) {
         let e = row?;
         if e.seq != expected_seq {
-            return Err(Box::new(AuditError::SequenceGap {
+            return Err(AuditOpError::Integrity(AuditError::SequenceGap {
                 expected: expected_seq,
                 found: e.seq,
             }));
         }
         if e.prev_hash != expected_prev {
-            return Err(Box::new(AuditError::PrevHashMismatch {
+            return Err(AuditOpError::Integrity(AuditError::PrevHashMismatch {
                 seq: e.seq,
                 expected: expected_prev,
                 found: e.prev_hash,
@@ -390,7 +459,7 @@ pub fn verify_chain(
             &e.created_utc,
         );
         if !constant_time_eq(e.entry_hash.as_bytes(), recomputed.as_bytes()) {
-            return Err(Box::new(AuditError::EntryHashMismatch {
+            return Err(AuditOpError::Integrity(AuditError::EntryHashMismatch {
                 seq: e.seq,
                 expected: recomputed,
                 found: e.entry_hash,
@@ -407,19 +476,21 @@ pub fn verify_chain(
     }
 
     if anchor_required && count > 0 && anchor.is_none() {
-        return Err(Box::new(AuditError::MissingAnchor { db_seq: latest_seq }));
+        return Err(AuditOpError::Integrity(AuditError::MissingAnchor {
+            db_seq: latest_seq,
+        }));
     }
 
     if let Some(a) = anchor {
         if latest_seq < a.seq {
-            return Err(Box::new(AuditError::Truncated {
+            return Err(AuditOpError::Integrity(AuditError::Truncated {
                 anchor_seq: a.seq,
                 db_seq: latest_seq,
             }));
         }
         if let Some(found) = hash_at_anchor_seq {
             if !constant_time_eq(found.as_bytes(), a.entry_hash.as_bytes()) {
-                return Err(Box::new(AuditError::AnchorHashMismatch {
+                return Err(AuditOpError::Integrity(AuditError::AnchorHashMismatch {
                     anchor_seq: a.seq,
                     expected: a.entry_hash.clone(),
                     found,
