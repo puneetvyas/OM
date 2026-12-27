@@ -14,10 +14,12 @@ pub enum OrderState {
     RiskCheck,
     Submitting,
     /// Ambiguous in-flight state; `escalated` flips true at 30s unmatched (non-terminal, ADR-10).
-    Unknown { escalated: bool },
+    Unknown {
+        escalated: bool,
+    },
     /// Live on exchange, 0 filled.
     Acknowledged,
-    /// Live on exchange, `0 < filled_qty < qty` (ADR-07).
+    /// Live on exchange, `0 < filled_qty < qty` (or filled == old_qty while qty-increase replace is in flight).
     PartiallyFilled,
     /// Terminal: 100% filled (`remaining_qty == 0`).
     Filled,
@@ -85,18 +87,35 @@ impl OrderState {
     }
 }
 
-/// Explicit in-flight broker operation overlay on live states (ADR-11).
+/// In-flight modify request metadata tracked independently from `pending_cancel` (ADR-11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingReplace {
+    pub new_price: Option<Price>,
+    pub new_trigger_price: Option<Price>,
+    pub new_qty: Option<u64>,
+    /// Worst-case exposure `max(old_exposure, new_exposure)` reserved until replace ACK/reject.
+    pub reserved_exposure: Money,
+}
+
+/// Orthogonal in-flight broker operation flags on live states (ADR-11).
+///
+/// Keeping `pending_replace` and `pending_cancel` orthogonal guarantees that a modify reply
+/// (`ReplaceAccepted` / `ReplaceRejected`) NEVER erases an in-flight cancel.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum PendingOp {
-    #[default]
-    None,
-    PendingReplace {
-        new_price: Option<Price>,
-        new_qty: Option<u64>,
-        /// Worst-case exposure `max(old_exposure, new_exposure)` reserved until replace ACK/reject.
-        reserved_exposure: Money,
-    },
-    PendingCancel,
+pub struct InFlightOps {
+    pub pending_replace: Option<PendingReplace>,
+    pub pending_cancel: bool,
+}
+
+impl InFlightOps {
+    pub fn clear_all(&mut self) {
+        self.pending_replace = None;
+        self.pending_cancel = false;
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.pending_replace.is_none() && !self.pending_cancel
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -118,14 +137,20 @@ impl TradingMode {
 pub enum OrderSource {
     Ui,
     Cli,
-    Basket { basket_id: String },
-    AlertRule { alert_id: String },
+    Basket {
+        basket_id: String,
+    },
+    AlertRule {
+        alert_id: String,
+    },
     Strategy {
         strategy_id: String,
         version: String,
         signal: String,
     },
-    Schedule { schedule_id: String },
+    Schedule {
+        schedule_id: String,
+    },
     /// Placed outside OM (e.g., Kite mobile/web — ACT-9).
     External,
     /// Hydrated from Kite on cold empty-DB rebuild (ADR-13).
@@ -190,13 +215,17 @@ pub struct Order {
     pub trigger_price: Option<Price>,
     pub market_protection: Option<MarketProtection>,
     pub state: OrderState,
-    pub pending_op: PendingOp,
+    pub in_flight: InFlightOps,
     /// Persisted deferred cancel latch for Submitting/Unknown (ADR-08).
     pub cancel_requested: bool,
     pub mod_count: u8,
     pub broker_sub_status: Option<String>,
     pub reject_reason_plain: Option<String>,
     pub reject_reason_raw: Option<String>,
+    /// Optimistic concurrency version checked by SQLite ledger on every update.
+    pub version: u64,
+    /// Immutable timestamp recorded once when entering `Submitting` (used for Tier-3 window, ADR-10).
+    pub submitted_utc: Option<DateTime<Utc>>,
     pub created_utc: DateTime<Utc>,
     pub updated_utc: DateTime<Utc>,
 }
@@ -227,11 +256,16 @@ pub enum OrderEvent {
     ResolveUnknownNotFilled {
         resolution: UnknownResolutionSource,
     },
-    /// User or Halt requests cancel (latches if in Submitting/Unknown; sets PendingCancel if live).
+    /// User or Halt requests cancel (latches if in Submitting/Unknown; sets pending_cancel if live).
     RequestCancel,
+    /// Broker/exchange rejected an in-flight cancel; clears `pending_cancel` so retries/Flatten work.
+    CancelRejected {
+        reason: String,
+    },
     /// User/strategy initiates modify on live order (`mod_count < 25`).
     RequestReplace {
         new_price: Option<Price>,
+        new_trigger_price: Option<Price>,
         new_qty: Option<u64>,
         reserved_exposure: Money,
         max_modifications: u8,
@@ -239,6 +273,7 @@ pub enum OrderEvent {
     /// Broker confirmed modify.
     ReplaceAccepted {
         price: Option<Price>,
+        trigger_price: Option<Price>,
         qty: u64,
     },
     /// Exchange rejected modify -> order stays LIVE at old price/qty (ADR-11).
@@ -250,8 +285,9 @@ pub enum OrderEvent {
         broker_order_id: String,
         cumulative_filled: u64,
     },
-    /// Broker confirmed cancel/expiry/reject with `filled_qty == 0`.
+    /// Broker confirmed cancel/expiry/reject with `filled_qty == 0` (also valid from Submitting/Unknown).
     ClosedZeroFill {
+        broker_order_id: Option<String>,
         plain_reason: String,
         raw_reason: Option<String>,
     },
@@ -263,29 +299,65 @@ pub enum OrderEvent {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransitionOutcome {
     Transitioned,
-    /// Out-of-order lower-rank event safely ignored (ADR-12).
+    /// Harmless out-of-order / duplicate event safely ignored (INT-5, ADR-12).
     IgnoredStale,
     /// Transitioned AND caller must immediately dispatch `DELETE /orders` for latched cancel (ADR-08).
     TransitionedFireLatchedCancel,
+    /// Live broker activity arrived on a dead/mismatched terminal order -> caller MUST trigger auto-Halt (STP-4).
+    AnomalyRequireHalt {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TransitionError {
+    #[error("invalid draft order: {0}")]
+    InvalidDraft(&'static str),
     #[error("forbidden transition from {from:?} on event {event}")]
-    Forbidden { from: OrderState, event: &'static str },
+    Forbidden {
+        from: OrderState,
+        event: &'static str,
+    },
     #[error("modification cap reached ({current}/{max})")]
     ModificationCapReached { current: u8, max: u8 },
     #[error("in-flight operation already active: {0}")]
     PendingOpActive(&'static str),
-    #[error("invalid fill quantity: cumulative {cumulative} exceeds order qty {order_qty}")]
+    #[error("no matching in-flight operation active: {0}")]
+    NoPendingOp(&'static str),
+    #[error("invalid replace parameters: {0}")]
+    InvalidReplaceParameters(&'static str),
+    #[error("invalid fill quantity: cumulative {cumulative} exceeds max qty {order_qty}")]
     InvalidFillQuantity { cumulative: u64, order_qty: u64 },
-    #[error("cannot mark PartiallyFilled order as NotFilled (use ClosedPartialCancelled)")]
+    #[error("cannot mark filled order as NotFilled (executed fills cannot be erased)")]
     CannotEraseExecutedFills,
     #[error("market order must specify non-zero market protection")]
     MissingMarketProtection,
+}
+
+fn validate_order_prices(
+    order_type: OrderType,
+    price: Option<Price>,
+    trigger_price: Option<Price>,
+) -> Result<(), &'static str> {
+    let positive = |p: Price| p.as_decimal() > Decimal::ZERO;
+    match order_type {
+        OrderType::Market => Ok(()),
+        OrderType::Limit => match price {
+            Some(p) if positive(p) => Ok(()),
+            _ => Err("Limit order requires a positive limit price"),
+        },
+        OrderType::StopLossLimit => match (price, trigger_price) {
+            (Some(p), Some(t)) if positive(p) && positive(t) => Ok(()),
+            _ => Err("StopLossLimit order requires positive price and trigger_price"),
+        },
+        OrderType::StopLossMarket => match trigger_price {
+            Some(t) if positive(t) => Ok(()),
+            _ => Err("StopLossMarket order requires a positive trigger_price"),
+        },
+    }
 }
 
 impl Order {
@@ -310,11 +382,17 @@ impl Order {
         parent_internal_id: Option<Uuid>,
         now_utc: DateTime<Utc>,
     ) -> Result<Self, TransitionError> {
+        if quantity == 0 {
+            return Err(TransitionError::InvalidDraft("quantity must be > 0"));
+        }
         if matches!(order_type, OrderType::Market | OrderType::StopLossMarket)
             && market_protection.is_none()
         {
             return Err(TransitionError::MissingMarketProtection);
         }
+        validate_order_prices(order_type, price, trigger_price)
+            .map_err(TransitionError::InvalidDraft)?;
+
         Ok(Self {
             internal_id: Uuid::now_v7(),
             parent_internal_id,
@@ -338,12 +416,14 @@ impl Order {
             trigger_price,
             market_protection,
             state: OrderState::Draft,
-            pending_op: PendingOp::None,
+            in_flight: InFlightOps::default(),
             cancel_requested: false,
             mod_count: 0,
             broker_sub_status: None,
             reject_reason_plain: None,
             reject_reason_raw: None,
+            version: 1,
+            submitted_utc: None,
             created_utc: now_utc,
             updated_utc: now_utc,
         })
@@ -357,6 +437,17 @@ impl Order {
         }
     }
 
+    /// Maximum quantity currently exposed (accounts for an in-flight qty-increase replace).
+    pub fn effective_max_quantity(&self) -> u64 {
+        let pending_qty = self
+            .in_flight
+            .pending_replace
+            .as_ref()
+            .and_then(|r| r.new_qty)
+            .unwrap_or(self.quantity);
+        self.quantity.max(pending_qty)
+    }
+
     /// Applies an event through the hardened 10-state FSM, enforcing all ADR-07..13 invariants.
     pub fn apply(
         &mut self,
@@ -364,41 +455,40 @@ impl Order {
         now_utc: DateTime<Utc>,
     ) -> Result<TransitionOutcome, TransitionError> {
         match (self.state, event) {
-            // Draft -> RiskCheck
+            // --- Draft ---
             (OrderState::Draft, OrderEvent::BeginRiskCheck) => {
                 self.state = OrderState::RiskCheck;
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
             }
-            // Draft -> NotFilled (discarded/preview)
             (OrderState::Draft, OrderEvent::DiscardDraft) => {
                 self.state = OrderState::NotFilled;
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
             }
 
-            // RiskCheck -> Blocked
+            // --- RiskCheck ---
             (OrderState::RiskCheck, OrderEvent::RiskBlocked { reason }) => {
                 self.state = OrderState::Blocked;
                 self.reject_reason_plain = Some(reason);
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
             }
-            // RiskCheck -> Submitting
             (OrderState::RiskCheck, OrderEvent::RiskPassedAndDequeued) => {
                 self.state = OrderState::Submitting;
+                self.submitted_utc = Some(now_utc);
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
             }
 
-            // In-flight Cancel Latch before broker_order_id exists (ADR-08)
+            // --- In-flight Cancel Latch before broker_order_id exists (ADR-08) ---
             (OrderState::Submitting | OrderState::Unknown { .. }, OrderEvent::RequestCancel) => {
                 self.cancel_requested = true;
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
             }
 
-            // Submitting / Unknown -> Acknowledged
+            // --- Submitting / Unknown -> Acknowledged ---
             (
                 OrderState::Submitting | OrderState::Unknown { .. },
                 OrderEvent::BrokerAcknowledged {
@@ -411,27 +501,70 @@ impl Order {
                 self.state = OrderState::Acknowledged;
                 self.updated_utc = now_utc;
                 if self.cancel_requested {
-                    self.pending_op = PendingOp::PendingCancel;
+                    self.in_flight.pending_cancel = true;
                     Ok(TransitionOutcome::TransitionedFireLatchedCancel)
                 } else {
                     Ok(TransitionOutcome::Transitioned)
                 }
             }
 
-            // Monotonic guard: late HTTP 200 ACK arriving after WS already advanced state (ADR-12)
+            // --- Late BrokerAcknowledged on Blocked -> ALWAYS ANOMALY (nothing ever left machine) ---
             (
-                state,
+                OrderState::Blocked,
                 OrderEvent::BrokerAcknowledged {
                     broker_order_id, ..
                 },
-            ) if state.monotonic_rank() >= OrderState::Acknowledged.monotonic_rank() => {
-                if self.broker_order_id.is_none() {
-                    self.broker_order_id = Some(broker_order_id);
-                }
-                Ok(TransitionOutcome::IgnoredStale)
-            }
+            ) => Ok(TransitionOutcome::AnomalyRequireHalt {
+                reason: format!(
+                    "broker ACK ({broker_order_id}) arrived for Blocked order (zero broker I/O expected)"
+                ),
+            }),
 
-            // Submitting -> NotFilled (sync 4xx reject)
+            // --- Late BrokerAcknowledged on NotFilled (Must Fix #1) ---
+            // Same bound broker_order_id = normal race (WS reject/IOC closed before HTTP 200 ACK) -> IgnoredStale.
+            // Unbound (None, e.g., operator resolved Unknown dead) or different ID -> AnomalyRequireHalt!
+            (
+                OrderState::NotFilled,
+                OrderEvent::BrokerAcknowledged {
+                    broker_order_id, ..
+                },
+            ) => match &self.broker_order_id {
+                Some(existing) if existing == &broker_order_id => {
+                    Ok(TransitionOutcome::IgnoredStale)
+                }
+                other => Ok(TransitionOutcome::AnomalyRequireHalt {
+                    reason: format!(
+                        "broker ACK ({broker_order_id}) arrived for NotFilled order (bound={other:?})"
+                    ),
+                }),
+            },
+
+            // --- Late BrokerAcknowledged on live/filled/partial-cancelled orders (ADR-12) ---
+            (
+                OrderState::Acknowledged
+                | OrderState::PartiallyFilled
+                | OrderState::Filled
+                | OrderState::PartiallyCancelled,
+                OrderEvent::BrokerAcknowledged {
+                    broker_order_id, ..
+                },
+            ) => match &self.broker_order_id {
+                Some(existing) if existing != &broker_order_id => {
+                    Ok(TransitionOutcome::AnomalyRequireHalt {
+                        reason: format!(
+                            "conflicting broker_order_id {broker_order_id} (expected {existing})"
+                        ),
+                    })
+                }
+                _ => {
+                    if self.broker_order_id.is_none() {
+                        self.broker_order_id = Some(broker_order_id);
+                    }
+                    Ok(TransitionOutcome::IgnoredStale)
+                }
+            },
+
+            // --- Submitting -> NotFilled (sync 4xx reject) ---
             (
                 OrderState::Submitting,
                 OrderEvent::BrokerSyncRejected {
@@ -443,25 +576,37 @@ impl Order {
                 self.reject_reason_plain = Some(plain_reason);
                 self.reject_reason_raw = Some(raw_reason);
                 self.cancel_requested = false;
+                self.in_flight.clear_all();
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
             }
 
-            // Submitting -> Unknown (timeout / 5xx / crash boot)
+            // --- Submitting -> Unknown (timeout / 5xx / crash boot) ---
             (OrderState::Submitting, OrderEvent::SubmissionAmbiguous) => {
                 self.state = OrderState::Unknown { escalated: false };
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
             }
 
-            // Unknown -> Unknown { escalated: true } at 30s (NEVER auto-NotFilled! ADR-10)
+            // --- Late HTTP timeout after WS already advanced state past Submitting (Should Fix #3) ---
+            (
+                OrderState::Unknown { .. }
+                | OrderState::Acknowledged
+                | OrderState::PartiallyFilled
+                | OrderState::Filled
+                | OrderState::PartiallyCancelled
+                | OrderState::NotFilled,
+                OrderEvent::SubmissionAmbiguous,
+            ) => Ok(TransitionOutcome::IgnoredStale),
+
+            // --- Unknown -> Unknown { escalated: true } at 30s (NEVER auto-NotFilled! ADR-10) ---
             (OrderState::Unknown { .. }, OrderEvent::EscalateUnknownTimeout) => {
                 self.state = OrderState::Unknown { escalated: true };
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
             }
 
-            // Unknown -> NotFilled (ONLY via explicit broker match / operator / EOD, ADR-10)
+            // --- Unknown -> NotFilled (ONLY via explicit broker match / operator / EOD) ---
             (OrderState::Unknown { .. }, OrderEvent::ResolveUnknownNotFilled { resolution }) => {
                 let reason = match resolution {
                     UnknownResolutionSource::BrokerRejectedOrCancelled { raw_reason } => raw_reason,
@@ -475,33 +620,53 @@ impl Order {
                 self.state = OrderState::NotFilled;
                 self.reject_reason_plain = Some(reason);
                 self.cancel_requested = false;
+                self.in_flight.clear_all();
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
             }
 
-            // Live order Cancel -> PendingCancel overlay (ADR-11)
+            // --- Live order Cancel -> pending_cancel overlay (orthogonal to pending_replace! Blocker #5) ---
             (OrderState::Acknowledged | OrderState::PartiallyFilled, OrderEvent::RequestCancel) => {
-                if matches!(self.pending_op, PendingOp::PendingCancel) {
+                if self.in_flight.pending_cancel {
                     return Err(TransitionError::PendingOpActive("PendingCancel"));
                 }
-                self.pending_op = PendingOp::PendingCancel;
+                self.in_flight.pending_cancel = true;
                 self.cancel_requested = true;
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
             }
 
-            // Live order Modify -> PendingReplace overlay (ADR-11)
+            // --- CancelRejected on live order clears ONLY pending_cancel (Blocker #4) ---
+            (
+                OrderState::Acknowledged | OrderState::PartiallyFilled,
+                OrderEvent::CancelRejected { reason },
+            ) => {
+                if !self.in_flight.pending_cancel {
+                    return Err(TransitionError::NoPendingOp("PendingCancel"));
+                }
+                self.in_flight.pending_cancel = false;
+                self.cancel_requested = false;
+                self.reject_reason_plain = Some(reason);
+                self.updated_utc = now_utc;
+                Ok(TransitionOutcome::Transitioned)
+            }
+
+            // --- Live order Modify -> pending_replace overlay (blocked if ANY in-flight op active) ---
             (
                 OrderState::Acknowledged | OrderState::PartiallyFilled,
                 OrderEvent::RequestReplace {
                     new_price,
+                    new_trigger_price,
                     new_qty,
                     reserved_exposure,
                     max_modifications,
                 },
             ) => {
-                if !matches!(self.pending_op, PendingOp::None) {
-                    return Err(TransitionError::PendingOpActive("in-flight op"));
+                if self.in_flight.pending_cancel {
+                    return Err(TransitionError::PendingOpActive("PendingCancel"));
+                }
+                if self.in_flight.pending_replace.is_some() {
+                    return Err(TransitionError::PendingOpActive("PendingReplace"));
                 }
                 if self.mod_count >= max_modifications {
                     return Err(TransitionError::ModificationCapReached {
@@ -509,40 +674,86 @@ impl Order {
                         max: max_modifications,
                     });
                 }
-                self.pending_op = PendingOp::PendingReplace {
+                if let Some(q) = new_qty {
+                    if q == 0 || q < self.filled_quantity {
+                        return Err(TransitionError::InvalidReplaceParameters(
+                            "new_qty must be > 0 and >= filled_quantity",
+                        ));
+                    }
+                }
+                let eff_price = new_price.or(self.price);
+                let eff_trigger = new_trigger_price.or(self.trigger_price);
+                validate_order_prices(self.order_type, eff_price, eff_trigger)
+                    .map_err(TransitionError::InvalidReplaceParameters)?;
+
+                self.in_flight.pending_replace = Some(PendingReplace {
                     new_price,
+                    new_trigger_price,
                     new_qty,
                     reserved_exposure,
-                };
+                });
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
             }
 
-            // Replace accepted on live order
+            // --- ReplaceAccepted: validate params, clear ONLY pending_replace (keep pending_cancel! Blocker #5) ---
             (
                 OrderState::Acknowledged | OrderState::PartiallyFilled,
-                OrderEvent::ReplaceAccepted { price, qty },
+                OrderEvent::ReplaceAccepted {
+                    price,
+                    trigger_price,
+                    qty,
+                },
             ) => {
+                if self.in_flight.pending_replace.is_none() {
+                    return Err(TransitionError::NoPendingOp("PendingReplace"));
+                }
+                if qty == 0 || qty < self.filled_quantity {
+                    return Err(TransitionError::InvalidReplaceParameters(
+                        "accepted qty must be > 0 and >= filled_quantity",
+                    ));
+                }
+                validate_order_prices(self.order_type, price, trigger_price)
+                    .map_err(TransitionError::InvalidReplaceParameters)?;
+
                 self.price = price;
+                self.trigger_price = trigger_price;
                 self.quantity = qty;
                 self.mod_count = self.mod_count.saturating_add(1);
-                self.pending_op = PendingOp::None;
+                self.in_flight.pending_replace = None;
                 self.updated_utc = now_utc;
+
+                // If fills already reached the accepted qty (e.g. modified down to filled_qty), close as Filled.
+                if self.filled_quantity == self.quantity {
+                    self.state = OrderState::Filled;
+                    self.in_flight.clear_all();
+                    self.cancel_requested = false;
+                }
                 Ok(TransitionOutcome::Transitioned)
             }
 
-            // Replace rejected -> order stays LIVE at old price/qty (ADR-11!)
+            // --- ReplaceRejected: clear ONLY pending_replace (keep pending_cancel! Blocker #5); promote if filled == old_qty (Blocker #3) ---
             (
                 OrderState::Acknowledged | OrderState::PartiallyFilled,
                 OrderEvent::ReplaceRejected { reason },
             ) => {
-                self.pending_op = PendingOp::None;
+                if self.in_flight.pending_replace.is_none() {
+                    return Err(TransitionError::NoPendingOp("PendingReplace"));
+                }
+                self.in_flight.pending_replace = None;
                 self.reject_reason_plain = Some(reason);
                 self.updated_utc = now_utc;
+
+                // Blocker #3: if 100/100 filled while 100->120 replace was in flight and replace failed, NOW close as Filled!
+                if self.filled_quantity == self.quantity && self.filled_quantity > 0 {
+                    self.state = OrderState::Filled;
+                    self.in_flight.clear_all();
+                    self.cancel_requested = false;
+                }
                 Ok(TransitionOutcome::Transitioned)
             }
 
-            // Trade fill (supports direct jump from Submitting/Unknown via WS/sync, ADR-12)
+            // --- TradeFill on Submitting/Unknown/Acknowledged/PartiallyFilled (Blocker #3 + ADR-12) ---
             (
                 OrderState::Submitting
                 | OrderState::Unknown { .. }
@@ -553,27 +764,51 @@ impl Order {
                     cumulative_filled,
                 },
             ) => {
-                if cumulative_filled == 0 || cumulative_filled > self.quantity {
+                if let Some(existing) = &self.broker_order_id {
+                    if existing != &broker_order_id {
+                        return Ok(TransitionOutcome::AnomalyRequireHalt {
+                            reason: format!(
+                                "fill broker_order_id {broker_order_id} != bound {existing}"
+                            ),
+                        });
+                    }
+                }
+                let max_qty = self.effective_max_quantity();
+                if cumulative_filled == 0 || cumulative_filled > max_qty {
                     return Err(TransitionError::InvalidFillQuantity {
                         cumulative: cumulative_filled,
-                        order_qty: self.quantity,
+                        order_qty: max_qty,
                     });
                 }
                 if cumulative_filled <= self.filled_quantity {
                     return Ok(TransitionOutcome::IgnoredStale);
                 }
+
                 self.broker_order_id = Some(broker_order_id);
+                // If fill exceeds old qty during an in-flight qty increase, broker already applied the increase.
+                if cumulative_filled > self.quantity {
+                    self.quantity = max_qty;
+                }
                 self.filled_quantity = cumulative_filled;
                 self.updated_utc = now_utc;
-                if cumulative_filled == self.quantity {
+
+                // Blocker #3: do NOT close as terminal Filled if an in-flight replace may increase qty above cumulative_filled!
+                let pending_higher_qty = self
+                    .in_flight
+                    .pending_replace
+                    .as_ref()
+                    .and_then(|r| r.new_qty)
+                    .is_some_and(|nq| nq > cumulative_filled);
+
+                if cumulative_filled == self.quantity && !pending_higher_qty {
                     self.state = OrderState::Filled;
-                    self.pending_op = PendingOp::None;
+                    self.in_flight.clear_all();
                     self.cancel_requested = false;
                     Ok(TransitionOutcome::Transitioned)
                 } else {
                     self.state = OrderState::PartiallyFilled;
-                    if self.cancel_requested && !matches!(self.pending_op, PendingOp::PendingCancel) {
-                        self.pending_op = PendingOp::PendingCancel;
+                    if self.cancel_requested && !self.in_flight.pending_cancel {
+                        self.in_flight.pending_cancel = true;
                         Ok(TransitionOutcome::TransitionedFireLatchedCancel)
                     } else {
                         Ok(TransitionOutcome::Transitioned)
@@ -581,27 +816,105 @@ impl Order {
                 }
             }
 
-            // Closed with 0 fills (ONLY from Acknowledged; forbidden from PartiallyFilled!)
+            // --- Duplicate or anomalous TradeFill on terminal Filled / PartiallyCancelled (Blocker #6, INT-5) ---
             (
-                OrderState::Acknowledged,
+                OrderState::Filled | OrderState::PartiallyCancelled,
+                OrderEvent::TradeFill {
+                    broker_order_id,
+                    cumulative_filled,
+                },
+            ) => {
+                let id_matches = self.broker_order_id.as_deref() == Some(broker_order_id.as_str());
+                if id_matches && cumulative_filled <= self.filled_quantity {
+                    Ok(TransitionOutcome::IgnoredStale)
+                } else {
+                    Ok(TransitionOutcome::AnomalyRequireHalt {
+                        reason: format!(
+                            "fill ({broker_order_id}, cum={cumulative_filled}) conflicts with terminal {:?} (filled={})",
+                            self.state, self.filled_quantity
+                        ),
+                    })
+                }
+            }
+
+            // --- TradeFill on dead Blocked / NotFilled -> ANOMALY + AUTO-HALT (Blocker #1) ---
+            (
+                OrderState::Blocked | OrderState::NotFilled,
+                OrderEvent::TradeFill {
+                    broker_order_id,
+                    cumulative_filled,
+                },
+            ) => Ok(TransitionOutcome::AnomalyRequireHalt {
+                reason: format!(
+                    "live trade fill ({broker_order_id}, cum={cumulative_filled}) arrived on dead {:?}",
+                    self.state
+                ),
+            }),
+
+            // --- Late cancel/replace replies after order already terminated -> IgnoredStale (Should Fix #3) ---
+            (
+                OrderState::Filled | OrderState::PartiallyCancelled | OrderState::NotFilled,
+                OrderEvent::CancelRejected { .. }
+                | OrderEvent::ReplaceAccepted { .. }
+                | OrderEvent::ReplaceRejected { .. },
+            ) => Ok(TransitionOutcome::IgnoredStale),
+
+            // --- ClosedZeroFill from Submitting / Unknown / Acknowledged (Blocker #2 + Must Fix #2) ---
+            (
+                OrderState::Submitting | OrderState::Unknown { .. } | OrderState::Acknowledged,
                 OrderEvent::ClosedZeroFill {
+                    broker_order_id,
                     plain_reason,
                     raw_reason,
                 },
             ) => {
+                if let (Some(existing), Some(incoming)) = (&self.broker_order_id, &broker_order_id)
+                {
+                    if existing != incoming {
+                        return Ok(TransitionOutcome::AnomalyRequireHalt {
+                            reason: format!(
+                                "ClosedZeroFill broker_order_id {incoming} != bound {existing}"
+                            ),
+                        });
+                    }
+                }
+                if let Some(id) = broker_order_id {
+                    self.broker_order_id = Some(id);
+                }
                 self.state = OrderState::NotFilled;
-                self.pending_op = PendingOp::None;
+                self.in_flight.clear_all();
                 self.cancel_requested = false;
                 self.reject_reason_plain = Some(plain_reason);
                 self.reject_reason_raw = raw_reason;
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
             }
-            (OrderState::PartiallyFilled, OrderEvent::ClosedZeroFill { .. }) => {
-                Err(TransitionError::CannotEraseExecutedFills)
+            // Duplicate zero-fill close on NotFilled is harmless if ID matches (INT-5); mismatch is Anomaly!
+            (
+                OrderState::NotFilled,
+                OrderEvent::ClosedZeroFill {
+                    broker_order_id, ..
+                },
+            ) => {
+                if let (Some(existing), Some(incoming)) = (&self.broker_order_id, &broker_order_id)
+                {
+                    if existing != incoming {
+                        return Ok(TransitionOutcome::AnomalyRequireHalt {
+                            reason: format!(
+                                "ClosedZeroFill broker_order_id {incoming} != bound {existing}"
+                            ),
+                        });
+                    }
+                }
+                Ok(TransitionOutcome::IgnoredStale)
             }
+            // Never erase executed fills!
+            (
+                OrderState::PartiallyFilled | OrderState::Filled | OrderState::PartiallyCancelled,
+                OrderEvent::ClosedZeroFill { .. },
+            ) => Err(TransitionError::CannotEraseExecutedFills),
 
-            // Closed partially filled + remainder cancelled/expired (supports IOC direct from Submitting/Ack, ADR-12)
+            // --- ClosedPartialCancelled (supports IOC direct from Submitting/Unknown/Ack, ADR-12 + Must Fix #2) ---
             (
                 OrderState::Submitting
                 | OrderState::Unknown { .. }
@@ -613,21 +926,67 @@ impl Order {
                     reason,
                 },
             ) => {
-                if cumulative_filled == 0 || cumulative_filled >= self.quantity {
+                if let Some(existing) = &self.broker_order_id {
+                    if existing != &broker_order_id {
+                        return Ok(TransitionOutcome::AnomalyRequireHalt {
+                            reason: format!(
+                                "ClosedPartialCancelled broker_order_id {broker_order_id} != bound {existing}"
+                            ),
+                        });
+                    }
+                }
+                let max_qty = self.effective_max_quantity();
+                if cumulative_filled == 0 || cumulative_filled >= max_qty {
                     return Err(TransitionError::InvalidFillQuantity {
                         cumulative: cumulative_filled,
-                        order_qty: self.quantity,
+                        order_qty: max_qty,
                     });
                 }
                 self.broker_order_id = Some(broker_order_id);
                 self.filled_quantity = self.filled_quantity.max(cumulative_filled);
                 self.state = OrderState::PartiallyCancelled;
-                self.pending_op = PendingOp::None;
+                self.in_flight.clear_all();
                 self.cancel_requested = false;
                 self.reject_reason_plain = Some(reason);
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
             }
+            // Duplicate ClosedPartialCancelled on PartiallyCancelled is harmless if consistent (INT-5)
+            (
+                OrderState::PartiallyCancelled,
+                OrderEvent::ClosedPartialCancelled {
+                    broker_order_id,
+                    cumulative_filled,
+                    ..
+                },
+            ) => {
+                if self.broker_order_id.as_deref() == Some(broker_order_id.as_str())
+                    && cumulative_filled <= self.filled_quantity
+                {
+                    Ok(TransitionOutcome::IgnoredStale)
+                } else {
+                    Ok(TransitionOutcome::AnomalyRequireHalt {
+                        reason: format!(
+                            "conflicting partial-cancel ({broker_order_id}, cum={cumulative_filled}) on PartiallyCancelled (filled={})",
+                            self.filled_quantity
+                        ),
+                    })
+                }
+            }
+            // PartialCancelled arriving on dead Blocked / NotFilled -> ANOMALY
+            (
+                OrderState::Blocked | OrderState::NotFilled,
+                OrderEvent::ClosedPartialCancelled {
+                    broker_order_id,
+                    cumulative_filled,
+                    ..
+                },
+            ) => Ok(TransitionOutcome::AnomalyRequireHalt {
+                reason: format!(
+                    "partial-cancel ({broker_order_id}, cum={cumulative_filled}) arrived on dead {:?}",
+                    self.state
+                ),
+            }),
 
             // All other transitions are strictly forbidden.
             (from, ev) => Err(TransitionError::Forbidden {
@@ -651,6 +1010,7 @@ impl OrderEvent {
             Self::EscalateUnknownTimeout => "EscalateUnknownTimeout",
             Self::ResolveUnknownNotFilled { .. } => "ResolveUnknownNotFilled",
             Self::RequestCancel => "RequestCancel",
+            Self::CancelRejected { .. } => "CancelRejected",
             Self::RequestReplace { .. } => "RequestReplace",
             Self::ReplaceAccepted { .. } => "ReplaceAccepted",
             Self::ReplaceRejected { .. } => "ReplaceRejected",
@@ -689,189 +1049,771 @@ mod tests {
         .unwrap()
     }
 
-    #[test]
-    fn market_order_requires_non_zero_protection() {
-        let err = Order::new_draft(
-            "acc-1",
-            TradingMode::Paper,
-            OrderSource::Ui,
-            OrderRole::Entry,
-            Exchange::NSE,
-            "INFY",
-            408065,
-            Side::Buy,
-            Product::MIS,
-            OrderType::Market,
-            Validity::Day,
-            10,
-            None,
-            None,
-            None,
-            None,
-            None,
-            Utc::now(),
-        )
-        .unwrap_err();
-        assert_eq!(err, TransitionError::MissingMarketProtection);
-        assert!(MarketProtection::percent(Decimal::ZERO).is_err());
+    fn order_in_state(target: OrderState) -> Order {
+        let now = Utc::now();
+        let mut o = sample_limit_order();
+        match target {
+            OrderState::Draft => {}
+            OrderState::RiskCheck => {
+                o.apply(OrderEvent::BeginRiskCheck, now).unwrap();
+            }
+            OrderState::Submitting => {
+                o.apply(OrderEvent::BeginRiskCheck, now).unwrap();
+                o.apply(OrderEvent::RiskPassedAndDequeued, now).unwrap();
+            }
+            OrderState::Unknown { escalated: false } => {
+                o.apply(OrderEvent::BeginRiskCheck, now).unwrap();
+                o.apply(OrderEvent::RiskPassedAndDequeued, now).unwrap();
+                o.apply(OrderEvent::SubmissionAmbiguous, now).unwrap();
+            }
+            OrderState::Unknown { escalated: true } => {
+                o.apply(OrderEvent::BeginRiskCheck, now).unwrap();
+                o.apply(OrderEvent::RiskPassedAndDequeued, now).unwrap();
+                o.apply(OrderEvent::SubmissionAmbiguous, now).unwrap();
+                o.apply(OrderEvent::EscalateUnknownTimeout, now).unwrap();
+            }
+            OrderState::Acknowledged => {
+                o.apply(OrderEvent::BeginRiskCheck, now).unwrap();
+                o.apply(OrderEvent::RiskPassedAndDequeued, now).unwrap();
+                o.apply(
+                    OrderEvent::BrokerAcknowledged {
+                        broker_order_id: "B-1".into(),
+                        sub_status: Some("OPEN".into()),
+                    },
+                    now,
+                )
+                .unwrap();
+            }
+            OrderState::PartiallyFilled => {
+                o = order_in_state(OrderState::Acknowledged);
+                o.apply(
+                    OrderEvent::TradeFill {
+                        broker_order_id: "B-1".into(),
+                        cumulative_filled: 40,
+                    },
+                    now,
+                )
+                .unwrap();
+            }
+            OrderState::Filled => {
+                o = order_in_state(OrderState::Acknowledged);
+                o.apply(
+                    OrderEvent::TradeFill {
+                        broker_order_id: "B-1".into(),
+                        cumulative_filled: 100,
+                    },
+                    now,
+                )
+                .unwrap();
+            }
+            OrderState::PartiallyCancelled => {
+                o = order_in_state(OrderState::PartiallyFilled);
+                o.apply(
+                    OrderEvent::ClosedPartialCancelled {
+                        broker_order_id: "B-1".into(),
+                        cumulative_filled: 40,
+                        reason: "cancelled rem".into(),
+                    },
+                    now,
+                )
+                .unwrap();
+            }
+            OrderState::Blocked => {
+                o.apply(OrderEvent::BeginRiskCheck, now).unwrap();
+                o.apply(
+                    OrderEvent::RiskBlocked {
+                        reason: "RSK-1".into(),
+                    },
+                    now,
+                )
+                .unwrap();
+            }
+            OrderState::NotFilled => {
+                o = order_in_state(OrderState::Acknowledged);
+                o.apply(
+                    OrderEvent::ClosedZeroFill {
+                        broker_order_id: Some("B-1".into()),
+                        plain_reason: "cancelled".into(),
+                        raw_reason: None,
+                    },
+                    now,
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(o.state, target);
+        o
     }
 
     #[test]
-    fn forbids_bypassing_risk_check_and_resending_unknown() {
+    fn draft_validation_rejects_zero_qty_and_missing_prices() {
         let now = Utc::now();
-        let mut o = sample_limit_order();
-        // Draft -> Submitting forbidden
+        // qty == 0
         assert!(matches!(
-            o.apply(OrderEvent::RiskPassedAndDequeued, now),
-            Err(TransitionError::Forbidden { .. })
-        ));
-        o.apply(OrderEvent::BeginRiskCheck, now).unwrap();
-        o.apply(OrderEvent::RiskPassedAndDequeued, now).unwrap();
-        o.apply(OrderEvent::SubmissionAmbiguous, now).unwrap();
-        // Unknown -> Submitting forbidden (never auto-resend)
-        assert!(matches!(
-            o.apply(OrderEvent::RiskPassedAndDequeued, now),
-            Err(TransitionError::Forbidden { .. })
-        ));
-    }
-
-    #[test]
-    fn inflight_cancel_latch_fires_on_ack_and_partial_cancel_preserves_fills() {
-        let now = Utc::now();
-        let mut o = sample_limit_order();
-        o.apply(OrderEvent::BeginRiskCheck, now).unwrap();
-        o.apply(OrderEvent::RiskPassedAndDequeued, now).unwrap();
-        // Cancel requested BEFORE broker ACK arrives (ADR-08)
-        o.apply(OrderEvent::RequestCancel, now).unwrap();
-        assert!(o.cancel_requested);
-
-        // ACK lands -> must instruct caller to fire DELETE immediately
-        let outcome = o
-            .apply(
-                OrderEvent::BrokerAcknowledged {
-                    broker_order_id: "261227001".into(),
-                    sub_status: Some("OPEN".into()),
-                },
-                now,
-            )
-            .unwrap();
-        assert_eq!(outcome, TransitionOutcome::TransitionedFireLatchedCancel);
-        assert_eq!(o.pending_op, PendingOp::PendingCancel);
-
-        // Partial fill beats cancel -> PartiallyFilled
-        o.apply(
-            OrderEvent::TradeFill {
-                broker_order_id: "261227001".into(),
-                cumulative_filled: 40,
-            },
-            now,
-        )
-        .unwrap();
-        assert_eq!(o.state, OrderState::PartiallyFilled);
-        assert_eq!(o.remaining_quantity(), 60);
-
-        // Cannot transition PartiallyFilled -> NotFilled
-        assert_eq!(
-            o.apply(
-                OrderEvent::ClosedZeroFill {
-                    plain_reason: "cancelled".into(),
-                    raw_reason: None
-                },
+            Order::new_draft(
+                "a",
+                TradingMode::Paper,
+                OrderSource::Ui,
+                OrderRole::Entry,
+                Exchange::NSE,
+                "INFY",
+                1,
+                Side::Buy,
+                Product::CNC,
+                OrderType::Limit,
+                Validity::Day,
+                0,
+                Some(Price::from_str_exact("100").unwrap()),
+                None,
+                None,
+                None,
+                None,
                 now
             ),
-            Err(TransitionError::CannotEraseExecutedFills)
+            Err(TransitionError::InvalidDraft(_))
+        ));
+        // StopLossLimit missing price & trigger
+        assert!(matches!(
+            Order::new_draft(
+                "a",
+                TradingMode::Paper,
+                OrderSource::Ui,
+                OrderRole::Entry,
+                Exchange::NSE,
+                "INFY",
+                1,
+                Side::Buy,
+                Product::CNC,
+                OrderType::StopLossLimit,
+                Validity::Day,
+                10,
+                None,
+                None,
+                None,
+                None,
+                None,
+                now
+            ),
+            Err(TransitionError::InvalidDraft(_))
+        ));
+        // StopLossMarket missing trigger
+        assert!(matches!(
+            Order::new_draft(
+                "a",
+                TradingMode::Paper,
+                OrderSource::Ui,
+                OrderRole::Entry,
+                Exchange::NSE,
+                "INFY",
+                1,
+                Side::Buy,
+                Product::MIS,
+                OrderType::StopLossMarket,
+                Validity::Day,
+                10,
+                None,
+                None,
+                Some(MarketProtection::Auto),
+                None,
+                None,
+                now
+            ),
+            Err(TransitionError::InvalidDraft(_))
+        ));
+        // Market missing protection
+        assert_eq!(
+            Order::new_draft(
+                "a",
+                TradingMode::Paper,
+                OrderSource::Ui,
+                OrderRole::Entry,
+                Exchange::NSE,
+                "INFY",
+                1,
+                Side::Buy,
+                Product::MIS,
+                OrderType::Market,
+                Validity::Day,
+                10,
+                None,
+                None,
+                None,
+                None,
+                None,
+                now
+            )
+            .unwrap_err(),
+            TransitionError::MissingMarketProtection
         );
-
-        // Remainder cancelled -> PartiallyCancelled (fills preserved!)
-        o.apply(
-            OrderEvent::ClosedPartialCancelled {
-                broker_order_id: "261227001".into(),
-                cumulative_filled: 40,
-                reason: "User cancelled remainder".into(),
-            },
-            now,
-        )
-        .unwrap();
-        assert_eq!(o.state, OrderState::PartiallyCancelled);
-        assert_eq!(o.filled_quantity, 40);
-        assert_eq!(o.remaining_quantity(), 0);
     }
 
     #[test]
-    fn ws_complete_before_http_ack_and_monotonic_rank_rejects_regression() {
+    fn blocker_1_late_ack_on_dead_order_returns_anomaly_not_stale() {
         let now = Utc::now();
-        let mut o = sample_limit_order();
-        o.apply(OrderEvent::BeginRiskCheck, now).unwrap();
-        o.apply(OrderEvent::RiskPassedAndDequeued, now).unwrap();
-
-        // WS fill beats HTTP 200 ACK (ADR-12)
+        let mut o = order_in_state(OrderState::Unknown { escalated: true });
         o.apply(
-            OrderEvent::TradeFill {
-                broker_order_id: "261227999".into(),
-                cumulative_filled: 100,
+            OrderEvent::ResolveUnknownNotFilled {
+                resolution: UnknownResolutionSource::OperatorConfirmedDead {
+                    operator_note: "not in kite".into(),
+                },
             },
             now,
         )
         .unwrap();
-        assert_eq!(o.state, OrderState::Filled);
+        assert_eq!(o.state, OrderState::NotFilled);
 
-        // Late HTTP 200 ACK must NOT regress Filled -> Acknowledged
         let outcome = o
             .apply(
                 OrderEvent::BrokerAcknowledged {
-                    broker_order_id: "261227999".into(),
+                    broker_order_id: "LATE-999".into(),
                     sub_status: Some("OPEN".into()),
                 },
                 now,
             )
             .unwrap();
-        assert_eq!(outcome, TransitionOutcome::IgnoredStale);
-        assert_eq!(o.state, OrderState::Filled);
+        assert!(matches!(
+            outcome,
+            TransitionOutcome::AnomalyRequireHalt { .. }
+        ));
     }
 
     #[test]
-    fn unknown_30s_escalation_stays_non_terminal_and_modify_reject_keeps_order_live() {
+    fn blocker_2_zero_fill_close_accepted_from_submitting_and_unknown() {
         let now = Utc::now();
-        let mut o = sample_limit_order();
-        o.apply(OrderEvent::BeginRiskCheck, now).unwrap();
-        o.apply(OrderEvent::RiskPassedAndDequeued, now).unwrap();
-        o.apply(OrderEvent::SubmissionAmbiguous, now).unwrap();
-        o.apply(OrderEvent::EscalateUnknownTimeout, now).unwrap();
-        assert_eq!(o.state, OrderState::Unknown { escalated: true });
-        assert!(!o.state.is_terminal());
+        for start in [
+            OrderState::Submitting,
+            OrderState::Unknown { escalated: false },
+            OrderState::Unknown { escalated: true },
+        ] {
+            let mut o = order_in_state(start);
+            o.apply(
+                OrderEvent::ClosedZeroFill {
+                    broker_order_id: Some("B-IOC".into()),
+                    plain_reason: "IOC expired".into(),
+                    raw_reason: Some("CANCELLED".into()),
+                },
+                now,
+            )
+            .unwrap();
+            assert_eq!(o.state, OrderState::NotFilled);
+            // Round 2 Must Fix #1: late HTTP 200 ACK with the SAME bound broker_order_id is an ordinary race -> IgnoredStale!
+            assert_eq!(
+                o.apply(
+                    OrderEvent::BrokerAcknowledged {
+                        broker_order_id: "B-IOC".into(),
+                        sub_status: None,
+                    },
+                    now,
+                )
+                .unwrap(),
+                TransitionOutcome::IgnoredStale
+            );
+            // Different broker_order_id MUST still trigger AnomalyRequireHalt!
+            let mismatch = o
+                .apply(
+                    OrderEvent::BrokerAcknowledged {
+                        broker_order_id: "B-DIFFERENT".into(),
+                        sub_status: None,
+                    },
+                    now,
+                )
+                .unwrap();
+            assert!(matches!(
+                mismatch,
+                TransitionOutcome::AnomalyRequireHalt { .. }
+            ));
+        }
+    }
 
-        // Late match at 45s still succeeds cleanly
-        o.apply(
-            OrderEvent::BrokerAcknowledged {
-                broker_order_id: "261227555".into(),
-                sub_status: Some("OPEN".into()),
-            },
-            now,
-        )
-        .unwrap();
+    #[test]
+    fn round2_must_fix_2_mismatched_close_cannot_kill_live_order() {
+        let now = Utc::now();
+        let mut o = order_in_state(OrderState::Acknowledged); // bound to B-1
+        let res1 = o
+            .apply(
+                OrderEvent::ClosedZeroFill {
+                    broker_order_id: Some("OTHER".into()),
+                    plain_reason: "wrong order".into(),
+                    raw_reason: None,
+                },
+                now,
+            )
+            .unwrap();
+        assert!(matches!(res1, TransitionOutcome::AnomalyRequireHalt { .. }));
         assert_eq!(o.state, OrderState::Acknowledged);
+        assert_eq!(o.broker_order_id.as_deref(), Some("B-1"));
 
-        // Modify rejected by exchange leaves order live at old price/qty (ADR-11)
+        let res2 = o
+            .apply(
+                OrderEvent::ClosedPartialCancelled {
+                    broker_order_id: "OTHER".into(),
+                    cumulative_filled: 20,
+                    reason: "wrong order".into(),
+                },
+                now,
+            )
+            .unwrap();
+        assert!(matches!(res2, TransitionOutcome::AnomalyRequireHalt { .. }));
+        assert_eq!(o.state, OrderState::Acknowledged);
+        assert_eq!(o.broker_order_id.as_deref(), Some("B-1"));
+        assert_eq!(o.filled_quantity, 0);
+    }
+
+    #[test]
+    fn blocker_3_fills_racing_with_qty_increase_replace() {
+        let now = Utc::now();
+        // Case A: 100 fills while replace 100 -> 120 is in flight -> stays PartiallyFilled until verdict!
+        let mut o = order_in_state(OrderState::Acknowledged);
         o.apply(
             OrderEvent::RequestReplace {
-                new_price: Some(Price::from_str_exact("1510.00").unwrap()),
+                new_price: Some(Price::from_str_exact("1505").unwrap()),
+                new_trigger_price: None,
                 new_qty: Some(120),
-                reserved_exposure: Money::from_str_exact("181200.00").unwrap(),
+                reserved_exposure: Money::from_str_exact("180600").unwrap(),
                 max_modifications: 25,
             },
             now,
         )
         .unwrap();
         o.apply(
-            OrderEvent::ReplaceRejected {
-                reason: "RMS insufficient margin".into(),
+            OrderEvent::TradeFill {
+                broker_order_id: "B-1".into(),
+                cumulative_filled: 100,
             },
             now,
         )
         .unwrap();
-        assert_eq!(o.state, OrderState::Acknowledged);
-        assert_eq!(o.pending_op, PendingOp::None);
-        assert_eq!(o.quantity, 100);
-        assert_eq!(o.price, Some(Price::from_str_exact("1500.00").unwrap()));
+        assert_eq!(o.state, OrderState::PartiallyFilled);
+
+        // If replace is accepted -> qty becomes 120, remaining 20!
+        let mut o_acc = o.clone();
+        o_acc
+            .apply(
+                OrderEvent::ReplaceAccepted {
+                    price: Some(Price::from_str_exact("1505").unwrap()),
+                    trigger_price: None,
+                    qty: 120,
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(o_acc.state, OrderState::PartiallyFilled);
+        assert_eq!(o_acc.quantity, 120);
+        assert_eq!(o_acc.remaining_quantity(), 20);
+
+        // If replace is rejected -> 100/100 now promotes cleanly to terminal Filled!
+        o.apply(
+            OrderEvent::ReplaceRejected {
+                reason: "already filled".into(),
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(o.state, OrderState::Filled);
+
+        // Case B: Fill of 110 arrives BEFORE ReplaceAccepted for 100 -> 120!
+        let mut o2 = order_in_state(OrderState::Acknowledged);
+        o2.apply(
+            OrderEvent::RequestReplace {
+                new_price: None,
+                new_trigger_price: None,
+                new_qty: Some(120),
+                reserved_exposure: Money::from_str_exact("180000").unwrap(),
+                max_modifications: 25,
+            },
+            now,
+        )
+        .unwrap();
+        o2.apply(
+            OrderEvent::TradeFill {
+                broker_order_id: "B-1".into(),
+                cumulative_filled: 110,
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(o2.state, OrderState::PartiallyFilled);
+        assert_eq!(o2.quantity, 120);
+        assert_eq!(o2.filled_quantity, 110);
+    }
+
+    #[test]
+    fn blocker_4_and_5_cancel_rejected_and_orthogonal_pending_ops() {
+        let now = Utc::now();
+        let mut o = order_in_state(OrderState::Acknowledged);
+        // Sequence: modify -> cancel -> ReplaceAccepted -> pending_cancel MUST remain true!
+        o.apply(
+            OrderEvent::RequestReplace {
+                new_price: Some(Price::from_str_exact("1510").unwrap()),
+                new_trigger_price: None,
+                new_qty: Some(100),
+                reserved_exposure: Money::from_str_exact("151000").unwrap(),
+                max_modifications: 25,
+            },
+            now,
+        )
+        .unwrap();
+        o.apply(OrderEvent::RequestCancel, now).unwrap();
+        assert!(o.in_flight.pending_cancel);
+        assert!(o.in_flight.pending_replace.is_some());
+
+        o.apply(
+            OrderEvent::ReplaceAccepted {
+                price: Some(Price::from_str_exact("1510").unwrap()),
+                trigger_price: None,
+                qty: 100,
+            },
+            now,
+        )
+        .unwrap();
+        // pending_replace cleared, pending_cancel STILL true!
+        assert!(o.in_flight.pending_replace.is_none());
+        assert!(o.in_flight.pending_cancel);
+
+        // New modify MUST be blocked while cancel is in flight!
+        assert_eq!(
+            o.apply(
+                OrderEvent::RequestReplace {
+                    new_price: Some(Price::from_str_exact("1520").unwrap()),
+                    new_trigger_price: None,
+                    new_qty: Some(100),
+                    reserved_exposure: Money::from_str_exact("152000").unwrap(),
+                    max_modifications: 25,
+                },
+                now,
+            ),
+            Err(TransitionError::PendingOpActive("PendingCancel"))
+        );
+
+        // CancelRejected clears pending_cancel so retry cancel or modify works!
+        o.apply(
+            OrderEvent::CancelRejected {
+                reason: "transient RMS timeout".into(),
+            },
+            now,
+        )
+        .unwrap();
+        assert!(!o.in_flight.pending_cancel);
+        o.apply(OrderEvent::RequestCancel, now).unwrap();
+        assert!(o.in_flight.pending_cancel);
+    }
+
+    #[test]
+    fn blocker_6_duplicate_final_fill_returns_ignored_stale() {
+        let now = Utc::now();
+        let mut o = order_in_state(OrderState::Filled);
+        let out = o
+            .apply(
+                OrderEvent::TradeFill {
+                    broker_order_id: "B-1".into(),
+                    cumulative_filled: 100,
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(out, TransitionOutcome::IgnoredStale);
+
+        // Over-fill on terminal Filled MUST raise AnomalyRequireHalt!
+        let bad = o
+            .apply(
+                OrderEvent::TradeFill {
+                    broker_order_id: "B-1".into(),
+                    cumulative_filled: 110,
+                },
+                now,
+            )
+            .unwrap();
+        assert!(matches!(bad, TransitionOutcome::AnomalyRequireHalt { .. }));
+    }
+
+    #[test]
+    fn replace_accepted_validates_price_qty_and_trigger() {
+        let now = Utc::now();
+        let mut sl = Order::new_draft(
+            "acc-1",
+            TradingMode::Paper,
+            OrderSource::Ui,
+            OrderRole::ExitOrStop,
+            Exchange::NSE,
+            "INFY",
+            408065,
+            Side::Sell,
+            Product::CNC,
+            OrderType::StopLossLimit,
+            Validity::Day,
+            100,
+            Some(Price::from_str_exact("1450").unwrap()),
+            Some(Price::from_str_exact("1455").unwrap()),
+            None,
+            None,
+            None,
+            now,
+        )
+        .unwrap();
+        sl.apply(OrderEvent::BeginRiskCheck, now).unwrap();
+        sl.apply(OrderEvent::RiskPassedAndDequeued, now).unwrap();
+        sl.apply(
+            OrderEvent::BrokerAcknowledged {
+                broker_order_id: "SL-1".into(),
+                sub_status: Some("TRIGGER PENDING".into()),
+            },
+            now,
+        )
+        .unwrap();
+        sl.apply(
+            OrderEvent::RequestReplace {
+                new_price: Some(Price::from_str_exact("1460").unwrap()),
+                new_trigger_price: Some(Price::from_str_exact("1465").unwrap()),
+                new_qty: Some(100),
+                reserved_exposure: Money::from_str_exact("146000").unwrap(),
+                max_modifications: 25,
+            },
+            now,
+        )
+        .unwrap();
+        // Attempting to erase price or trigger must fail!
+        assert!(matches!(
+            sl.apply(
+                OrderEvent::ReplaceAccepted {
+                    price: None,
+                    trigger_price: Some(Price::from_str_exact("1465").unwrap()),
+                    qty: 100
+                },
+                now
+            ),
+            Err(TransitionError::InvalidReplaceParameters(_))
+        ));
+        // Valid trigger + price update succeeds
+        sl.apply(
+            OrderEvent::ReplaceAccepted {
+                price: Some(Price::from_str_exact("1460").unwrap()),
+                trigger_price: Some(Price::from_str_exact("1465").unwrap()),
+                qty: 100,
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(
+            sl.trigger_price,
+            Some(Price::from_str_exact("1465").unwrap())
+        );
+    }
+
+    /// Exhaustive State x Event matrix test (11 state variants x 17 events = 187 cells)
+    /// verifying every legal transition, stale ignore, anomaly halt, and forbidden edge.
+    #[test]
+    fn exhaustive_state_by_event_matrix() {
+        let now = Utc::now();
+        let all_states = [
+            OrderState::Draft,
+            OrderState::RiskCheck,
+            OrderState::Submitting,
+            OrderState::Unknown { escalated: false },
+            OrderState::Unknown { escalated: true },
+            OrderState::Acknowledged,
+            OrderState::PartiallyFilled,
+            OrderState::Filled,
+            OrderState::PartiallyCancelled,
+            OrderState::Blocked,
+            OrderState::NotFilled,
+        ];
+
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        enum Expect {
+            Transitioned,
+            Stale,
+            Anomaly,
+            Err,
+        }
+
+        let make_events = || -> Vec<(&'static str, OrderEvent)> {
+            vec![
+                ("BeginRiskCheck", OrderEvent::BeginRiskCheck),
+                ("DiscardDraft", OrderEvent::DiscardDraft),
+                (
+                    "RiskBlocked",
+                    OrderEvent::RiskBlocked { reason: "r".into() },
+                ),
+                ("RiskPassedAndDequeued", OrderEvent::RiskPassedAndDequeued),
+                (
+                    "BrokerAcknowledged",
+                    OrderEvent::BrokerAcknowledged {
+                        broker_order_id: "B-1".into(),
+                        sub_status: Some("OPEN".into()),
+                    },
+                ),
+                (
+                    "BrokerSyncRejected",
+                    OrderEvent::BrokerSyncRejected {
+                        plain_reason: "p".into(),
+                        raw_reason: "r".into(),
+                    },
+                ),
+                ("SubmissionAmbiguous", OrderEvent::SubmissionAmbiguous),
+                ("EscalateUnknownTimeout", OrderEvent::EscalateUnknownTimeout),
+                (
+                    "ResolveUnknownNotFilled",
+                    OrderEvent::ResolveUnknownNotFilled {
+                        resolution: UnknownResolutionSource::EodSettlementAbsent,
+                    },
+                ),
+                ("RequestCancel", OrderEvent::RequestCancel),
+                (
+                    "CancelRejected",
+                    OrderEvent::CancelRejected {
+                        reason: "rej".into(),
+                    },
+                ),
+                (
+                    "RequestReplace",
+                    OrderEvent::RequestReplace {
+                        new_price: Some(Price::from_str_exact("1505").unwrap()),
+                        new_trigger_price: None,
+                        new_qty: Some(100),
+                        reserved_exposure: Money::from_str_exact("150500").unwrap(),
+                        max_modifications: 25,
+                    },
+                ),
+                (
+                    "ReplaceAccepted",
+                    OrderEvent::ReplaceAccepted {
+                        price: Some(Price::from_str_exact("1505").unwrap()),
+                        trigger_price: None,
+                        qty: 100,
+                    },
+                ),
+                (
+                    "ReplaceRejected",
+                    OrderEvent::ReplaceRejected {
+                        reason: "rej".into(),
+                    },
+                ),
+                (
+                    "TradeFill(40)",
+                    OrderEvent::TradeFill {
+                        broker_order_id: "B-1".into(),
+                        cumulative_filled: 40,
+                    },
+                ),
+                (
+                    "ClosedZeroFill",
+                    OrderEvent::ClosedZeroFill {
+                        broker_order_id: Some("B-1".into()),
+                        plain_reason: "c".into(),
+                        raw_reason: None,
+                    },
+                ),
+                (
+                    "ClosedPartialCancelled(40)",
+                    OrderEvent::ClosedPartialCancelled {
+                        broker_order_id: "B-1".into(),
+                        cumulative_filled: 40,
+                        reason: "ioc".into(),
+                    },
+                ),
+            ]
+        };
+
+        let expected = |state: OrderState, ev: &str| -> Expect {
+            use OrderState::*;
+            match (state, ev) {
+                (Draft, "BeginRiskCheck" | "DiscardDraft") => Expect::Transitioned,
+                (RiskCheck, "RiskBlocked" | "RiskPassedAndDequeued") => Expect::Transitioned,
+                (
+                    Submitting,
+                    "BrokerAcknowledged"
+                    | "BrokerSyncRejected"
+                    | "SubmissionAmbiguous"
+                    | "RequestCancel"
+                    | "TradeFill(40)"
+                    | "ClosedZeroFill"
+                    | "ClosedPartialCancelled(40)",
+                ) => Expect::Transitioned,
+                (Unknown { .. }, "SubmissionAmbiguous") => Expect::Stale,
+                (
+                    Unknown { .. },
+                    "BrokerAcknowledged"
+                    | "EscalateUnknownTimeout"
+                    | "ResolveUnknownNotFilled"
+                    | "RequestCancel"
+                    | "TradeFill(40)"
+                    | "ClosedZeroFill"
+                    | "ClosedPartialCancelled(40)",
+                ) => Expect::Transitioned,
+                (Acknowledged, "BrokerAcknowledged" | "SubmissionAmbiguous") => Expect::Stale,
+                (
+                    Acknowledged,
+                    "RequestCancel"
+                    | "RequestReplace"
+                    | "TradeFill(40)"
+                    | "ClosedZeroFill"
+                    | "ClosedPartialCancelled(40)",
+                ) => Expect::Transitioned,
+                (
+                    PartiallyFilled,
+                    "BrokerAcknowledged" | "SubmissionAmbiguous" | "TradeFill(40)",
+                ) => Expect::Stale,
+                (
+                    PartiallyFilled,
+                    "RequestCancel" | "RequestReplace" | "ClosedPartialCancelled(40)",
+                ) => Expect::Transitioned,
+                (
+                    Filled,
+                    "BrokerAcknowledged"
+                    | "SubmissionAmbiguous"
+                    | "TradeFill(40)"
+                    | "CancelRejected"
+                    | "ReplaceAccepted"
+                    | "ReplaceRejected",
+                ) => Expect::Stale,
+                (
+                    PartiallyCancelled,
+                    "BrokerAcknowledged"
+                    | "SubmissionAmbiguous"
+                    | "TradeFill(40)"
+                    | "ClosedPartialCancelled(40)"
+                    | "CancelRejected"
+                    | "ReplaceAccepted"
+                    | "ReplaceRejected",
+                ) => Expect::Stale,
+                (
+                    Blocked,
+                    "BrokerAcknowledged" | "TradeFill(40)" | "ClosedPartialCancelled(40)",
+                ) => Expect::Anomaly,
+                // NotFilled here has broker_order_id = Some("B-1"), matching event's "B-1" -> IgnoredStale (Must Fix #1).
+                (
+                    NotFilled,
+                    "BrokerAcknowledged"
+                    | "SubmissionAmbiguous"
+                    | "ClosedZeroFill"
+                    | "CancelRejected"
+                    | "ReplaceAccepted"
+                    | "ReplaceRejected",
+                ) => Expect::Stale,
+                (NotFilled, "TradeFill(40)" | "ClosedPartialCancelled(40)") => Expect::Anomaly,
+                _ => Expect::Err,
+            }
+        };
+
+        let mut cells = 0usize;
+        for &st in &all_states {
+            for (ev_name, ev) in make_events() {
+                let mut o = order_in_state(st);
+                let actual = match o.apply(ev, now) {
+                    Ok(TransitionOutcome::Transitioned)
+                    | Ok(TransitionOutcome::TransitionedFireLatchedCancel) => Expect::Transitioned,
+                    Ok(TransitionOutcome::IgnoredStale) => Expect::Stale,
+                    Ok(TransitionOutcome::AnomalyRequireHalt { .. }) => Expect::Anomaly,
+                    Err(_) => Expect::Err,
+                };
+                let exp = expected(st, ev_name);
+                assert_eq!(
+                    actual, exp,
+                    "State={st:?} Event={ev_name}: expected {exp:?}, got {actual:?}"
+                );
+                cells += 1;
+            }
+        }
+        assert_eq!(cells, 11 * 17);
     }
 }

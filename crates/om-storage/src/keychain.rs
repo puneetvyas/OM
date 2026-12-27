@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::process::Command;
 use std::sync::RwLock;
 use thiserror::Error;
 
@@ -37,7 +36,9 @@ impl fmt::Display for SecretString {
 pub enum KeychainError {
     #[error("secret not found for key '{0}'")]
     NotFound(String),
-    #[error("keychain command failed: {0}")]
+    #[error("keychain operation failed (OSStatus {status}): {context}")]
+    OsStatus { status: i32, context: &'static str },
+    #[error("keychain backend error: {0}")]
     Backend(String),
     #[error("unsupported platform for macOS Keychain backend")]
     UnsupportedPlatform,
@@ -50,7 +51,11 @@ pub trait SecretStore: Send + Sync {
     fn delete_secret(&self, key: &str) -> Result<(), KeychainError>;
 }
 
-/// macOS Login Keychain implementation using `/usr/bin/security` (zero plaintext files on disk, SEC-1).
+/// Native macOS Security.framework Keychain store (SEC-1).
+///
+/// Uses `SecItemAdd` / `SecItemUpdate` / `SecItemCopyMatching` / `SecItemDelete` directly via FFI:
+/// - Zero `/usr/bin/security` subprocesses (Keychain ACLs bind natively to this binary, not `/usr/bin/security`).
+/// - Zero shell/command escaping risks (raw UTF-8 bytes passed directly via `CFDataCreate`).
 pub struct MacOsKeychainStore {
     service: String,
 }
@@ -69,89 +74,272 @@ impl Default for MacOsKeychainStore {
     }
 }
 
-impl SecretStore for MacOsKeychainStore {
-    fn set_secret(&self, key: &str, value: &SecretString) -> Result<(), KeychainError> {
-        if !cfg!(target_os = "macos") {
-            return Err(KeychainError::UnsupportedPlatform);
+#[cfg(target_os = "macos")]
+mod macos_ffi {
+    use super::{KeychainError, SecretString};
+    use std::ffi::c_void;
+    use std::ptr;
+
+    type CFAllocatorRef = *const c_void;
+    type CFTypeRef = *const c_void;
+    type CFStringRef = *const c_void;
+    type CFDataRef = *const c_void;
+    type CFMutableDictionaryRef = *mut c_void;
+    type CFDictionaryRef = *const c_void;
+    type CFBooleanRef = *const c_void;
+    type OSStatus = i32;
+
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
+    const ERR_SEC_SUCCESS: OSStatus = 0;
+    const ERR_SEC_DUPLICATE_ITEM: OSStatus = -25299;
+    const ERR_SEC_ITEM_NOT_FOUND: OSStatus = -25300;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFTypeDictionaryKeyCallBacks: c_void;
+        static kCFTypeDictionaryValueCallBacks: c_void;
+        static kCFBooleanTrue: CFBooleanRef;
+
+        fn CFDictionaryCreateMutable(
+            allocator: CFAllocatorRef,
+            capacity: isize,
+            key_callbacks: *const c_void,
+            value_callbacks: *const c_void,
+        ) -> CFMutableDictionaryRef;
+        fn CFDictionarySetValue(
+            dict: CFMutableDictionaryRef,
+            key: *const c_void,
+            val: *const c_void,
+        );
+        fn CFStringCreateWithBytes(
+            alloc: CFAllocatorRef,
+            bytes: *const u8,
+            num_bytes: isize,
+            encoding: u32,
+            is_external_representation: u8,
+        ) -> CFStringRef;
+        fn CFDataCreate(alloc: CFAllocatorRef, bytes: *const u8, length: isize) -> CFDataRef;
+        fn CFDataGetBytePtr(the_data: CFDataRef) -> *const u8;
+        fn CFDataGetLength(the_data: CFDataRef) -> isize;
+        fn CFRelease(cf: CFTypeRef);
+    }
+
+    #[link(name = "Security", kind = "framework")]
+    extern "C" {
+        static kSecClass: CFStringRef;
+        static kSecClassGenericPassword: CFStringRef;
+        static kSecAttrService: CFStringRef;
+        static kSecAttrAccount: CFStringRef;
+        static kSecValueData: CFStringRef;
+        static kSecReturnData: CFStringRef;
+        static kSecMatchLimit: CFStringRef;
+        static kSecMatchLimitOne: CFStringRef;
+
+        fn SecItemAdd(attributes: CFDictionaryRef, result: *mut CFTypeRef) -> OSStatus;
+        fn SecItemCopyMatching(query: CFDictionaryRef, result: *mut CFTypeRef) -> OSStatus;
+        fn SecItemUpdate(query: CFDictionaryRef, attributes_to_update: CFDictionaryRef)
+            -> OSStatus;
+        fn SecItemDelete(query: CFDictionaryRef) -> OSStatus;
+    }
+
+    struct CfGuard(CFTypeRef);
+    impl Drop for CfGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CFRelease(self.0) };
+            }
         }
-        // Pass secret via `security -i` stdin so the token NEVER shows up in `ps` process argv!
-        use std::io::Write;
-        use std::process::Stdio;
+    }
 
-        let mut child = Command::new("/usr/bin/security")
-            .arg("-i")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| KeychainError::Backend(e.to_string()))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            // Quote safely for `security -i` interactive grammar.
-            let esc_service = self.service.replace('"', "\\\"");
-            let esc_key = key.replace('"', "\\\"");
-            let esc_val = value.expose_secret().replace('"', "\\\"");
-            writeln!(
-                stdin,
-                "add-generic-password -U -s \"{esc_service}\" -a \"{esc_key}\" -w \"{esc_val}\""
+    fn cf_str(s: &str) -> Result<CfGuard, KeychainError> {
+        let ptr = unsafe {
+            CFStringCreateWithBytes(
+                ptr::null(),
+                s.as_ptr(),
+                s.len() as isize,
+                K_CF_STRING_ENCODING_UTF8,
+                0,
             )
-            .map_err(|e| KeychainError::Backend(e.to_string()))?;
+        };
+        if ptr.is_null() {
+            return Err(KeychainError::Backend(
+                "CFStringCreateWithBytes returned null".into(),
+            ));
         }
-        let output = child
-            .wait_with_output()
-            .map_err(|e| KeychainError::Backend(e.to_string()))?;
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            return Err(KeychainError::Backend(err));
+        Ok(CfGuard(ptr))
+    }
+
+    fn cf_data(bytes: &[u8]) -> Result<CfGuard, KeychainError> {
+        let ptr = unsafe { CFDataCreate(ptr::null(), bytes.as_ptr(), bytes.len() as isize) };
+        if ptr.is_null() {
+            return Err(KeychainError::Backend("CFDataCreate returned null".into()));
+        }
+        Ok(CfGuard(ptr))
+    }
+
+    fn new_dict(cap: isize) -> Result<(CFMutableDictionaryRef, CfGuard), KeychainError> {
+        let d = unsafe {
+            CFDictionaryCreateMutable(
+                ptr::null(),
+                cap,
+                &kCFTypeDictionaryKeyCallBacks as *const c_void,
+                &kCFTypeDictionaryValueCallBacks as *const c_void,
+            )
+        };
+        if d.is_null() {
+            return Err(KeychainError::Backend(
+                "CFDictionaryCreateMutable returned null".into(),
+            ));
+        }
+        Ok((d, CfGuard(d as CFTypeRef)))
+    }
+
+    pub fn set_generic_password(
+        service: &str,
+        account: &str,
+        secret: &SecretString,
+    ) -> Result<(), KeychainError> {
+        let cf_svc = cf_str(service)?;
+        let cf_acc = cf_str(account)?;
+        let cf_val = cf_data(secret.expose_secret().as_bytes())?;
+
+        let (add_dict, _add_guard) = new_dict(4)?;
+        unsafe {
+            CFDictionarySetValue(add_dict, kSecClass, kSecClassGenericPassword);
+            CFDictionarySetValue(add_dict, kSecAttrService, cf_svc.0);
+            CFDictionarySetValue(add_dict, kSecAttrAccount, cf_acc.0);
+            CFDictionarySetValue(add_dict, kSecValueData, cf_val.0);
+        }
+
+        let status = unsafe { SecItemAdd(add_dict as CFDictionaryRef, ptr::null_mut()) };
+        if status == ERR_SEC_SUCCESS {
+            return Ok(());
+        }
+        if status == ERR_SEC_DUPLICATE_ITEM {
+            let (query, _q_guard) = new_dict(3)?;
+            let (update, _u_guard) = new_dict(1)?;
+            unsafe {
+                CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+                CFDictionarySetValue(query, kSecAttrService, cf_svc.0);
+                CFDictionarySetValue(query, kSecAttrAccount, cf_acc.0);
+                CFDictionarySetValue(update, kSecValueData, cf_val.0);
+            }
+            let upd_status =
+                unsafe { SecItemUpdate(query as CFDictionaryRef, update as CFDictionaryRef) };
+            if upd_status == ERR_SEC_SUCCESS {
+                return Ok(());
+            }
+            return Err(KeychainError::OsStatus {
+                status: upd_status,
+                context: "SecItemUpdate",
+            });
+        }
+        Err(KeychainError::OsStatus {
+            status,
+            context: "SecItemAdd",
+        })
+    }
+
+    pub fn get_generic_password(
+        service: &str,
+        account: &str,
+    ) -> Result<SecretString, KeychainError> {
+        let cf_svc = cf_str(service)?;
+        let cf_acc = cf_str(account)?;
+        let (query, _q_guard) = new_dict(5)?;
+        unsafe {
+            CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+            CFDictionarySetValue(query, kSecAttrService, cf_svc.0);
+            CFDictionarySetValue(query, kSecAttrAccount, cf_acc.0);
+            CFDictionarySetValue(query, kSecReturnData, kCFBooleanTrue);
+            CFDictionarySetValue(query, kSecMatchLimit, kSecMatchLimitOne);
+        }
+
+        let mut result: CFTypeRef = ptr::null();
+        let status = unsafe { SecItemCopyMatching(query as CFDictionaryRef, &mut result) };
+        if status == ERR_SEC_ITEM_NOT_FOUND {
+            return Err(KeychainError::NotFound(account.to_string()));
+        }
+        if status != ERR_SEC_SUCCESS {
+            return Err(KeychainError::OsStatus {
+                status,
+                context: "SecItemCopyMatching",
+            });
+        }
+        let _res_guard = CfGuard(result);
+        let len = unsafe { CFDataGetLength(result as CFDataRef) };
+        if len < 0 {
+            return Err(KeychainError::Backend("negative CFData length".into()));
+        }
+        let ptr = unsafe { CFDataGetBytePtr(result as CFDataRef) };
+        let slice = if len == 0 {
+            &[]
+        } else {
+            unsafe { std::slice::from_raw_parts(ptr, len as usize) }
+        };
+        let utf8 = String::from_utf8(slice.to_vec())
+            .map_err(|e| KeychainError::Backend(format!("non-UTF8 keychain secret: {e}")))?;
+        Ok(SecretString::new(utf8))
+    }
+
+    pub fn delete_generic_password(service: &str, account: &str) -> Result<(), KeychainError> {
+        let cf_svc = cf_str(service)?;
+        let cf_acc = cf_str(account)?;
+        let (query, _q_guard) = new_dict(3)?;
+        unsafe {
+            CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
+            CFDictionarySetValue(query, kSecAttrService, cf_svc.0);
+            CFDictionarySetValue(query, kSecAttrAccount, cf_acc.0);
+        }
+        let status = unsafe { SecItemDelete(query as CFDictionaryRef) };
+        if status == ERR_SEC_ITEM_NOT_FOUND {
+            return Err(KeychainError::NotFound(account.to_string()));
+        }
+        if status != ERR_SEC_SUCCESS {
+            return Err(KeychainError::OsStatus {
+                status,
+                context: "SecItemDelete",
+            });
         }
         Ok(())
+    }
+}
+
+impl SecretStore for MacOsKeychainStore {
+    fn set_secret(&self, key: &str, value: &SecretString) -> Result<(), KeychainError> {
+        #[cfg(target_os = "macos")]
+        {
+            macos_ffi::set_generic_password(&self.service, key, value)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (key, value);
+            Err(KeychainError::UnsupportedPlatform)
+        }
     }
 
     fn get_secret(&self, key: &str) -> Result<SecretString, KeychainError> {
-        if !cfg!(target_os = "macos") {
-            return Err(KeychainError::UnsupportedPlatform);
+        #[cfg(target_os = "macos")]
+        {
+            macos_ffi::get_generic_password(&self.service, key)
         }
-        let output = Command::new("/usr/bin/security")
-            .args([
-                "find-generic-password",
-                "-s",
-                &self.service,
-                "-a",
-                key,
-                "-w",
-            ])
-            .output()
-            .map_err(|e| KeychainError::Backend(e.to_string()))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if stderr.contains("could not be found") {
-                return Err(KeychainError::NotFound(key.to_string()));
-            }
-            return Err(KeychainError::Backend(stderr.trim().to_string()));
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = key;
+            Err(KeychainError::UnsupportedPlatform)
         }
-        let secret = String::from_utf8_lossy(&output.stdout)
-            .trim_end_matches(&['\r', '\n'][..])
-            .to_string();
-        Ok(SecretString::new(secret))
     }
 
     fn delete_secret(&self, key: &str) -> Result<(), KeychainError> {
-        if !cfg!(target_os = "macos") {
-            return Err(KeychainError::UnsupportedPlatform);
+        #[cfg(target_os = "macos")]
+        {
+            macos_ffi::delete_generic_password(&self.service, key)
         }
-        let output = Command::new("/usr/bin/security")
-            .args(["delete-generic-password", "-s", &self.service, "-a", key])
-            .output()
-            .map_err(|e| KeychainError::Backend(e.to_string()))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if stderr.contains("could not be found") {
-                return Err(KeychainError::NotFound(key.to_string()));
-            }
-            return Err(KeychainError::Backend(stderr.trim().to_string()));
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = key;
+            Err(KeychainError::UnsupportedPlatform)
         }
-        Ok(())
     }
 }
 
@@ -214,6 +402,39 @@ mod tests {
         store.delete_secret("kite_api_key").unwrap();
         assert!(matches!(
             store.get_secret("kite_api_key"),
+            Err(KeychainError::NotFound(_))
+        ));
+    }
+
+    /// Verifies native macOS Security.framework Keychain round-trip, overwrite, delete,
+    /// and lossless handling of quotes, backslashes, and newlines (no shell escaping!).
+    /// Run with `cargo test -- --ignored` outside a sandboxed environment.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "requires unlocked macOS Login Keychain outside sandbox"]
+    fn macos_native_keychain_round_trip_with_special_chars() {
+        let service = format!("com.puneetvyas.om.test.{}", uuid::Uuid::now_v7());
+        let store = MacOsKeychainStore::new(service);
+        let key = "kite_token_test";
+        let tricky = SecretString::new("tok\"with\\slashes\nand-newlines");
+        let updated = SecretString::new("updated\\token\"v2\nline2");
+
+        store.set_secret(key, &tricky).unwrap();
+        assert_eq!(
+            store.get_secret(key).unwrap().expose_secret(),
+            tricky.expose_secret()
+        );
+
+        // Overwrite existing entry via SecItemUpdate
+        store.set_secret(key, &updated).unwrap();
+        assert_eq!(
+            store.get_secret(key).unwrap().expose_secret(),
+            updated.expose_secret()
+        );
+
+        store.delete_secret(key).unwrap();
+        assert!(matches!(
+            store.get_secret(key),
             Err(KeychainError::NotFound(_))
         ));
     }

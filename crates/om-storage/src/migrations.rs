@@ -70,6 +70,8 @@ CREATE TABLE IF NOT EXISTS orders (
     broker_sub_status  TEXT,
     reject_plain       TEXT,
     reject_raw         TEXT,
+    version            INTEGER NOT NULL DEFAULT 1,
+    submitted_utc      TEXT,
     created_utc        TEXT NOT NULL,
     updated_utc        TEXT NOT NULL,
     UNIQUE (account_id, request_id)
@@ -102,16 +104,16 @@ CREATE TABLE IF NOT EXISTS fills (
 );
 
 CREATE TABLE IF NOT EXISTS position_snapshots (
-    snapshot_id    INTEGER PRIMARY KEY AUTOINCREMENT,
-    account_id     TEXT NOT NULL REFERENCES accounts(account_id),
-    mode           TEXT NOT NULL,
+    snapshot_id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id       TEXT NOT NULL REFERENCES accounts(account_id),
+    mode             TEXT NOT NULL,
     instrument_token INTEGER NOT NULL,
-    exchange       TEXT NOT NULL,
-    tradingsymbol  TEXT NOT NULL,
-    product        TEXT NOT NULL,
-    quantity       INTEGER NOT NULL,
-    avg_price_dec  TEXT NOT NULL,
-    captured_utc   TEXT NOT NULL
+    exchange         TEXT NOT NULL,
+    tradingsymbol    TEXT NOT NULL,
+    product          TEXT NOT NULL,
+    quantity         INTEGER NOT NULL,
+    avg_price_dec    TEXT NOT NULL,
+    captured_utc     TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS risk_decisions (

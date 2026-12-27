@@ -78,12 +78,11 @@ pub struct InstrumentDiff {
 
 impl Instrument {
     pub fn diff(&self, newer: &Self) -> Option<InstrumentDiff> {
-        let lot_size_changed = (self.lot_size != newer.lot_size)
-            .then_some((self.lot_size, newer.lot_size));
-        let tick_size_changed = (self.tick_size != newer.tick_size)
-            .then_some((self.tick_size, newer.tick_size));
-        let expiry_changed = (self.expiry != newer.expiry)
-            .then_some((self.expiry, newer.expiry));
+        let lot_size_changed =
+            (self.lot_size != newer.lot_size).then_some((self.lot_size, newer.lot_size));
+        let tick_size_changed =
+            (self.tick_size != newer.tick_size).then_some((self.tick_size, newer.tick_size));
+        let expiry_changed = (self.expiry != newer.expiry).then_some((self.expiry, newer.expiry));
 
         if lot_size_changed.is_none() && tick_size_changed.is_none() && expiry_changed.is_none() {
             return None;

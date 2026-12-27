@@ -110,7 +110,8 @@ OM/
 
 The functional specification sketches 8 conceptual states with `Filled (in full or part)`. To harden the OMS for real Zerodha/NSE execution races (`ADR-07`–`ADR-13` in [DECISIONS.md](DECISIONS.md)):
 - **`PartiallyFilled`** (non-terminal, live on Zerodha), **`Filled`** (terminal, 100% executed), and **`PartiallyCancelled`** (terminal, `filled_qty > 0`, remainder closed) are first-class states (`ADR-07`).
-- Live exchange states (`Acknowledged`, `PartiallyFilled`) carry an explicit in-flight overlay **`pending_op: None | PendingCancel | PendingReplace`** (`ADR-11`) so modify rejections never mark a live order dead, risk reserves **`max(old, new)` exposure** during replace, and **`Flatten` barrier-waits** until conflicting exits reach a confirmed terminal state.
+- Live exchange states (`Acknowledged`, `PartiallyFilled`) carry orthogonal in-flight overlays **`InFlightOps { pending_replace, pending_cancel }`** (`ADR-11`) so a modify reply (`ReplaceAccepted` / `ReplaceRejected`) never erases an in-flight cancel, `CancelRejected` unlocks retry/Flatten, modify rejections keep the old live order intact, risk reserves **`max(old, new)` exposure** during replace, and **`Flatten` barrier-waits** until conflicting exits reach a confirmed terminal state.
+- **Anomaly vs. Duplicate Separation:** Consistent duplicate fills/closes on terminal `Filled`/`PartiallyCancelled`/`NotFilled` return `IgnoredStale` (`INT-5`), whereas live broker ACKs or fills on dead terminal orders (`Blocked`/`NotFilled`) or over-fills return **`AnomalyRequireHalt`** (`STP-4`). `ClosedZeroFill` is accepted directly from `Submitting` and `Unknown` as well as `Acknowledged`.
 - **`Unknown` never auto-transitions to terminal `NotFilled` on a 30s timer** (`ADR-10`): at `t=30s` unmatched, it escalates to **`Unknown (Escalated · Symbol Held)`** (non-terminal) so late 09:15 IST exchange fills never hit a terminal state.
 - **Monotonic forward progression (`ADR-12`):** WebSocket postbacks correlate by `client_tag` even before HTTP `POST /orders` returns `broker_order_id`, allowing direct `Submitting → PartiallyFilled | Filled | PartiallyCancelled` and `Acknowledged → PartiallyCancelled` (IOC partial fill) while rejecting any out-of-order backward state regression.
 
@@ -350,7 +351,7 @@ erDiagram
     }
 ```
 
-- **Tamper-evident audit log (`SEC-7`):** `audit_log` is append-only; each row hashes `(seq || prev_hash || event_type || payload_json || created_utc)` with SHA-256 so any post-hoc alteration is detected by `tt doctor`.
+- **Tamper-evident audit log (`SEC-7`):** `audit_log` is append-only, keyed with **HMAC-SHA256** (Keychain-backed key) across `(seq || prev_hash || event_type || payload_json || created_utc)` and anchored externally outside SQLite (`~/.om/audit.anchor`) so both row tampering and tail truncation are detected by `tt doctor`. Order transitions record `price`, `trigger_price`, `quantity`, `filled_quantity`, `in_flight`, `version`, and `submitted_utc`.
 - **Market Data Store:** Raw ticks (30-day rolling retention by default) and OHLCV candles are appended to partitioned Parquet files under `~/.om/market_data/` and queried via embedded DuckDB for charting and R3 backtests.
 
 ---

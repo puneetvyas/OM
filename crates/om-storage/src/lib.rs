@@ -3,6 +3,14 @@ pub mod keychain;
 pub mod ledger;
 pub mod migrations;
 
-pub use audit::{AuditEntry, AuditError, AuditVerification};
-pub use keychain::{InMemorySecretStore, KeychainError, MacOsKeychainStore, SecretStore, SecretString};
-pub use ledger::{AccountRecord, FillRecord, Ledger, RiskDecisionRecord, StorageError};
+pub use audit::{
+    AuditAnchor, AuditAnchorStore, AuditEntry, AuditError, AuditVerification, FileAuditAnchor,
+    InMemoryAuditAnchor,
+};
+pub use keychain::{
+    InMemorySecretStore, KeychainError, MacOsKeychainStore, SecretStore, SecretString,
+};
+pub use ledger::{
+    AccountRecord, FillRecord, FillWriteOutcome, Ledger, RiskDecisionRecord, StorageError,
+    WriteOutcome,
+};

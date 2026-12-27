@@ -2,6 +2,8 @@ use chrono::{DateTime, Utc};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+use std::sync::RwLock;
 use thiserror::Error;
 
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
@@ -16,9 +18,95 @@ pub struct AuditEntry {
     pub created_utc: String,
 }
 
+/// HMAC-signed external checkpoint anchored outside SQLite to detect tail truncation and anchor tampering (SEC-7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditAnchor {
+    pub seq: i64,
+    pub entry_hash: String,
+    pub updated_utc: String,
+    pub signature: String,
+}
+
+impl AuditAnchor {
+    pub fn sign(hmac_key: &[u8], seq: i64, entry_hash: String, updated_utc: String) -> Self {
+        let signature = compute_anchor_sig(hmac_key, seq, &entry_hash, &updated_utc);
+        Self {
+            seq,
+            entry_hash,
+            updated_utc,
+            signature,
+        }
+    }
+
+    pub fn verify_signature(&self, hmac_key: &[u8]) -> bool {
+        let expected = compute_anchor_sig(hmac_key, self.seq, &self.entry_hash, &self.updated_utc);
+        constant_time_eq(self.signature.as_bytes(), expected.as_bytes())
+    }
+}
+
+pub trait AuditAnchorStore: Send + Sync {
+    fn save_anchor(&self, anchor: &AuditAnchor) -> Result<(), String>;
+    fn load_anchor(&self) -> Result<Option<AuditAnchor>, String>;
+}
+
+/// Atomic file-backed anchor stored outside SQLite (e.g., `~/.om/audit.anchor`).
+pub struct FileAuditAnchor {
+    path: PathBuf,
+}
+
+impl FileAuditAnchor {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+}
+
+impl AuditAnchorStore for FileAuditAnchor {
+    fn save_anchor(&self, anchor: &AuditAnchor) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(anchor).map_err(|e| e.to_string())?;
+        let tmp = self.path.with_extension("anchor.tmp");
+        std::fs::write(&tmp, json).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &self.path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn load_anchor(&self) -> Result<Option<AuditAnchor>, String> {
+        if !self.path.exists() {
+            return Ok(None);
+        }
+        let raw = std::fs::read_to_string(&self.path).map_err(|e| e.to_string())?;
+        let anchor: AuditAnchor = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        Ok(Some(anchor))
+    }
+}
+
+/// In-memory anchor store for deterministic unit tests.
+#[derive(Default)]
+pub struct InMemoryAuditAnchor {
+    inner: RwLock<Option<AuditAnchor>>,
+}
+
+impl AuditAnchorStore for InMemoryAuditAnchor {
+    fn save_anchor(&self, anchor: &AuditAnchor) -> Result<(), String> {
+        *self
+            .inner
+            .write()
+            .map_err(|_| "lock poisoned".to_string())? = Some(anchor.clone());
+        Ok(())
+    }
+
+    fn load_anchor(&self) -> Result<Option<AuditAnchor>, String> {
+        Ok(self
+            .inner
+            .read()
+            .map_err(|_| "lock poisoned".to_string())?
+            .clone())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditVerification {
     pub entries_checked: usize,
+    pub latest_seq: i64,
     pub latest_hash: String,
 }
 
@@ -30,7 +118,9 @@ pub enum AuditError {
         expected: String,
         found: String,
     },
-    #[error("audit log tampered at seq {seq}: entry_hash mismatch (expected {expected}, found {found})")]
+    #[error(
+        "audit log tampered at seq {seq}: entry_hash mismatch (expected {expected}, found {found})"
+    )]
     EntryHashMismatch {
         seq: i64,
         expected: String,
@@ -38,26 +128,61 @@ pub enum AuditError {
     },
     #[error("audit log sequence gap at seq {found}: expected {expected}")]
     SequenceGap { expected: i64, found: i64 },
+    #[error("external audit anchor missing while audit_log has {db_seq} rows (possible anchor deletion / truncation)")]
+    MissingAnchor { db_seq: i64 },
+    #[error("external audit anchor HMAC signature invalid (anchor file tampered)")]
+    AnchorSignatureInvalid,
+    #[error("audit log truncated: external anchor at seq {anchor_seq}, DB ends at seq {db_seq}")]
+    Truncated { anchor_seq: i64, db_seq: i64 },
+    #[error("audit log diverges from external anchor at seq {anchor_seq}: expected hash {expected}, found {found}")]
+    AnchorHashMismatch {
+        anchor_seq: i64,
+        expected: String,
+        found: String,
+    },
 }
 
-fn compute_hash(
-    seq: i64,
-    prev_hash: &str,
-    event_type: &str,
-    payload_json: &str,
-    created_utc: &str,
-) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(seq.to_string().as_bytes());
-    hasher.update(b"|");
-    hasher.update(prev_hash.as_bytes());
-    hasher.update(b"|");
-    hasher.update(event_type.as_bytes());
-    hasher.update(b"|");
-    hasher.update(payload_json.as_bytes());
-    hasher.update(b"|");
-    hasher.update(created_utc.as_bytes());
-    let digest = hasher.finalize();
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// RFC 2104 HMAC-SHA256 using `sha2::Sha256`.
+fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    const BLOCK_SIZE: usize = 64;
+    let mut k_block = [0u8; BLOCK_SIZE];
+    if key.len() > BLOCK_SIZE {
+        let hashed = Sha256::digest(key);
+        k_block[..32].copy_from_slice(&hashed);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut i_pad = [0x36u8; BLOCK_SIZE];
+    let mut o_pad = [0x5cu8; BLOCK_SIZE];
+    for i in 0..BLOCK_SIZE {
+        i_pad[i] ^= k_block[i];
+        o_pad[i] ^= k_block[i];
+    }
+
+    let mut inner = Sha256::new();
+    inner.update(i_pad);
+    inner.update(msg);
+    let inner_digest = inner.finalize();
+
+    let mut outer = Sha256::new();
+    outer.update(o_pad);
+    outer.update(inner_digest);
+    outer.finalize().into()
+}
+
+fn to_hex(digest: [u8; 32]) -> String {
     let mut hex = String::with_capacity(64);
     for b in digest {
         use std::fmt::Write;
@@ -66,9 +191,39 @@ fn compute_hash(
     hex
 }
 
-/// Appends a tamper-evident hash-chained audit row inside the caller's connection/transaction (SEC-7).
+fn compute_anchor_sig(hmac_key: &[u8], seq: i64, entry_hash: &str, updated_utc: &str) -> String {
+    let msg = format!("ANCHOR|{seq}|{entry_hash}|{updated_utc}");
+    to_hex(hmac_sha256(hmac_key, msg.as_bytes()))
+}
+
+fn compute_entry_hash(
+    hmac_key: &[u8],
+    seq: i64,
+    prev_hash: &str,
+    event_type: &str,
+    payload_json: &str,
+    created_utc: &str,
+) -> String {
+    let mut msg = Vec::with_capacity(
+        prev_hash.len() + event_type.len() + payload_json.len() + created_utc.len() + 24,
+    );
+    msg.extend_from_slice(seq.to_string().as_bytes());
+    msg.push(b'|');
+    msg.extend_from_slice(prev_hash.as_bytes());
+    msg.push(b'|');
+    msg.extend_from_slice(event_type.as_bytes());
+    msg.push(b'|');
+    msg.extend_from_slice(payload_json.as_bytes());
+    msg.push(b'|');
+    msg.extend_from_slice(created_utc.as_bytes());
+
+    to_hex(hmac_sha256(hmac_key, &msg))
+}
+
+/// Appends a keyed HMAC-SHA256 hash-chained audit row (SEC-7).
 pub fn append_entry(
     conn: &Connection,
+    hmac_key: &[u8],
     event_type: &str,
     payload_json: &str,
     now_utc: DateTime<Utc>,
@@ -87,7 +242,14 @@ pub fn append_entry(
     };
 
     let created_utc = now_utc.to_rfc3339();
-    let entry_hash = compute_hash(next_seq, &prev_hash, event_type, payload_json, &created_utc);
+    let entry_hash = compute_entry_hash(
+        hmac_key,
+        next_seq,
+        &prev_hash,
+        event_type,
+        payload_json,
+        &created_utc,
+    );
 
     conn.execute(
         "INSERT INTO audit_log (seq, event_type, payload_json, prev_hash, entry_hash, created_utc)
@@ -112,8 +274,42 @@ pub fn append_entry(
     })
 }
 
-/// Verifies the entire SHA-256 hash chain from seq 1 to head (used by `tt doctor`, SEC-7).
-pub fn verify_chain(conn: &Connection) -> Result<AuditVerification, Box<dyn std::error::Error>> {
+/// Fetches the latest committed audit entry (used by `Ledger::sync_anchor`).
+pub fn latest_entry(conn: &Connection) -> rusqlite::Result<Option<AuditEntry>> {
+    conn.query_row(
+        "SELECT seq, event_type, payload_json, prev_hash, entry_hash, created_utc
+         FROM audit_log ORDER BY seq DESC LIMIT 1",
+        [],
+        |r| {
+            Ok(AuditEntry {
+                seq: r.get(0)?,
+                event_type: r.get(1)?,
+                payload_json: r.get(2)?,
+                prev_hash: r.get(3)?,
+                entry_hash: r.get(4)?,
+                created_utc: r.get(5)?,
+            })
+        },
+    )
+    .optional()
+}
+
+/// Verifies the full HMAC-SHA256 audit chain AND signed external anchor.
+///
+/// If `anchor_required` is true (an anchor store is configured) and the audit log is non-empty,
+/// a missing anchor file fails with `AuditError::MissingAnchor` (Should Fix #4).
+pub fn verify_chain(
+    conn: &Connection,
+    hmac_key: &[u8],
+    anchor_required: bool,
+    anchor: Option<&AuditAnchor>,
+) -> Result<AuditVerification, Box<dyn std::error::Error>> {
+    if let Some(a) = anchor {
+        if !a.verify_signature(hmac_key) {
+            return Err(Box::new(AuditError::AnchorSignatureInvalid));
+        }
+    }
+
     let mut stmt = conn.prepare(
         "SELECT seq, event_type, payload_json, prev_hash, entry_hash, created_utc
          FROM audit_log ORDER BY seq ASC",
@@ -130,11 +326,12 @@ pub fn verify_chain(conn: &Connection) -> Result<AuditVerification, Box<dyn std:
         })
     })?;
 
-    let mut expected_seq: i64 = 1;
     let mut expected_prev = GENESIS_HASH.to_string();
+    let mut latest_seq: i64 = 0;
     let mut count = 0usize;
+    let mut hash_at_anchor_seq: Option<String> = None;
 
-    for row in rows {
+    for (expected_seq, row) in (1_i64..).zip(rows) {
         let e = row?;
         if e.seq != expected_seq {
             return Err(Box::new(AuditError::SequenceGap {
@@ -149,27 +346,56 @@ pub fn verify_chain(conn: &Connection) -> Result<AuditVerification, Box<dyn std:
                 found: e.prev_hash,
             }));
         }
-        let recomputed = compute_hash(
+        let recomputed = compute_entry_hash(
+            hmac_key,
             e.seq,
             &e.prev_hash,
             &e.event_type,
             &e.payload_json,
             &e.created_utc,
         );
-        if e.entry_hash != recomputed {
+        if !constant_time_eq(e.entry_hash.as_bytes(), recomputed.as_bytes()) {
             return Err(Box::new(AuditError::EntryHashMismatch {
                 seq: e.seq,
                 expected: recomputed,
                 found: e.entry_hash,
             }));
         }
+        if let Some(a) = anchor {
+            if e.seq == a.seq {
+                hash_at_anchor_seq = Some(e.entry_hash.clone());
+            }
+        }
         expected_prev = e.entry_hash;
-        expected_seq += 1;
+        latest_seq = e.seq;
         count += 1;
+    }
+
+    if anchor_required && count > 0 && anchor.is_none() {
+        return Err(Box::new(AuditError::MissingAnchor { db_seq: latest_seq }));
+    }
+
+    if let Some(a) = anchor {
+        if latest_seq < a.seq {
+            return Err(Box::new(AuditError::Truncated {
+                anchor_seq: a.seq,
+                db_seq: latest_seq,
+            }));
+        }
+        if let Some(found) = hash_at_anchor_seq {
+            if !constant_time_eq(found.as_bytes(), a.entry_hash.as_bytes()) {
+                return Err(Box::new(AuditError::AnchorHashMismatch {
+                    anchor_seq: a.seq,
+                    expected: a.entry_hash.clone(),
+                    found,
+                }));
+            }
+        }
     }
 
     Ok(AuditVerification {
         entries_checked: count,
+        latest_seq,
         latest_hash: expected_prev,
     })
 }

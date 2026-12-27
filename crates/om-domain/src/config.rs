@@ -90,6 +90,15 @@ pub enum LimitChangeEffect {
     QueuedNextTradingDay,
 }
 
+fn require_pct(name: &str, v: Decimal, max: Decimal) -> Result<(), ConfigError> {
+    if v <= Decimal::ZERO || v > max {
+        return Err(ConfigError::Validation(format!(
+            "{name} must be in (0, {max}], got {v}"
+        )));
+    }
+    Ok(())
+}
+
 impl OmConfig {
     pub fn from_toml_str(src: &str) -> Result<Self, ConfigError> {
         let cfg: Self = toml::from_str(src)?;
@@ -98,9 +107,65 @@ impl OmConfig {
     }
 
     pub fn validate(&self) -> Result<(), ConfigError> {
-        if self.risk.internal_max_orders_per_sec > self.broker.zerodha_limits.max_orders_per_sec {
+        let h100 = Decimal::from(100);
+        require_pct(
+            "max_order_size_pct_capital",
+            self.risk.max_order_size_pct_capital,
+            h100,
+        )?;
+        require_pct(
+            "max_limit_band_equity_pct",
+            self.risk.max_limit_band_equity_pct,
+            h100,
+        )?;
+        require_pct(
+            "max_limit_band_options_pct",
+            self.risk.max_limit_band_options_pct,
+            h100,
+        )?;
+        require_pct(
+            "max_risk_to_stop_pct_capital",
+            self.risk.max_risk_to_stop_pct_capital,
+            h100,
+        )?;
+        require_pct(
+            "max_daily_loss_pct_capital",
+            self.risk.max_daily_loss_pct_capital,
+            h100,
+        )?;
+        require_pct(
+            "max_margin_utilisation_pct",
+            self.risk.max_margin_utilisation_pct,
+            h100,
+        )?;
+        require_pct(
+            "max_single_underlying_pct_capital",
+            self.risk.max_single_underlying_pct_capital,
+            h100,
+        )?;
+
+        if self.risk.internal_max_orders_per_sec == 0
+            || self.risk.internal_max_orders_per_sec > self.broker.zerodha_limits.max_orders_per_sec
+        {
             return Err(ConfigError::Validation(
-                "internal_max_orders_per_sec cannot exceed Zerodha regulatory ceiling".into(),
+                "internal_max_orders_per_sec must be in 1..=max_orders_per_sec".into(),
+            ));
+        }
+        if self.risk.internal_max_orders_per_day == 0
+            || self.risk.internal_max_orders_per_day > self.broker.zerodha_limits.max_orders_per_day
+        {
+            return Err(ConfigError::Validation(
+                "internal_max_orders_per_day must be in 1..=max_orders_per_day".into(),
+            ));
+        }
+        if self.risk.duplicate_order_window_secs == 0
+            || self.risk.queue_ttl_secs == 0
+            || self.risk.stale_price_threshold_secs == 0
+            || self.risk.consecutive_reject_halt_threshold == 0
+            || self.risk.unknown_escalation_secs == 0
+        {
+            return Err(ConfigError::Validation(
+                "risk timers and thresholds must be > 0".into(),
             ));
         }
         if self.broker.zerodha_limits.modification_warn_at
@@ -110,19 +175,41 @@ impl OmConfig {
                 "modification_warn_at must be strictly below max_modifications_per_order".into(),
             ));
         }
-        if self.broker.zerodha_limits.default_market_protection_pct.trim() == "0" {
-            return Err(ConfigError::Validation(
-                "default_market_protection_pct must never be zero".into(),
-            ));
+        let mp = self
+            .broker
+            .zerodha_limits
+            .default_market_protection_pct
+            .trim();
+        if !mp.eq_ignore_ascii_case("auto") {
+            let parsed = mp.parse::<Decimal>().map_err(|_| {
+                ConfigError::Validation(format!(
+                    "default_market_protection_pct must be 'auto' or positive decimal, got '{mp}'"
+                ))
+            })?;
+            if parsed <= Decimal::ZERO || parsed > h100 {
+                return Err(ConfigError::Validation(format!(
+                    "default_market_protection_pct must be in (0, 100], got '{mp}'"
+                )));
+            }
         }
         Ok(())
     }
 
     /// Classifies whether moving from `current` to `proposed` risk limits is a tightening or loosening.
+    /// Checks EVERY risk field so no loosening can ever sneak through as immediate tightening.
     pub fn classify_risk_change(current: &RiskConfig, proposed: &RiskConfig) -> LimitChangeEffect {
         if current == proposed {
             return LimitChangeEffect::Unchanged;
         }
+        let removed_symbol = current
+            .restricted_symbols
+            .iter()
+            .any(|s| !proposed.restricted_symbols.contains(s));
+        let removed_product = current
+            .restricted_products
+            .iter()
+            .any(|p| !proposed.restricted_products.contains(p));
+
         let loosened = proposed.max_order_size_pct_capital > current.max_order_size_pct_capital
             || proposed.max_limit_band_equity_pct > current.max_limit_band_equity_pct
             || proposed.max_limit_band_options_pct > current.max_limit_band_options_pct
@@ -131,9 +218,16 @@ impl OmConfig {
             || proposed.max_margin_utilisation_pct > current.max_margin_utilisation_pct
             || proposed.max_single_underlying_pct_capital
                 > current.max_single_underlying_pct_capital
+            || proposed.duplicate_order_window_secs < current.duplicate_order_window_secs
             || proposed.internal_max_orders_per_sec > current.internal_max_orders_per_sec
+            || proposed.queue_ttl_secs > current.queue_ttl_secs
             || proposed.internal_max_orders_per_day > current.internal_max_orders_per_day
-            || proposed.stale_price_threshold_secs > current.stale_price_threshold_secs;
+            || proposed.stale_price_threshold_secs > current.stale_price_threshold_secs
+            || proposed.consecutive_reject_halt_threshold
+                > current.consecutive_reject_halt_threshold
+            || proposed.unknown_escalation_secs > current.unknown_escalation_secs
+            || removed_symbol
+            || removed_product;
 
         if loosened {
             LimitChangeEffect::QueuedNextTradingDay
@@ -148,25 +242,55 @@ mod tests {
     use super::*;
 
     #[test]
-    fn loads_repo_defaults_and_enforces_asymmetric_limit_change() {
+    fn loads_defaults_and_detects_all_loosenings() {
         let raw = include_str!("../../../config/defaults.toml");
-        let cfg = OmConfig::from_toml_str(raw).expect("defaults.toml must be valid");
-        assert_eq!(cfg.general.default_mode, "paper");
-        assert_eq!(cfg.risk.internal_max_orders_per_sec, 8);
-        assert_eq!(cfg.broker.zerodha_limits.max_orders_per_sec, 10);
+        let mut cfg = OmConfig::from_toml_str(raw).expect("defaults.toml must be valid");
+        cfg.risk.restricted_symbols = vec!["NSE:YESBANK".into()];
 
+        // Clearing restricted_symbols is a loosening!
+        let mut cleared = cfg.risk.clone();
+        cleared.restricted_symbols.clear();
+        assert_eq!(
+            OmConfig::classify_risk_change(&cfg.risk, &cleared),
+            LimitChangeEffect::QueuedNextTradingDay
+        );
+
+        // Raising reject threshold to 500 is a loosening!
+        let mut rej = cfg.risk.clone();
+        rej.consecutive_reject_halt_threshold = 500;
+        assert_eq!(
+            OmConfig::classify_risk_change(&cfg.risk, &rej),
+            LimitChangeEffect::QueuedNextTradingDay
+        );
+
+        // Lowering duplicate window to 0 is a loosening!
+        let mut dup = cfg.risk.clone();
+        dup.duplicate_order_window_secs = 0;
+        assert_eq!(
+            OmConfig::classify_risk_change(&cfg.risk, &dup),
+            LimitChangeEffect::QueuedNextTradingDay
+        );
+
+        // Tightening daily loss + adding restricted symbol is immediate tightening!
         let mut tighter = cfg.risk.clone();
         tighter.max_daily_loss_pct_capital = "2.0".parse().unwrap();
+        tighter.restricted_symbols.push("NSE:IDEA".into());
         assert_eq!(
             OmConfig::classify_risk_change(&cfg.risk, &tighter),
             LimitChangeEffect::ImmediateTightening
         );
+    }
 
-        let mut looser = cfg.risk.clone();
-        looser.max_daily_loss_pct_capital = "5.0".parse().unwrap();
-        assert_eq!(
-            OmConfig::classify_risk_change(&cfg.risk, &looser),
-            LimitChangeEffect::QueuedNextTradingDay
-        );
+    #[test]
+    fn rejects_invalid_market_protection_and_negative_limits() {
+        let raw = include_str!("../../../config/defaults.toml");
+        for bad_mp in ["0", "0.0", "-1", "abc", "105"] {
+            let mut cfg = OmConfig::from_toml_str(raw).unwrap();
+            cfg.broker.zerodha_limits.default_market_protection_pct = bad_mp.into();
+            assert!(cfg.validate().is_err(), "expected error for mp={bad_mp}");
+        }
+        let mut neg_loss = OmConfig::from_toml_str(raw).unwrap();
+        neg_loss.risk.max_daily_loss_pct_capital = "-3.0".parse().unwrap();
+        assert!(neg_loss.validate().is_err());
     }
 }

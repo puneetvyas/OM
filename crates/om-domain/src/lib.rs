@@ -9,8 +9,8 @@ pub use config::{LimitChangeEffect, OmConfig, RiskConfig, ZerodhaLimitsConfig};
 pub use instrument::{Exchange, Instrument, InstrumentDiff, OrderType, Product, Side, Validity};
 pub use money::{Money, Price};
 pub use order::{
-    MarketProtection, Order, OrderEvent, OrderSource, OrderState, PendingOp, TradingMode,
-    TransitionError, TransitionOutcome, UnknownResolutionSource,
+    InFlightOps, MarketProtection, Order, OrderEvent, OrderSource, OrderState, PendingReplace,
+    TradingMode, TransitionError, TransitionOutcome, UnknownResolutionSource,
 };
 pub use reconcile::{
     is_protective_stop, map_kite_status, reconcile_unknown_order, BrokerOrderSnapshot,

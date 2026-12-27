@@ -1,6 +1,6 @@
 use crate::instrument::{Exchange, OrderType, Product, Side};
-use crate::money::Price;
-use crate::order::{Order, OrderState, PendingOp};
+use crate::money::{Money, Price};
+use crate::order::{InFlightOps, Order, OrderState, PendingReplace};
 use crate::tag::{ClientTag, OrderRole};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,7 @@ impl KiteBrokerStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MappedBrokerState {
     pub state: OrderState,
-    pub pending_op: PendingOp,
+    pub in_flight: InFlightOps,
 }
 
 /// Deterministic Kite status -> OM 10-state + overlay mapping (ADR-09, ADR-11, ADR-13).
@@ -68,63 +68,71 @@ pub fn map_kite_status(
         | KiteBrokerStatus::AmoReqReceived
         | KiteBrokerStatus::Other(_) => MappedBrokerState {
             state: base_live,
-            pending_op: PendingOp::None,
+            in_flight: InFlightOps::default(),
         },
         KiteBrokerStatus::ModifyPending => MappedBrokerState {
             state: base_live,
-            pending_op: PendingOp::PendingReplace {
-                new_price: None,
-                new_qty: None,
-                reserved_exposure: crate::money::Money::ZERO,
+            in_flight: InFlightOps {
+                pending_replace: Some(PendingReplace {
+                    new_price: None,
+                    new_trigger_price: None,
+                    new_qty: None,
+                    reserved_exposure: Money::ZERO,
+                }),
+                pending_cancel: false,
             },
         },
         KiteBrokerStatus::CancelPending => MappedBrokerState {
             state: base_live,
-            pending_op: PendingOp::PendingCancel,
+            in_flight: InFlightOps {
+                pending_replace: None,
+                pending_cancel: true,
+            },
         },
         KiteBrokerStatus::Complete => MappedBrokerState {
             state: OrderState::Filled,
-            pending_op: PendingOp::None,
+            in_flight: InFlightOps::default(),
         },
-        KiteBrokerStatus::Cancelled => {
-            if filled_quantity > 0 {
-                MappedBrokerState {
-                    state: OrderState::PartiallyCancelled,
-                    pending_op: PendingOp::None,
-                }
+        // Never discard executed fills on Cancelled OR Rejected!
+        KiteBrokerStatus::Cancelled | KiteBrokerStatus::Rejected => {
+            let state = if quantity > 0 && filled_quantity >= quantity {
+                OrderState::Filled
+            } else if filled_quantity > 0 {
+                OrderState::PartiallyCancelled
             } else {
-                MappedBrokerState {
-                    state: OrderState::NotFilled,
-                    pending_op: PendingOp::None,
-                }
+                OrderState::NotFilled
+            };
+            MappedBrokerState {
+                state,
+                in_flight: InFlightOps::default(),
             }
         }
-        KiteBrokerStatus::Rejected => MappedBrokerState {
-            state: OrderState::NotFilled,
-            pending_op: PendingOp::None,
-        },
     }
 }
 
 /// Determines whether a resting order is a protective stop-loss that Halt must preserve (STP-1, ADR-13).
 ///
-/// Uses BOTH OM's `OMX` tag role AND a position-reducing check so cold rebuilds never cancel stops.
+/// Strictly requires `reduces_position` (AND, never OR): an order that adds risk or sits on a flat
+/// book is NEVER treated as protective, even if tagged `OMX`.
 pub fn is_protective_stop(
     tag: Option<&ClientTag>,
     order_type: OrderType,
     side: Side,
     net_position_qty: i64,
 ) -> bool {
+    let reduces_position = match side {
+        Side::Sell => net_position_qty > 0,
+        Side::Buy => net_position_qty < 0,
+    };
+    if !reduces_position {
+        return false;
+    }
     let tagged_exit = tag.and_then(|t| t.role()) == Some(OrderRole::ExitOrStop);
     let is_sl_type = matches!(
         order_type,
         OrderType::StopLossLimit | OrderType::StopLossMarket
     );
-    let reduces_position = match side {
-        Side::Sell => net_position_qty > 0,
-        Side::Buy => net_position_qty < 0,
-    };
-    tagged_exit || (is_sl_type && reduces_position)
+    tagged_exit || is_sl_type
 }
 
 /// Snapshot of a single broker order returned by Kite `GET /orders` or WS postback.
@@ -159,6 +167,8 @@ pub enum ReconcileMatch {
 }
 
 /// Runs the 3-Tier Kite `tag` Reconciliation Ladder against broker orders (ADR-10).
+///
+/// Uses immutable `submitted_utc` (Blocker #7) so 30s escalation never shifts the Tier-3 search window.
 pub fn reconcile_unknown_order(
     local: &Order,
     broker_orders: &[BrokerOrderSnapshot],
@@ -186,8 +196,9 @@ pub fn reconcile_unknown_order(
         };
     }
 
-    // Tier 3: Heuristic candidate scan (NEVER auto-bind — operator confirmation required).
-    let window_start = local.updated_utc - Duration::seconds(5);
+    // Tier 3: Heuristic candidate scan anchored to `submitted_utc` (NEVER auto-bind!).
+    let anchor_utc = local.submitted_utc.unwrap_or(local.created_utc);
+    let window_start = anchor_utc - Duration::seconds(5);
     let candidates: Vec<String> = broker_orders
         .iter()
         .filter(|b| !already_claimed_broker_ids.contains(&b.broker_order_id))
@@ -217,38 +228,62 @@ pub fn reconcile_unknown_order(
 mod tests {
     use super::*;
     use crate::instrument::Validity;
-    use crate::order::{OrderSource, TradingMode};
+    use crate::order::{OrderEvent, OrderSource, TradingMode};
 
     #[test]
-    fn maps_kite_cancelled_with_partial_fills_to_partially_cancelled() {
-        let m = map_kite_status(&KiteBrokerStatus::Cancelled, 100, 40);
-        assert_eq!(m.state, OrderState::PartiallyCancelled);
-
-        let m0 = map_kite_status(&KiteBrokerStatus::Cancelled, 100, 0);
-        assert_eq!(m0.state, OrderState::NotFilled);
-
-        let m_pend = map_kite_status(&KiteBrokerStatus::CancelPending, 100, 25);
-        assert_eq!(m_pend.state, OrderState::PartiallyFilled);
-        assert_eq!(m_pend.pending_op, PendingOp::PendingCancel);
+    fn maps_cancelled_and_rejected_with_partial_fills_without_losing_fills() {
+        assert_eq!(
+            map_kite_status(&KiteBrokerStatus::Cancelled, 100, 40).state,
+            OrderState::PartiallyCancelled
+        );
+        assert_eq!(
+            map_kite_status(&KiteBrokerStatus::Rejected, 100, 40).state,
+            OrderState::PartiallyCancelled
+        );
+        assert_eq!(
+            map_kite_status(&KiteBrokerStatus::Rejected, 100, 100).state,
+            OrderState::Filled
+        );
+        assert_eq!(
+            map_kite_status(&KiteBrokerStatus::Rejected, 100, 0).state,
+            OrderState::NotFilled
+        );
+        let pend = map_kite_status(&KiteBrokerStatus::CancelPending, 100, 25);
+        assert_eq!(pend.state, OrderState::PartiallyFilled);
+        assert!(pend.in_flight.pending_cancel);
     }
 
     #[test]
-    fn protective_stop_detected_by_tag_or_reducing_sl() {
+    fn protective_stop_strictly_requires_reducing_position() {
         let exit_tag = ClientTag::generate(OrderRole::ExitOrStop);
+        // OMX Sell on long position -> protective
         assert!(is_protective_stop(
+            Some(&exit_tag),
+            OrderType::Limit,
+            Side::Sell,
+            50
+        ));
+        // OMX Sell on FLAT or SHORT position -> adds risk, MUST NOT be kept by Halt!
+        assert!(!is_protective_stop(
             Some(&exit_tag),
             OrderType::Limit,
             Side::Sell,
             0
         ));
-        // Even without OM tag (external Kite stop), SL opposite to net long is protected!
+        assert!(!is_protective_stop(
+            Some(&exit_tag),
+            OrderType::Limit,
+            Side::Sell,
+            -50
+        ));
+        // External untagged SL Sell on long -> protective
         assert!(is_protective_stop(
             None,
             OrderType::StopLossLimit,
             Side::Sell,
             50
         ));
-        // Breakout entry SL on same side as flat/long is NOT a protective stop.
+        // Breakout SL Buy on long -> NOT protective
         assert!(!is_protective_stop(
             None,
             OrderType::StopLossLimit,
@@ -258,9 +293,9 @@ mod tests {
     }
 
     #[test]
-    fn three_tier_reconciliation_never_auto_binds_tier3() {
-        let now = Utc::now();
-        let local = Order::new_draft(
+    fn blocker_7_tier3_search_still_matches_after_30s_escalation() {
+        let t0 = Utc::now();
+        let mut local = Order::new_draft(
             "acc-1",
             TradingMode::Live,
             OrderSource::Ui,
@@ -278,34 +313,25 @@ mod tests {
             None,
             None,
             None,
-            now,
+            t0,
         )
         .unwrap();
 
-        let exact = BrokerOrderSnapshot {
-            broker_order_id: "B-1".into(),
-            parent_order_id: None,
-            tag: Some(local.client_tag.as_str().into()),
-            exchange: Exchange::NSE,
-            tradingsymbol: "INFY".into(),
-            side: Side::Buy,
-            product: Product::CNC,
-            order_type: OrderType::Limit,
-            quantity: 10,
-            filled_quantity: 0,
-            price: Some(Price::from_str_exact("1500.00").unwrap()),
-            status: KiteBrokerStatus::Open,
-            order_timestamp_utc: now,
-        };
-        assert_eq!(
-            reconcile_unknown_order(&local, &[exact], &[]),
-            ReconcileMatch::Tier1Exact {
-                broker_order_id: "B-1".into()
-            }
-        );
+        local.apply(OrderEvent::BeginRiskCheck, t0).unwrap();
+        local.apply(OrderEvent::RiskPassedAndDequeued, t0).unwrap();
+        local
+            .apply(OrderEvent::SubmissionAmbiguous, t0 + Duration::seconds(3))
+            .unwrap();
+        // Escalation at t + 30s moves updated_utc forward by 30s!
+        local
+            .apply(
+                OrderEvent::EscalateUnknownTimeout,
+                t0 + Duration::seconds(30),
+            )
+            .unwrap();
 
         let stripped = BrokerOrderSnapshot {
-            broker_order_id: "B-2".into(),
+            broker_order_id: "B-STRIPPED".into(),
             parent_order_id: None,
             tag: None,
             exchange: Exchange::NSE,
@@ -317,12 +343,12 @@ mod tests {
             filled_quantity: 0,
             price: Some(Price::from_str_exact("1500.00").unwrap()),
             status: KiteBrokerStatus::Open,
-            order_timestamp_utc: now,
+            order_timestamp_utc: t0 + Duration::seconds(1),
         };
         assert_eq!(
             reconcile_unknown_order(&local, &[stripped], &[]),
             ReconcileMatch::Tier3HeuristicCandidates {
-                candidate_order_ids: vec!["B-2".into()]
+                candidate_order_ids: vec!["B-STRIPPED".into()]
             }
         );
     }

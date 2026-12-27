@@ -1,0 +1,84 @@
+# Phase 1A — Code Review & Resolution Log
+
+- **Phase:** 1A — Workspace, Domain FSM, SQLite Ledger & OS Keychain (`INT-1..2`, `SEC-1`, `SEC-7`)
+- **Baseline Commit:** `e3832a4` (`phase-1a: baseline om-domain and om-storage before review fixes`)
+- **Date:** 2026-12-27
+- **Status:** Round 1 (10 Blockers, 9 Should-Fixes) and Round 2 (2 Must-Fixes, 5 Should-Fixes, 3 Minors) all resolved & verified (`24/24` tests, `cargo fmt --check`, and `cargo clippy --all-targets -- -D warnings` clean)
+
+---
+
+## 1. Blockers (10/10 Resolved)
+
+| # | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- |
+| **1** | `om-domain` Order FSM | Late broker ACK on a dead terminal order (`NotFilled` / `Blocked`) was swallowed as `IgnoredStale`, leaving a live broker order untracked instead of triggering mismatch + auto-Halt. | Added `TransitionOutcome::AnomalyRequireHalt { reason }`. Any `BrokerAcknowledged`, `TradeFill`, or `ClosedPartialCancelled` on `Blocked`/`NotFilled` (or conflicting `broker_order_id` / over-fill on terminal orders) returns `AnomalyRequireHalt`. | `crates/om-domain/src/order.rs` · `blocker_1_late_ack_on_dead_order_returns_anomaly_not_stale` |
+| **2** | `om-domain` Order FSM | `ClosedZeroFill` (e.g., WS reject or IOC expiry before HTTP 200 ACK) was rejected with `Forbidden` in `Submitting`/`Unknown`, allowing a late ACK to revive a dead order into `Acknowledged`. | Accepted `OrderEvent::ClosedZeroFill` from `Submitting`, `Unknown { .. }`, and `Acknowledged` → `NotFilled` (and consistent duplicate on `NotFilled` → `IgnoredStale`). Any subsequent late ACK triggers `AnomalyRequireHalt`. | `crates/om-domain/src/order.rs` · `blocker_2_zero_fill_close_accepted_from_submitting_and_unknown` |
+| **3** | `om-domain` Order FSM | Fills racing with a quantity-increase modify (`100 → 120`): a fill of `100` prematurely closed the order as terminal `Filled` while `20` could still be live, and a fill of `110` failed with `InvalidFillQuantity`. | `TradeFill` validates against `effective_max_quantity()` (`max(qty, pending_new_qty)`), promotes `quantity` when `cumulative_filled > quantity`, stays in `PartiallyFilled` while `pending_new_qty > cumulative_filled`, and promotes `filled == old_qty` to `Filled` if `ReplaceRejected` arrives. | `crates/om-domain/src/order.rs` · `blocker_3_fills_racing_with_qty_increase_replace` |
+| **4** | `om-domain` Order FSM | Rejected cancel had no event; orders got permanently stuck in `PendingCancel`, blocking retry cancels, modifies, and `Flatten`. | Added `OrderEvent::CancelRejected { reason }`, clearing only `in_flight.pending_cancel` and `cancel_requested` so live orders can retry cancel or modify cleanly. | `crates/om-domain/src/order.rs` · `blocker_4_and_5_cancel_rejected_and_orthogonal_pending_ops` |
+| **5** | `om-domain` Order FSM | Sequence `modify → cancel → ReplaceAccepted` reset `pending_op` to `None`, erasing the in-flight cancel and allowing a new modify while cancel was still in flight. | Replaced mutually exclusive `PendingOp` enum with orthogonal `InFlightOps { pending_replace: Option<PendingReplace>, pending_cancel: bool }`. `ReplaceAccepted`/`ReplaceRejected` only clears `pending_replace`, leaving `pending_cancel` active. | `crates/om-domain/src/order.rs` · `blocker_4_and_5_cancel_rejected_and_orthogonal_pending_ops` |
+| **6** | `om-domain` Order FSM | Duplicate final fill on terminal `Filled` returned `Forbidden`, risking false auto-Halts on normal repeated postbacks (`INT-5`). | Consistent duplicate `TradeFill` (and `ClosedPartialCancelled`) on `Filled`/`PartiallyCancelled` with matching `broker_order_id` and `cumulative_filled <= filled_quantity` now returns `TransitionOutcome::IgnoredStale`; over-fills return `AnomalyRequireHalt`. | `crates/om-domain/src/order.rs` · `blocker_6_duplicate_final_fill_returns_ignored_stale` |
+| **7** | `om-domain` Reconciliation | Tier-3 heuristic window anchored to `updated_utc`, which advanced on every event—losing the broker candidate right at the `t=30s` escalation when the operator needs it. | Added immutable `submitted_utc: Option<DateTime<Utc>>` set once on `RiskCheck → Submitting` (and persisted in SQLite `orders.submitted_utc`). Tier-3 search now anchors to `submitted_utc - 5s`. | `crates/om-domain/src/order.rs`, `crates/om-domain/src/reconcile.rs`, `crates/om-storage/src/migrations.rs` · `blocker_7_tier3_search_still_matches_after_30s_escalation` |
+| **8** | `om-storage` Ledger | `set_account_halted` on an unknown account updated 0 rows, wrote a bogus `RISK_HALT` audit entry, and returned `Ok(())`. | Checks `rows_changed == 0`, rolls back the transaction (writing zero audit rows), and returns `Err(StorageError::AccountNotFound)`. | `crates/om-storage/src/ledger.rs` · `blocker_8_and_9_halt_unknown_account_fails_and_upsert_preserves_halt` |
+| **9** | `om-storage` Ledger | `upsert_account` overwrote `is_halted` / `halt_reason`, allowing a capital refresh with `is_halted: false` to resume trading without a `RISK_RESUME` audit entry (violating `STP-5`). | Removed `is_halted` and `halt_reason` from `ON CONFLICT(account_id) DO UPDATE SET`. Halt state can only be mutated via `set_account_halted`. | `crates/om-storage/src/ledger.rs` · `blocker_8_and_9_halt_unknown_account_fails_and_upsert_preserves_halt` |
+| **10** | `om-storage` Ledger | Inserting a fill and updating the order ran in separate transactions; a crash between them left the fill deduplicated on replay while the order still showed `filled_quantity = 0`. | Replaced split persistence with atomic `Ledger::record_fill_and_order_transition`, inserting the deduplicated `fills` row, updating `orders` (with optimistic `version` guard), appending `order_events`, and sealing `audit_log` in one SQLite transaction. | `crates/om-storage/src/ledger.rs` · `blocker_10_atomic_fill_and_stale_version_protection` |
+
+---
+
+## 2. Should-Fix Items (9/9 Resolved)
+
+| # | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- |
+| **S1** | `om-storage` Ledger | Stale `Order` copies could overwrite newer terminal state (e.g., `Acknowledged` overwriting `Filled`). | Added optimistic concurrency `version: u64` column (`WHERE internal_id = ? AND version = ?`); stale updates fail with `StorageError::StaleOrderVersion`. | `crates/om-storage/src/ledger.rs`, `migrations.rs` · `blocker_10_atomic_fill_and_stale_version_protection` |
+| **S2** | `om-storage` Audit Log | Tail truncation (deleting the last rows) went undetected, unkeyed SHA-256 allowed DB writers to rebuild the chain, and order audit payloads omitted price/qty/fills. | Added RFC 2104 **HMAC-SHA256** (Keychain-backed key), external `AuditAnchorStore` (`FileAuditAnchor` / `InMemoryAuditAnchor`) detecting `AuditError::Truncated` and `AnchorHashMismatch`, and enriched `ORDER_TRANSITION` audit JSON with `price`, `trigger_price`, `quantity`, `filled_quantity`, `in_flight`, `version`, and `submitted_utc`. | `crates/om-storage/src/audit.rs`, `ledger.rs` · `audit_anchor_and_hmac_detect_tail_truncation_and_wrong_key` |
+| **S3** | `om-domain` Reconciliation | `is_protective_stop` used `OR` instead of `AND`, keeping an `OMX` sell even when flat or already short (adding risk during `Halt`). | Strictly requires `reduces_position && (tagged_exit || is_sl_type)`. Updated unit tests to assert `OMX` sell on flat/short returns `false`. | `crates/om-domain/src/reconcile.rs` · `protective_stop_strictly_requires_reducing_position` |
+| **S4** | `om-domain` Config | Loosening `restricted_symbols`/`restricted_products`, raising `consecutive_reject_halt_threshold` or `queue_ttl_secs`, or lowering `duplicate_order_window_secs` to `0` was misclassified as `ImmediateTightening`. | Audited all `RiskConfig` fields in `classify_risk_change`; removing any restricted symbol/product, lowering `duplicate_order_window_secs`, or raising any cap/threshold/TTL now classifies as `QueuedNextTradingDay`. | `crates/om-domain/src/config.rs` · `loads_defaults_and_detects_all_loosenings` |
+| **S5** | `om-domain` Config | `validate()` accepted market protection `0.0`, `-1`, `abc`, and negative daily loss limits like `-3.0`. | Enforced `(0, 100]` range checks on all percentage limits, `> 0` checks on timers/caps, and strict `'auto'` or positive `(0, 100]` decimal parsing on `default_market_protection_pct`. | `crates/om-domain/src/config.rs` · `rejects_invalid_market_protection_and_negative_limits` |
+| **S6** | `om-domain` Order Draft | Draft creation accepted `quantity == 0` and stop-loss limit orders missing `price` and `trigger_price`. | Added `validate_order_prices` and `quantity > 0` enforcement in `Order::new_draft`. | `crates/om-domain/src/order.rs` · `draft_validation_rejects_zero_qty_and_missing_prices` |
+| **S7** | `om-domain` Replace | `ReplaceAccepted` trusted input (could erase limit price or leave `PartiallyFilled` with 0 remaining) and lacked `trigger_price` modification for stop orders. | Added `new_trigger_price`/`trigger_price` to replace events, validated `qty >= filled_quantity` and order-type price/trigger requirements, and auto-promoted `filled_quantity == qty` to terminal `Filled`. | `crates/om-domain/src/order.rs` · `replace_accepted_validates_price_qty_and_trigger` |
+| **S8** | `om-domain` Reconciliation | `KiteBrokerStatus::Rejected` with `filled_quantity > 0` mapped to `NotFilled`, discarding executed fills. | `Cancelled` and `Rejected` both preserve fills: `filled >= qty` → `Filled`, `0 < filled < qty` → `PartiallyCancelled`, `filled == 0` → `NotFilled`. | `crates/om-domain/src/reconcile.rs` · `maps_cancelled_and_rejected_with_partial_fills_without_losing_fills` |
+| **S9** | `om-storage` Keychain | Shelling out to `/usr/bin/security` bound Keychain ACLs to `/usr/bin/security` (allowing other local processes to read tokens) and left backslashes/newlines unescaped. | Replaced `/usr/bin/security` completely with native macOS `Security.framework` + `CoreFoundation.framework` FFI (`SecItemAdd`, `SecItemUpdate`, `SecItemCopyMatching`, `SecItemDelete`) passing raw UTF-8 `CFData` bytes directly. | `crates/om-storage/src/keychain.rs` · `macos_native_keychain_round_trip_with_special_chars` |
+
+---
+
+## 3. Test Coverage Added
+
+- **Exhaustive `State × Event` matrix test (`11 states × 17 events = 187 cells`):** `order::tests::exhaustive_state_by_event_matrix` asserts every legal transition, stale ignore, anomaly halt, and forbidden edge across the entire FSM.
+- **On-disk SQLite reopen & crash-boot recovery test:** `ledger::tests::on_disk_reopen_preserves_halt_version_submitted_utc_and_anchor` verifies WAL persistence, `is_halted`, `version`, `submitted_utc`, `Submitting → Unknown` boot promotion, and file-backed audit anchor across close/reopen.
+- **Native macOS Keychain live test:** `keychain::tests::macos_native_keychain_round_trip_with_special_chars` verifies add, read, overwrite (`SecItemUpdate`), delete, and lossless round-trip of quotes, backslashes, and newlines against Login Keychain.
+
+### Verification Results (Post–Round 2)
+
+```text
+cargo fmt --all -- --check                              -> OK
+cargo clippy --offline --all-targets -- -D warnings     -> OK (0 warnings)
+cargo test --offline
+  om-domain:  17 passed; 0 failed
+  om-storage:  7 passed; 0 failed (1 ignored: requires unlocked Login Keychain)
+```
+
+---
+
+## 4. Round 2 Review Findings & Resolutions
+
+### Must Fix (2/2 Resolved)
+
+| # | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- |
+| **R2-1** | `om-domain` Order FSM | Late HTTP 200 `BrokerAcknowledged` with the **same** `broker_order_id` on an order already closed `NotFilled` by WS reject/IOC expiry triggered `AnomalyRequireHalt` on a normal race. | Refined `NotFilled × BrokerAcknowledged`: returns `IgnoredStale` when `broker_order_id` matches the already-bound ID, and keeps `AnomalyRequireHalt` when `broker_order_id` is `None` (operator resolved `Unknown` dead) or mismatches. Updated both unit tests and matrix cell. | `crates/om-domain/src/order.rs` · `blocker_1_...`, `blocker_2_...`, `exhaustive_state_by_event_matrix` |
+| **R2-2** | `om-domain` Order FSM | `ClosedZeroFill` and `ClosedPartialCancelled` carrying a mismatched `broker_order_id` (`OTHER`) closed live order `B-1` and overwrote its `broker_order_id`. | Added `broker_order_id` mismatch guards to both `ClosedZeroFill` (across live + `NotFilled`) and `ClosedPartialCancelled`, returning `AnomalyRequireHalt` without mutating state or ID. | `crates/om-domain/src/order.rs` · `round2_must_fix_2_mismatched_close_cannot_kill_live_order` |
+
+### Should Fix (5/5 Resolved)
+
+| # | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- |
+| **R2-3** | `om-domain` Order FSM | Ordinary late replies (`CancelRejected`, `ReplaceAccepted`, `ReplaceRejected` after terminal close; `SubmissionAmbiguous` after WS ACK) returned `Forbidden` instead of `IgnoredStale`. | Mapped late cancel/replace replies on `Filled`/`PartiallyCancelled`/`NotFilled` and late `SubmissionAmbiguous` past `Submitting` to `IgnoredStale`. Updated the 187-cell matrix test. | `crates/om-domain/src/order.rs` · `exhaustive_state_by_event_matrix` |
+| **R2-4** | `om-storage` Audit Log | Deleting the external anchor file bypassed truncation detection, and the anchor file was unsigned (editable to an older row). | Signed `AuditAnchor` with HMAC-SHA256 (`AnchorSignatureInvalid` on edits) and enforced `AuditError::MissingAnchor` whenever an anchor store is configured, `audit_log` has rows, and the anchor file is absent. | `crates/om-storage/src/audit.rs`, `ledger.rs` · `round2_4_deleted_or_edited_anchor_file_detected` |
+| **R2-5** | `om-storage` Ledger | Plain `Ledger::open` could open a keyed DB unkeyed and write an unkeyed audit row, permanently breaking keyed verification. | `Ledger::open(path, hmac_key, anchor)` now requires both HMAC key and external anchor store; `Ledger::open_in_memory` also requires an HMAC key. | `crates/om-storage/src/ledger.rs` |
+| **R2-6** | `om-storage` Ledger | External anchor failure returned `Err` *after* SQLite commit succeeded, making committed writes look failed and risking duplicate draft retries. | Introduced `WriteOutcome::{Committed, CommittedAnchorPending { anchor_error }}`, `FillWriteOutcome::{Applied(WriteOutcome), DuplicateIgnored}`, and `Ledger::sync_anchor()` for clean recovery without re-running DB mutations. | `crates/om-storage/src/ledger.rs` · `round2_6_anchor_write_failure_reports_committed_anchor_pending_and_recovers` |
+| **R2-7** | `om-storage` Ledger | `record_fill_and_order_transition` did not cross-check `fill` against `order` or check `SUM(fills.qty)` against `order.filled_quantity`. | Validated `fill.internal_id == order.internal_id`, `fill.broker_order_id == order.broker_order_id`, `fill.qty > 0`, and enforced `SUM(fills.qty) == order.filled_quantity` inside the transaction (rolling back on mismatch). | `crates/om-storage/src/ledger.rs` · `blocker_10_and_round2_7_atomic_fill_cross_checks_and_stale_version` |
+
+### Minors & Operational Notes
+- **Clippy & Formatting:** Resolved `clippy::explicit_counter_loop` in `audit.rs` and ran `cargo fmt --all`; `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` both pass cleanly.
+- **Migration Policy:** Editing `MIGRATION_001_INIT` in place was acceptable pre-deployment because no `~/.om/ledger.db` exists yet; from this point forward, every schema change will be added as an additive migration (`002+`).
+- **README Sync:** Updated `README.md` to reflect that `OD-1`–`OD-6` are signed off.
+- **macOS Keychain Note:** The native `Security.framework` test (`macos_native_keychain_round_trip_with_special_chars`) remains `#[ignore]` by default to avoid touching the Login Keychain during regular test runs; unsigned debug rebuilds on macOS may re-prompt for Keychain ACL access until releases are code-signed (`SEC-6`).

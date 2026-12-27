@@ -74,12 +74,8 @@ impl ClientTag {
         let seq_16 = u128::from(SEQ_COUNTER.fetch_add(1, Ordering::Relaxed));
 
         let rand_bytes = *Uuid::new_v4().as_bytes();
-        let rand_raw = u32::from_be_bytes([
-            rand_bytes[0],
-            rand_bytes[1],
-            rand_bytes[2],
-            rand_bytes[3],
-        ]);
+        let rand_raw =
+            u32::from_be_bytes([rand_bytes[0], rand_bytes[1], rand_bytes[2], rand_bytes[3]]);
         let rand_27 = u128::from(rand_raw & ((1u32 << 27) - 1));
 
         let mut bit_buf: u128 = (ts_42 << 43) | (seq_16 << 27) | rand_27;
@@ -118,9 +114,7 @@ impl ClientTag {
 
     /// Returns true if this tag follows OM's `OM<role><17-id>` namespace.
     pub fn is_om_originated(&self) -> bool {
-        self.0.len() == KITE_TAG_LEN
-            && self.0.starts_with(OM_PREFIX)
-            && self.role().is_some()
+        self.0.len() == KITE_TAG_LEN && self.0.starts_with(OM_PREFIX) && self.role().is_some()
     }
 
     /// Extracts the encoded order role if this is an OM-originated tag.
