@@ -1,0 +1,2189 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OM — Zerodha Trading Terminal · Visual Architecture Blueprint</title>
+  <style>
+    :root {
+      --bg: #0b101b;
+      --bg-elev: #111827;
+      --bg-card: #161f31;
+      --bg-card-hover: #1c2840;
+      --border: #25324a;
+      --border-strong: #374b6d;
+      --text: #f1f5f9;
+      --text-muted: #94a3b8;
+      --text-dim: #64748b;
+      --accent: #38bdf8;
+      --accent-soft: rgba(56, 189, 248, 0.14);
+      --green: #34d399;
+      --green-soft: rgba(52, 211, 153, 0.14);
+      --amber: #fbbf24;
+      --amber-soft: rgba(251, 191, 36, 0.14);
+      --red: #f87171;
+      --red-soft: rgba(248, 113, 113, 0.14);
+      --purple: #a78bfa;
+      --purple-soft: rgba(167, 139, 250, 0.14);
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      --radius: 14px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+
+    [data-theme="light"] {
+      --bg: #f4f6fa;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-card-hover: #f8fafc;
+      --border: #dbe3ef;
+      --border-strong: #b6c4da;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-dim: #64748b;
+      --accent: #0284c7;
+      --accent-soft: rgba(2, 132, 199, 0.10);
+      --green: #059669;
+      --green-soft: rgba(5, 150, 105, 0.10);
+      --amber: #d97706;
+      --amber-soft: rgba(217, 119, 6, 0.10);
+      --red: #dc2626;
+      --red-soft: rgba(220, 38, 38, 0.10);
+      --purple: #7c3aed;
+      --purple-soft: rgba(124, 58, 237, 0.10);
+      --shadow: 0 8px 24px rgba(15, 23, 42, 0.08);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Top bar */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 40;
+      backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--bg-elev) 85%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: -0.01em;
+    }
+    .brand-badge {
+      background: linear-gradient(135deg, var(--accent), var(--purple));
+      color: #fff;
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      display: grid;
+      place-items: center;
+      font-family: var(--mono);
+      font-size: 13px;
+      font-weight: 800;
+    }
+    .nav-links {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      color: var(--text-muted);
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      padding: 6px 10px;
+      border-radius: 8px;
+      transition: background 0.15s, color 0.15s;
+    }
+    .nav-links a:hover {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      padding: 6px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .btn:hover {
+      border-color: var(--accent);
+      background: var(--bg-card-hover);
+    }
+
+    /* Container & sections */
+    .container {
+      max-width: 1260px;
+      margin: 0 auto;
+      padding: 28px 24px 80px;
+    }
+
+    /* Hero */
+    .hero {
+      background: radial-gradient(circle at top right, var(--accent-soft), transparent 55%),
+                  radial-gradient(circle at bottom left, var(--purple-soft), transparent 55%),
+                  var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 32px;
+      box-shadow: var(--shadow);
+      margin-bottom: 32px;
+    }
+    .hero-eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 14px;
+    }
+    .hero h1 {
+      margin: 0 0 10px;
+      font-size: clamp(24px, 3vw, 34px);
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+    }
+    .hero p {
+      margin: 0 0 24px;
+      color: var(--text-muted);
+      max-width: 780px;
+      font-size: 15px;
+    }
+    .pillars {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 12px;
+    }
+    .pillar {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .pillar-num {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--accent);
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    .pillar-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    .pillar-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    /* Section Headers */
+    section {
+      margin-top: 42px;
+      scroll-margin-top: 76px;
+    }
+    .sec-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .sec-kicker {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.09em;
+      color: var(--accent);
+      font-weight: 700;
+    }
+    .sec-title {
+      margin: 2px 0 0;
+      font-size: 22px;
+      letter-spacing: -0.02em;
+    }
+    .sec-sub {
+      color: var(--text-muted);
+      font-size: 13.5px;
+      margin: 4px 0 0;
+    }
+
+    /* Cards & panels */
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 20px;
+      box-shadow: var(--shadow);
+    }
+
+    /* Architecture Split Layout */
+    .arch-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.85fr) minmax(290px, 1fr);
+      gap: 18px;
+      align-items: stretch;
+    }
+    @media (max-width: 960px) {
+      .arch-grid { grid-template-columns: 1fr; }
+    }
+    .svg-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+    svg.diagram {
+      width: 100%;
+      height: auto;
+      display: block;
+    }
+    .node-box {
+      cursor: pointer;
+      transition: opacity 0.15s, filter 0.15s;
+    }
+    .node-box:hover rect {
+      stroke-width: 2.4px;
+      filter: brightness(1.1);
+    }
+    .node-box.active rect {
+      stroke: var(--accent) !important;
+      stroke-width: 2.8px !important;
+    }
+    .inspector {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .inspector-badge {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 9px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent);
+      width: fit-content;
+    }
+    .inspector h3 {
+      margin: 0;
+      font-size: 18px;
+    }
+    .inspector p {
+      margin: 0;
+      font-size: 13.5px;
+      color: var(--text-muted);
+    }
+    .inspector ul {
+      margin: 0;
+      padding-left: 18px;
+      font-size: 13px;
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .chip-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: auto;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+    }
+    .chip {
+      font-family: var(--mono);
+      font-size: 11px;
+      padding: 3px 8px;
+      border-radius: 6px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      color: var(--text-muted);
+    }
+
+    /* Pills / Tabs */
+    .pill-bar {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+      color: var(--text-muted);
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .pill:hover { border-color: var(--accent); color: var(--text); }
+    .pill.active {
+      background: var(--accent-soft);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    /* FSM Scenario Caption & Details */
+    .fsm-caption {
+      margin-top: 14px;
+      padding: 14px 16px;
+      border-radius: 10px;
+      background: var(--bg-elev);
+      border-left: 3px solid var(--accent);
+      font-size: 13.5px;
+      color: var(--text-muted);
+    }
+    .fsm-caption strong { color: var(--text); }
+    .fsm-state-box {
+      cursor: pointer;
+      transition: opacity 0.18s, filter 0.18s;
+    }
+    .fsm-state-box:hover rect {
+      filter: brightness(1.15);
+    }
+    .fsm-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+    .fsm-meta-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-size: 12.5px;
+    }
+    .fsm-meta-card h4 {
+      margin: 0 0 6px;
+      font-size: 12.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+      font-family: var(--mono);
+    }
+    .fsm-meta-card ul {
+      margin: 0;
+      padding-left: 16px;
+      color: var(--text-muted);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .fsm-meta-card strong { color: var(--text); }
+    .matrix-wrap {
+      margin-top: 18px;
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--bg-elev);
+    }
+    table.matrix {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+      min-width: 760px;
+    }
+    table.matrix th {
+      text-align: left;
+      padding: 10px 12px;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--border);
+      background: var(--bg-card);
+      font-family: var(--mono);
+    }
+    table.matrix td {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+      color: var(--text-muted);
+    }
+    table.matrix tr:last-child td { border-bottom: none; }
+    table.matrix tr.row-hi td {
+      background: var(--accent-soft);
+      color: var(--text);
+    }
+    table.matrix tr.row-hidden { display: none; }
+    .st-pill {
+      display: inline-block;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: var(--text);
+      white-space: nowrap;
+    }
+    .st-pill.term-ok { border-color: var(--green); color: var(--green); }
+    .st-pill.term-err { border-color: var(--red); color: var(--red); }
+    .st-pill.warn { border-color: var(--amber); color: var(--amber); }
+    .st-pill.unk { border-color: var(--accent); color: var(--accent); }
+    .st-pill.ext { border-color: var(--purple); color: var(--purple); }
+
+    /* Risk Gate Grid */
+    .risk-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(245px, 1fr));
+      gap: 12px;
+    }
+    .risk-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      transition: transform 0.15s, border-color 0.15s;
+    }
+    .risk-card:hover {
+      transform: translateY(-2px);
+      border-color: var(--border-strong);
+    }
+    .risk-card.hidden { display: none; }
+    .risk-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .risk-id {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 700;
+      color: var(--text-muted);
+    }
+    .tag {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .tag-red { background: var(--red-soft); color: var(--red); }
+    .tag-amber { background: var(--amber-soft); color: var(--amber); }
+    .tag-green { background: var(--green-soft); color: var(--green); }
+    .tag-blue { background: var(--accent-soft); color: var(--accent); }
+    .tag-purple { background: var(--purple-soft); color: var(--purple); }
+    .risk-val {
+      font-family: var(--mono);
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--text);
+    }
+    .risk-name {
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    /* Stop controls side-by-side */
+    .stop-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 14px;
+      margin-top: 16px;
+    }
+    .stop-box {
+      border-radius: 12px;
+      padding: 16px 18px;
+      border: 1px solid var(--border);
+      background: var(--bg-elev);
+    }
+    .stop-box.halt { border-top: 3px solid var(--amber); }
+    .stop-box.flatten { border-top: 3px solid var(--red); }
+    .stop-box h4 {
+      margin: 0 0 6px;
+      font-size: 15px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .stop-box p {
+      margin: 0;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    /* Two-column utilities */
+    .two-col {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+      gap: 18px;
+    }
+
+    /* Repo tree */
+    .tree {
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.75;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+      overflow-x: auto;
+      white-space: pre;
+    }
+    .tree .dir { color: var(--accent); font-weight: 700; }
+    .tree .cmt { color: var(--text-dim); }
+
+    /* CLI Exit codes */
+    .cli-flow {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+    .cli-step {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      flex: 1;
+      min-width: 145px;
+    }
+    .cli-step code {
+      display: block;
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--accent);
+      font-weight: 700;
+      margin-bottom: 4px;
+    }
+    .cli-step span {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .exit-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+      gap: 8px;
+    }
+    .exit-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      font-size: 12.5px;
+    }
+    .exit-code {
+      font-family: var(--mono);
+      font-weight: 800;
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      display: grid;
+      place-items: center;
+      font-size: 12px;
+      flex-shrink: 0;
+    }
+
+    /* Roadmap */
+    .release-strip {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+    .rel-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      position: relative;
+    }
+    .rel-card.active-rel {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 1px var(--accent-soft), var(--shadow);
+    }
+    .rel-title {
+      font-weight: 700;
+      font-size: 14.5px;
+      margin: 6px 0 4px;
+    }
+    .rel-desc {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      margin-bottom: 8px;
+    }
+    .rel-exit {
+      font-size: 11.5px;
+      color: var(--green);
+      font-weight: 600;
+    }
+
+    .phase-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 12px;
+    }
+    .phase-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 15px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .phase-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .phase-code {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 800;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 2px 8px;
+      border-radius: 6px;
+    }
+    .phase-title { font-weight: 700; font-size: 14.5px; }
+    .phase-desc { font-size: 12.5px; color: var(--text-muted); }
+
+    /* Decisions */
+    .dec-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+      gap: 12px;
+    }
+    .dec-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .dec-card strong { display: block; font-size: 13.5px; margin-bottom: 4px; }
+    .dec-card span { font-size: 12.5px; color: var(--text-muted); }
+
+    /* Audit chain visual */
+    .chain {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      overflow-x: auto;
+      padding: 10px 2px;
+    }
+    .block {
+      min-width: 170px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+    .block .b-head { color: var(--accent); font-weight: 700; margin-bottom: 4px; }
+    .block .b-hash { color: var(--green); }
+    .block .b-prev { color: var(--text-dim); }
+    .chain-arrow { color: var(--accent); font-weight: 800; font-size: 16px; flex-shrink: 0; }
+
+    @media print {
+      .topbar, .actions, .pill-bar { display: none !important; }
+      body { background: #fff; color: #0f172a; }
+      .card, .hero { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-badge">OM</span>
+        <span>Zerodha Trading Terminal · Visual Blueprint</span>
+      </div>
+      <nav class="nav-links">
+        <a href="#architecture">Architecture</a>
+        <a href="#lifecycle">Order FSM</a>
+        <a href="#risk">Risk Gate</a>
+        <a href="#data">Data & Audit</a>
+        <a href="#repo-cli">Repo & CLI</a>
+        <a href="#roadmap">R1 Roadmap</a>
+        <a href="#decisions">Decisions</a>
+      </nav>
+      <div class="actions">
+        <button class="btn" id="themeBtn" type="button">Light Mode</button>
+        <button class="btn" onclick="window.print()" type="button">Print / PDF</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- HERO -->
+    <div class="hero">
+      <div class="hero-eyebrow">Draft Architecture · Pre-Commit Review · Dec 2026</div>
+      <h1>OM: Keyboard-First Zerodha Order Management Terminal</h1>
+      <p>
+        Visual architectural blueprint derived from <code>docs/DESIGN.md</code> and the Business &amp; Functional Specification.
+        One Rust Core Service owns credentials, market streams, order state, and a fail-closed Risk Gate—serving a Tauri desktop app, the <code>tt</code> CLI, and isolated Python strategies.
+      </p>
+      <div class="pillars">
+        <div class="pillar">
+          <div class="pillar-num">01 · CORE DAEMON</div>
+          <div class="pillar-title">Single Source of Truth</div>
+          <div class="pillar-desc">One Rust daemon (<code>om-core</code>) holds secrets, state, and ledger. Clients hold zero keys.</div>
+        </div>
+        <div class="pillar">
+          <div class="pillar-num">02 · FAIL-CLOSED</div>
+          <div class="pillar-title">Unbypassable Risk Gate</div>
+          <div class="pillar-desc">UI, CLI, baskets, and strategies cross 11 pre-trade checks (<code>RSK-1..11</code>).</div>
+        </div>
+        <div class="pillar">
+          <div class="pillar-num">03 · PAPER FIRST</div>
+          <div class="pillar-title">Identical Execution Path</div>
+          <div class="pillar-desc">Paper Engine implements the exact same broker interface as Kite Connect.</div>
+        </div>
+        <div class="pillar">
+          <div class="pillar-num">04 · INTEGRITY</div>
+          <div class="pillar-title">Write-Before-Send</div>
+          <div class="pillar-desc">SQLite write-ahead + unique tags. Unknown replies reconcile—never resend blindly.</div>
+        </div>
+        <div class="pillar">
+          <div class="pillar-num">05 · PRECISION</div>
+          <div class="pillar-title">Decimal &amp; UTC Core</div>
+          <div class="pillar-desc">Zero floats for money; UTC persisted everywhere, IST rendered at display edges.</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- SECTION 1: INTERACTIVE ARCHITECTURE -->
+    <section id="architecture">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">01 · System Topology</div>
+          <h2 class="sec-title">Interactive Architecture Map</h2>
+          <p class="sec-sub">Click any component below to inspect its stack, responsibilities, and security boundaries.</p>
+        </div>
+      </div>
+
+      <div class="arch-grid">
+        <div class="card svg-wrap">
+          <svg class="diagram" viewBox="0 0 820 520" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="OM System Architecture">
+            <defs>
+              <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+              </marker>
+              <marker id="arrowAccent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+              </marker>
+            </defs>
+
+            <!-- Layer 1: Clients -->
+            <rect x="14" y="10" width="792" height="106" rx="14" fill="rgba(56,189,248,0.05)" stroke="#25324a" stroke-dasharray="5 5"/>
+            <text x="28" y="30" fill="#94a3b8" font-size="11" font-weight="700" font-family="ui-monospace, monospace">CLIENTS LAYER · ZERO BROKER CREDENTIALS</text>
+
+            <g class="node-box" data-node="desktop">
+              <rect x="30" y="42" width="234" height="60" rx="10" fill="#161f31" stroke="#38bdf8" stroke-width="1.5"/>
+              <text x="46" y="66" fill="#f1f5f9" font-size="13.5" font-weight="700">Desktop Terminal (Tauri + TS)</text>
+              <text x="46" y="85" fill="#94a3b8" font-size="11.5">Dockable panels · Charts · Tickets</text>
+            </g>
+
+            <g class="node-box" data-node="cli">
+              <rect x="293" y="42" width="234" height="60" rx="10" fill="#161f31" stroke="#38bdf8" stroke-width="1.5"/>
+              <text x="309" y="66" fill="#f1f5f9" font-size="13.5" font-weight="700">tt CLI (Rust)</text>
+              <text x="309" y="85" fill="#94a3b8" font-size="11.5">Preview-first · --json · Exit codes</text>
+            </g>
+
+            <g class="node-box" data-node="strategies">
+              <rect x="556" y="42" width="234" height="60" rx="10" fill="#161f31" stroke="#a78bfa" stroke-width="1.5"/>
+              <text x="572" y="66" fill="#f1f5f9" font-size="13.5" font-weight="700">Strategies &amp; Scripts (Python)</text>
+              <text x="572" y="85" fill="#94a3b8" font-size="11.5">R3 isolated procs · Scoped tokens</text>
+            </g>
+
+            <!-- Connectors Clients -> Core -->
+            <line x1="147" y1="102" x2="147" y2="144" stroke="#38bdf8" stroke-width="1.6" marker-end="url(#arrowAccent)" marker-start="url(#arrowAccent)"/>
+            <line x1="410" y1="102" x2="410" y2="144" stroke="#38bdf8" stroke-width="1.6" marker-end="url(#arrowAccent)" marker-start="url(#arrowAccent)"/>
+            <line x1="673" y1="102" x2="673" y2="144" stroke="#38bdf8" stroke-width="1.6" marker-end="url(#arrowAccent)" marker-start="url(#arrowAccent)"/>
+
+            <!-- Layer 2: Core Service -->
+            <rect x="14" y="146" width="792" height="216" rx="16" fill="rgba(52,211,153,0.04)" stroke="#374b6d" stroke-width="1.6"/>
+            <text x="28" y="168" fill="#34d399" font-size="11.5" font-weight="700" font-family="ui-monospace, monospace">om-core · RUST CORE SERVICE (LOCAL UNIX SOCKET 0600 / R3 PRIVATE SERVER TLS)</text>
+
+            <g class="node-box" data-node="market">
+              <rect x="30" y="182" width="234" height="72" rx="10" fill="#161f31" stroke="#374b6d" stroke-width="1.5"/>
+              <text x="46" y="207" fill="#f1f5f9" font-size="13.5" font-weight="700">Market Data Hub</text>
+              <text x="46" y="226" fill="#94a3b8" font-size="11.5">WS mux (3x3,000) · Candles · Greeks</text>
+              <text x="46" y="242" fill="#fbbf24" font-size="11">Staleness watchdog (&gt;5s flag)</text>
+            </g>
+
+            <g class="node-box" data-node="oms">
+              <rect x="293" y="182" width="234" height="72" rx="10" fill="#161f31" stroke="#374b6d" stroke-width="1.5"/>
+              <text x="309" y="207" fill="#f1f5f9" font-size="13.5" font-weight="700">Order Manager (FSM)</text>
+              <text x="309" y="226" fill="#94a3b8" font-size="11.5">10 states · Unique tags · Idempotency</text>
+              <text x="309" y="242" fill="#38bdf8" font-size="11">60s &amp; reconnect reconciliation</text>
+            </g>
+
+            <g class="node-box active" data-node="risk">
+              <rect x="556" y="182" width="234" height="72" rx="10" fill="rgba(248,113,113,0.12)" stroke="#f87171" stroke-width="2.2"/>
+              <text x="572" y="207" fill="#f1f5f9" font-size="13.5" font-weight="700">Fail-Closed Risk Gate</text>
+              <text x="572" y="226" fill="#fca5a5" font-size="11.5">RSK-1..11 · 8/s Priority Queue</text>
+              <text x="572" y="242" fill="#fbbf24" font-size="11">Persistent Halt &amp; Safe Flatten</text>
+            </g>
+
+            <!-- Arrow OMS -> Risk -->
+            <line x1="527" y1="218" x2="554" y2="218" stroke="#f87171" stroke-width="2" marker-end="url(#arrowAccent)"/>
+
+            <!-- Storage & Keychain strip -->
+            <g class="node-box" data-node="ledger">
+              <rect x="30" y="274" width="320" height="70" rx="10" fill="#111827" stroke="#34d399" stroke-width="1.4"/>
+              <text x="46" y="299" fill="#f1f5f9" font-size="13" font-weight="700">SQLite Ledger + Hash-Chained Audit Log</text>
+              <text x="46" y="318" fill="#94a3b8" font-size="11.5">WAL · Write-before-send · 8-yr retention · SHA-256</text>
+              <text x="46" y="334" fill="#34d399" font-size="11">Orders · Fills · Positions · Risk Decisions</text>
+            </g>
+
+            <g class="node-box" data-node="parquet">
+              <rect x="368" y="274" width="222" height="70" rx="10" fill="#111827" stroke="#a78bfa" stroke-width="1.4"/>
+              <text x="384" y="299" fill="#f1f5f9" font-size="13" font-weight="700">Parquet + DuckDB</text>
+              <text x="384" y="318" fill="#94a3b8" font-size="11.5">Ticks (30d) &amp; OHLCV candles</text>
+              <text x="384" y="334" fill="#a78bfa" font-size="11">Fast charts &amp; R3 backtests</text>
+            </g>
+
+            <g class="node-box" data-node="keychain">
+              <rect x="608" y="274" width="182" height="70" rx="10" fill="#111827" stroke="#fbbf24" stroke-width="1.4"/>
+              <text x="624" y="299" fill="#f1f5f9" font-size="13" font-weight="700">OS Secure Store</text>
+              <text x="624" y="318" fill="#94a3b8" font-size="11.5">Keychain / DPAPI</text>
+              <text x="624" y="334" fill="#fbbf24" font-size="11">API keys &amp; daily tokens</text>
+            </g>
+
+            <!-- Connectors Core -> Adapters -->
+            <line x1="147" y1="362" x2="147" y2="396" stroke="#64748b" stroke-width="1.6" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+            <line x1="410" y1="362" x2="410" y2="396" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrowAccent)" marker-start="url(#arrowAccent)"/>
+            <line x1="673" y1="362" x2="673" y2="396" stroke="#fbbf24" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+
+            <!-- Layer 3: Broker Adapters -->
+            <g class="node-box" data-node="paper">
+              <rect x="30" y="398" width="234" height="62" rx="10" fill="#161f31" stroke="#38bdf8" stroke-width="1.6"/>
+              <text x="46" y="422" fill="#f1f5f9" font-size="13.5" font-weight="700">Paper Engine (R1 Default)</text>
+              <text x="46" y="441" fill="#94a3b8" font-size="11.5">Slippage · Charges · Sends 0 to Zerodha</text>
+            </g>
+
+            <g class="node-box" data-node="kiteconnect">
+              <rect x="293" y="398" width="234" height="62" rx="10" fill="#161f31" stroke="#34d399" stroke-width="1.8"/>
+              <text x="309" y="422" fill="#f1f5f9" font-size="13.5" font-weight="700">Kite Connect (Primary)</text>
+              <text x="309" y="441" fill="#94a3b8" font-size="11.5">Live WS + REST · Static IP (R2+)</text>
+            </g>
+
+            <g class="node-box" data-node="kitecli">
+              <rect x="556" y="398" width="234" height="62" rx="10" fill="#161f31" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="5 3"/>
+              <text x="572" y="422" fill="#f1f5f9" font-size="13.5" font-weight="700">Kite CLI (Optional Fallback)</text>
+              <text x="572" y="441" fill="#fbbf24" font-size="11.5">Reads &amp; manual only · No strategies</text>
+            </g>
+
+            <!-- Zerodha Bar -->
+            <rect x="293" y="476" width="497" height="34" rx="9" fill="#111827" stroke="#374b6d"/>
+            <text x="541" y="497" text-anchor="middle" fill="#cbd5e1" font-size="12.5" font-weight="700">Zerodha &amp; Exchanges (NSE · BSE · MCX · NFO · CDS)</text>
+            <line x1="410" y1="460" x2="410" y2="476" stroke="#34d399" stroke-width="1.6"/>
+            <line x1="673" y1="460" x2="673" y2="476" stroke="#fbbf24" stroke-width="1.4" stroke-dasharray="3 3"/>
+          </svg>
+        </div>
+
+        <aside class="card inspector" id="inspectorPanel">
+          <span class="inspector-badge" id="insBadge">RUST · FAIL-CLOSED</span>
+          <h3 id="insTitle">Fail-Closed Risk Gate</h3>
+          <p id="insSummary">Every order from UI, CLI, baskets, alerts, or Python strategies must pass synchronous pre-trade evaluation here. If the gate cannot run, all new risk-increasing orders stop immediately.</p>
+          <ul id="insBullets">
+            <li>Evaluates 11 configurable rules (<code>RSK-1..11</code>) and logs every decision to SQLite.</li>
+            <li>Tightening limits applies immediately; loosening takes effect the next trading day.</li>
+            <li>Enforces 8 orders/sec aggregate cap with exit-first priority queue.</li>
+            <li>Owns persistent <strong>Halt</strong> and two-phase <strong>Flatten</strong> controls.</li>
+          </ul>
+          <div class="chip-row" id="insChips">
+            <span class="chip">RSK-1..11</span>
+            <span class="chip">STP-1..6</span>
+            <span class="chip">ACT-3</span>
+            <span class="chip">ACT-11</span>
+            <span class="chip">ACT-12</span>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- SECTION 2: ORDER LIFECYCLE FSM -->
+    <section id="lifecycle">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">02 · Order Integrity &amp; Full State Machine (ADR-07 to ADR-13)</div>
+          <h2 class="sec-title">Hardened 10-State Order Lifecycle &amp; Complete Transition Map</h2>
+          <p class="sec-sub">Includes <code>PartiallyFilled</code> / <code>PartiallyCancelled</code>, in-flight <code>PendingCancel</code> / <code>PendingReplace</code> overlays, non-terminal escalated <code>Unknown</code>, monotonic out-of-order WS correlation, and 3-tier Kite <code>tag</code> reconciliation.</p>
+        </div>
+        <div class="pill-bar" id="fsmPills">
+          <button class="pill active" data-scenario="all" type="button">All Transitions</button>
+          <button class="pill" data-scenario="happy" type="button">Full Fill</button>
+          <button class="pill" data-scenario="ws_race" type="button">WS Beats ACK / IOC (ADR-12)</button>
+          <button class="pill" data-scenario="partial_cancel" type="button">Partial Fill → Cancel Rem.</button>
+          <button class="pill" data-scenario="modify" type="button">PendingReplace / PendingCancel</button>
+          <button class="pill" data-scenario="inflight_cancel" type="button">In-Flight Cancel Latch (ADR-08)</button>
+          <button class="pill" data-scenario="unknown_match" type="button">Lost Reply → Tier-1 Match</button>
+          <button class="pill" data-scenario="unknown_timeout" type="button">Lost Reply → 30s Escalated Hold</button>
+          <button class="pill" data-scenario="rebuild" type="button">WS-First Cold Rebuild (ADR-09/13)</button>
+          <button class="pill" data-scenario="blocked" type="button">Risk / Dequeue Blocked</button>
+          <button class="pill" data-scenario="rejected" type="button">Reject / Cancel (0 Fill)</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="svg-wrap">
+          <svg class="diagram" id="fsmSvg" viewBox="0 0 1040 440" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Hardened 10-State Order Lifecycle Machine">
+            <defs>
+              <marker id="fsmArr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+              </marker>
+              <marker id="fsmArrHi" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+              </marker>
+              <marker id="fsmArrPurp" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#a78bfa"/>
+              </marker>
+              <marker id="fsmArrGrn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+              </marker>
+              <marker id="fsmArrAmb" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#fbbf24"/>
+              </marker>
+              <marker id="fsmArrRed" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#f87171"/>
+              </marker>
+            </defs>
+
+            <!-- Legend strip -->
+            <g font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">
+              <circle cx="24" cy="16" r="5" fill="#38bdf8"/><text x="34" y="20">Non-terminal / Live + Overlays (6)</text>
+              <circle cx="276" cy="16" r="5" fill="#34d399"/><text x="286" y="20">Terminal: Filled (100%)</text>
+              <circle cx="456" cy="16" r="5" fill="#fbbf24"/><text x="466" y="20">Terminal: PartiallyCancelled / NotFilled</text>
+              <circle cx="752" cy="16" r="5" fill="#f87171"/><text x="762" y="20">Terminal: Blocked</text>
+              <circle cx="892" cy="16" r="5" fill="#a78bfa"/><text x="902" y="20">External (tag-1st)</text>
+            </g>
+
+            <!-- Top-most arch: Submitting -> Filled / Partial (WS postback beats HTTP 200 ACK, ADR-12) -->
+            <path id="e-sub-ws" d="M 358 134 L 358 34 L 990 34 L 990 132" fill="none" stroke="#34d399" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#fsmArrGrn)"/>
+            <text x="674" y="29" text-anchor="middle" fill="#34d399" font-size="9.8">WS postback beats HTTP 200 ACK (monotonic tag match · ADR-12)</text>
+
+            <!-- External entry node -->
+            <g class="fsm-state-box" id="s-ext" data-state="external">
+              <rect x="424" y="46" width="186" height="34" rx="17" fill="rgba(167,139,250,0.12)" stroke="#a78bfa" stroke-width="1.6" stroke-dasharray="4 3"/>
+              <text x="517" y="67" text-anchor="middle" fill="#c4b5fd" font-size="10.5" font-weight="700">External Kite (tag-checked 1st)</text>
+            </g>
+
+            <!-- Edge: External -> Acknowledged / any post-broker state -->
+            <line id="e-ext-ack" x1="530" y1="80" x2="530" y2="132" stroke="#a78bfa" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#fsmArrPurp)"/>
+
+            <!-- Direct Full Fill arch: Acknowledged -> Filled -->
+            <path id="e-ack-fill" d="M 632 134 L 632 62 L 946 62 L 946 132" fill="none" stroke="#64748b" stroke-width="1.8" marker-end="url(#fsmArr)"/>
+            <text x="790" y="56" text-anchor="middle" fill="#34d399" font-size="10">single full fill (filled_qty == qty)</text>
+
+            <!-- Self-loop: Submitting -> Submitting (In-flight cancel latch ADR-08) -->
+            <path id="e-sub-cancel" d="M 384 134 C 384 98, 434 98, 434 134" fill="none" stroke="#f87171" stroke-width="1.8" stroke-dasharray="4 2" marker-end="url(#fsmArrRed)"/>
+            <text x="409" y="92" text-anchor="middle" fill="#fca5a5" font-size="9.5" font-weight="700">cancel latch</text>
+
+            <!-- Self-loop: Acknowledged -> Acknowledged (PendingReplace / PendingCancel ADR-11) -->
+            <path id="e-ack-mod" d="M 558 134 C 558 98, 612 98, 612 134" fill="none" stroke="#64748b" stroke-width="1.8" marker-end="url(#fsmArr)"/>
+            <text x="585" y="92" text-anchor="middle" fill="#94a3b8" font-size="9.5">PendRep/Canc</text>
+
+            <!-- Self-loop: PartiallyFilled -> PartiallyFilled (Next partial fill / PendingReplace / PendingCancel) -->
+            <path id="e-part-loop" d="M 730 134 C 730 98, 792 98, 792 134" fill="none" stroke="#64748b" stroke-width="1.8" marker-end="url(#fsmArr)"/>
+            <text x="761" y="92" text-anchor="middle" fill="#94a3b8" font-size="9.5">fill / PendRep/Canc</text>
+
+            <!-- Primary Horizontal Spine -->
+            <line id="e-draft-risk" x1="134" y1="169" x2="174" y2="169" stroke="#64748b" stroke-width="2" marker-end="url(#fsmArr)"/>
+            <text x="154" y="160" text-anchor="middle" fill="#94a3b8" font-size="9.5">confirm</text>
+
+            <line id="e-risk-sub" x1="302" y1="169" x2="342" y2="169" stroke="#64748b" stroke-width="2" marker-end="url(#fsmArr)"/>
+            <text x="322" y="160" text-anchor="middle" fill="#94a3b8" font-size="9.2">re-chk+slot</text>
+
+            <line id="e-sub-ack" x1="470" y1="169" x2="510" y2="169" stroke="#64748b" stroke-width="2" marker-end="url(#fsmArr)"/>
+            <text x="490" y="160" text-anchor="middle" fill="#94a3b8" font-size="9.5">200 ACK</text>
+
+            <line id="e-ack-part" x1="646" y1="169" x2="686" y2="169" stroke="#64748b" stroke-width="2" marker-end="url(#fsmArr)"/>
+            <text x="666" y="160" text-anchor="middle" fill="#38bdf8" font-size="9.5">part fill</text>
+
+            <line id="e-part-fill" x1="832" y1="169" x2="876" y2="169" stroke="#64748b" stroke-width="2" marker-end="url(#fsmArr)"/>
+            <text x="854" y="160" text-anchor="middle" fill="#34d399" font-size="9.5">final fill</text>
+
+            <!-- Branch: Draft -> NotFilled -->
+            <path id="e-draft-not" d="M 75 204 L 75 424 L 579 424 L 579 354" fill="none" stroke="#64748b" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#fsmArr)"/>
+            <text x="200" y="416" fill="#94a3b8" font-size="10.2">discard draft / preview-only ends (zero broker calls)</text>
+
+            <!-- Branch: RiskCheck -> Blocked -->
+            <line id="e-risk-blk" x1="239" y1="204" x2="239" y2="280" stroke="#64748b" stroke-width="2" marker-end="url(#fsmArr)"/>
+            <text x="246" y="240" fill="#fca5a5" font-size="9.8">RSK / Halted</text>
+            <text x="246" y="253" fill="#94a3b8" font-size="9.2">dequeue TTL</text>
+
+            <!-- Branch: Submitting -> Unknown -->
+            <line id="e-sub-unk" x1="407" y1="204" x2="407" y2="280" stroke="#64748b" stroke-width="2" marker-end="url(#fsmArr)"/>
+            <text x="414" y="236" fill="#38bdf8" font-size="9.8">timeout / 5xx</text>
+            <text x="414" y="249" fill="#94a3b8" font-size="9.2">crash boot</text>
+
+            <!-- Branch: Submitting -> NotFilled (sync 4xx) -->
+            <line id="e-sub-not" x1="454" y1="204" x2="528" y2="280" stroke="#64748b" stroke-width="1.8" marker-end="url(#fsmArr)"/>
+            <text x="498" y="230" fill="#fbbf24" font-size="9.5">sync 4xx</text>
+
+            <!-- Branch: Unknown -> Unknown (30s Escalated · Symbol Held — NON-TERMINAL, ADR-10) -->
+            <path id="e-unk-esc" d="M 344 304 C 310 304, 310 338, 344 338" fill="none" stroke="#f87171" stroke-width="2" marker-end="url(#fsmArrRed)"/>
+            <text x="314" y="362" text-anchor="middle" fill="#fca5a5" font-size="9.2" font-weight="700">30s: Escalate Hold</text>
+
+            <!-- Branch: Unknown -> Acknowledged -->
+            <path id="e-unk-ack" d="M 444 282 L 444 264 L 546 264 L 546 206" fill="none" stroke="#64748b" stroke-width="2" marker-end="url(#fsmArr)"/>
+            <text x="494" y="258" text-anchor="middle" fill="#38bdf8" font-size="9.5">Tier-1 tag</text>
+
+            <!-- Branch: Unknown -> NotFilled (matched rejected OR operator/EOD resolution, NEVER 30s timer!) -->
+            <line id="e-unk-not" x1="470" y1="317" x2="510" y2="317" stroke="#64748b" stroke-width="2" marker-end="url(#fsmArr)"/>
+            <text x="490" y="333" text-anchor="middle" fill="#fbbf24" font-size="9">rej / op / EOD</text>
+
+            <!-- Branch: Unknown -> Filled / PartiallyFilled (crash sync ACT-5) -->
+            <path id="e-unk-fill" d="M 407 352 L 407 392 L 951 392 L 951 206" fill="none" stroke="#64748b" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#fsmArr)"/>
+            <text x="720" y="385" fill="#34d399" font-size="10">Tier-1 tag matched filled / partial on crash sync (ACT-5)</text>
+
+            <!-- Branch: Acknowledged -> NotFilled -->
+            <line id="e-ack-not" x1="579" y1="204" x2="579" y2="280" stroke="#64748b" stroke-width="2" marker-end="url(#fsmArr)"/>
+            <text x="586" y="238" fill="#fbbf24" font-size="9.8">cancel / reject</text>
+            <text x="586" y="251" fill="#94a3b8" font-size="9.2">Halt / IOC (0 fill)</text>
+
+            <!-- Branch: Acknowledged -> PartiallyCancelled (IOC partial fill + instant remainder cancel, ADR-12) -->
+            <line id="e-ack-pcanc" x1="636" y1="204" x2="704" y2="280" stroke="#fbbf24" stroke-width="1.8" stroke-dasharray="4 2" marker-end="url(#fsmArrAmb)"/>
+            <text x="684" y="232" fill="#fbbf24" font-size="9.2">IOC part+canc</text>
+
+            <!-- Branch: PartiallyFilled -> PartiallyCancelled -->
+            <line id="e-part-pcanc" x1="760" y1="204" x2="760" y2="280" stroke="#fbbf24" stroke-width="2.2" marker-end="url(#fsmArrAmb)"/>
+            <text x="768" y="236" fill="#fbbf24" font-size="10" font-weight="700">cancel remainder</text>
+            <text x="768" y="249" fill="#94a3b8" font-size="9.5">user / Halt / IOC / Day</text>
+
+            <!-- TOP ROW STATES -->
+            <g class="fsm-state-box" id="s-draft" data-state="Draft">
+              <rect x="16" y="134" width="118" height="70" rx="11" fill="#161f31" stroke="#38bdf8" stroke-width="1.8"/>
+              <text x="75" y="158" text-anchor="middle" fill="#f1f5f9" font-size="12.5" font-weight="700">1. Draft</text>
+              <text x="75" y="175" text-anchor="middle" fill="#94a3b8" font-size="10">Write SQLite first</text>
+              <text x="75" y="191" text-anchor="middle" fill="#38bdf8" font-size="9.5" font-family="ui-monospace, monospace">20ch tag · req_id</text>
+            </g>
+
+            <g class="fsm-state-box" id="s-risk" data-state="RiskCheck">
+              <rect x="176" y="134" width="126" height="70" rx="11" fill="#161f31" stroke="#38bdf8" stroke-width="1.8"/>
+              <text x="239" y="158" text-anchor="middle" fill="#f1f5f9" font-size="12.5" font-weight="700">2. RiskCheck</text>
+              <text x="239" y="175" text-anchor="middle" fill="#94a3b8" font-size="10">RSK-1..11 · Queue</text>
+              <text x="239" y="191" text-anchor="middle" fill="#38bdf8" font-size="9.5" font-family="ui-monospace, monospace">Dequeue re-chk</text>
+            </g>
+
+            <g class="fsm-state-box" id="s-sub" data-state="Submitting">
+              <rect x="344" y="134" width="126" height="70" rx="11" fill="#161f31" stroke="#38bdf8" stroke-width="1.8"/>
+              <text x="407" y="158" text-anchor="middle" fill="#f1f5f9" font-size="12.5" font-weight="700">3. Submitting</text>
+              <text x="407" y="175" text-anchor="middle" fill="#94a3b8" font-size="10">Persist pre-HTTP</text>
+              <text x="407" y="191" text-anchor="middle" fill="#38bdf8" font-size="9.5" font-family="ui-monospace, monospace">OM&lt;role&gt;ULID</text>
+            </g>
+
+            <g class="fsm-state-box" id="s-ack" data-state="Acknowledged">
+              <rect x="512" y="134" width="134" height="70" rx="11" fill="#161f31" stroke="#38bdf8" stroke-width="1.8"/>
+              <text x="579" y="158" text-anchor="middle" fill="#f1f5f9" font-size="12.5" font-weight="700">4. Acknowledged</text>
+              <text x="579" y="175" text-anchor="middle" fill="#94a3b8" font-size="10">Live · 0 filled</text>
+              <text x="579" y="191" text-anchor="middle" fill="#38bdf8" font-size="9.5" font-family="ui-monospace, monospace">pending_op overlay</text>
+            </g>
+
+            <g class="fsm-state-box" id="s-part" data-state="PartiallyFilled">
+              <rect x="688" y="134" width="144" height="70" rx="11" fill="rgba(56,189,248,0.12)" stroke="#38bdf8" stroke-width="2.2"/>
+              <text x="760" y="158" text-anchor="middle" fill="#38bdf8" font-size="12.5" font-weight="700">5. PartiallyFilled</text>
+              <text x="760" y="175" text-anchor="middle" fill="#cbd5e1" font-size="10">Live · rem_qty &gt; 0</text>
+              <text x="760" y="191" text-anchor="middle" fill="#38bdf8" font-size="9.5" font-family="ui-monospace, monospace">pending_op · Halt</text>
+            </g>
+
+            <g class="fsm-state-box" id="s-fill" data-state="Filled">
+              <rect x="878" y="134" width="146" height="70" rx="11" fill="rgba(52,211,153,0.12)" stroke="#34d399" stroke-width="2"/>
+              <text x="951" y="158" text-anchor="middle" fill="#34d399" font-size="12.5" font-weight="700">6. Filled</text>
+              <text x="951" y="175" text-anchor="middle" fill="#cbd5e1" font-size="10">Terminal · 100% done</text>
+              <text x="951" y="191" text-anchor="middle" fill="#34d399" font-size="9.5" font-family="ui-monospace, monospace">rank 9 · INT-5</text>
+            </g>
+
+            <!-- BOTTOM ROW STATES -->
+            <g class="fsm-state-box" id="s-blk" data-state="Blocked">
+              <rect x="176" y="282" width="126" height="70" rx="11" fill="rgba(248,113,113,0.10)" stroke="#f87171" stroke-width="2"/>
+              <text x="239" y="306" text-anchor="middle" fill="#f87171" font-size="12.5" font-weight="700">8. Blocked</text>
+              <text x="239" y="323" text-anchor="middle" fill="#cbd5e1" font-size="10">Terminal · 0 net I/O</text>
+              <text x="239" y="339" text-anchor="middle" fill="#fca5a5" font-size="9.5" font-family="ui-monospace, monospace">Exit 3 · Logged</text>
+            </g>
+
+            <g class="fsm-state-box" id="s-unk" data-state="Unknown">
+              <rect x="344" y="282" width="126" height="70" rx="11" fill="rgba(56,189,248,0.14)" stroke="#38bdf8" stroke-width="2.2"/>
+              <text x="407" y="306" text-anchor="middle" fill="#38bdf8" font-size="12.5" font-weight="700">9. Unknown</text>
+              <text x="407" y="323" text-anchor="middle" fill="#cbd5e1" font-size="10">Non-terminal · 3-tier</text>
+              <text x="407" y="339" text-anchor="middle" fill="#38bdf8" font-size="9.5" font-family="ui-monospace, monospace">Exit 7 · NO RESEND</text>
+            </g>
+
+            <g class="fsm-state-box" id="s-not" data-state="NotFilled">
+              <rect x="512" y="282" width="134" height="70" rx="11" fill="rgba(251,191,36,0.10)" stroke="#fbbf24" stroke-width="2"/>
+              <text x="579" y="306" text-anchor="middle" fill="#fbbf24" font-size="12.5" font-weight="700">10. NotFilled</text>
+              <text x="579" y="323" text-anchor="middle" fill="#cbd5e1" font-size="10">Terminal · 0 filled</text>
+              <text x="579" y="339" text-anchor="middle" fill="#fbbf24" font-size="9.5" font-family="ui-monospace, monospace">Exit 4/7 · ORD-13</text>
+            </g>
+
+            <g class="fsm-state-box" id="s-pcanc" data-state="PartiallyCancelled">
+              <rect x="676" y="282" width="174" height="70" rx="11" fill="rgba(251,191,36,0.14)" stroke="#fbbf24" stroke-width="2.2"/>
+              <text x="763" y="306" text-anchor="middle" fill="#fbbf24" font-size="12.5" font-weight="700">7. PartiallyCancelled</text>
+              <text x="763" y="323" text-anchor="middle" fill="#cbd5e1" font-size="10">Terminal · filled &gt; 0</text>
+              <text x="763" y="339" text-anchor="middle" fill="#fbbf24" font-size="9.5" font-family="ui-monospace, monospace">Fills kept · Rem. closed</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="fsm-caption" id="fsmCaption"></div>
+
+        <!-- Forbidden transitions & hardened invariants summary -->
+        <div class="fsm-meta-grid">
+          <div class="fsm-meta-card">
+            <h4>Forbidden Transitions &amp; Monotonicity</h4>
+            <ul>
+              <li><strong>Unknown → Submitting:</strong> Never auto-resend an ambiguous order (<code>ACT-1</code>).</li>
+              <li><strong>Unknown → NotFilled on 30s timer:</strong> Forbidden! Escalates non-terminally to <code>Symbol Held</code> (<code>ADR-10</code>).</li>
+              <li><strong>Monotonic State Rank (<code>ADR-12</code>):</strong> Late HTTP 200 or stale WS event can never regress <code>Filled</code> back to <code>Acknowledged</code>.</li>
+              <li><strong>PartiallyFilled → NotFilled:</strong> Executed fills are never erased—always goes to <code>PartiallyCancelled</code>.</li>
+            </ul>
+          </div>
+          <div class="fsm-meta-card">
+            <h4>In-Flight Overlays &amp; Flatten Barrier (ADR-11)</h4>
+            <ul>
+              <li><strong><code>PendingReplace</code>:</strong> Reserves <code>max(old, new)</code> exposure; exchange modify reject keeps the <strong>old</strong> live order intact.</li>
+              <li><strong><code>PendingCancel</code>:</strong> Blocks duplicate cancels &amp; concurrent modifies on live states.</li>
+              <li><strong><code>Flatten</code> Barrier:</strong> Waits until every conflicting exit reaches a confirmed terminal state before recomputing net qty (<code>INT-7</code>).</li>
+              <li><strong>Dequeue Re-check:</strong> Queued orders re-check <code>Halt</code>, staleness, margin &amp; TTL right before <code>Submitting</code>.</li>
+            </ul>
+          </div>
+          <div class="fsm-meta-card">
+            <h4>In-Flight Cancel Latch (ADR-08)</h4>
+            <ul>
+              <li><strong>Before ACK (<code>Submitting</code> / <code>Unknown</code>):</strong> Immediately persists <code>cancel_requested = true</code> in SQLite + audit log.</li>
+              <li><strong>Auto-fire on <code>broker_order_id</code>:</strong> Dispatches <code>DELETE /orders</code> the millisecond ACK, WS postback, or Tier-1 tag match lands.</li>
+              <li><strong>Deterministic race:</strong> Cancel wins → <code>NotFilled</code>; partial beats cancel → <code>PartiallyCancelled</code>; full fill beats cancel → <code>Filled</code>.</li>
+            </ul>
+          </div>
+          <div class="fsm-meta-card">
+            <h4>Protective Stops &amp; Empty-DB Boundary (ADR-13)</h4>
+            <ul>
+              <li><strong>Protective Stops:</strong> Identified on cold rebuild via <code>OMX</code> tag prefix <em>plus</em> position-reducing side check so <code>Halt</code> preserves stops.</li>
+              <li><strong>Empty-DB Cold Boot:</strong> Kite cannot restore unsent intents, BOD capital, or prior <code>Halt</code>—so an empty DB hydrates and boots into <strong><code>HALTED</code></strong> for manual review.</li>
+              <li><strong>Tag-First <code>EXTERNAL</code>:</strong> Always match <code>client_tag</code> before importing Kite mobile/web orders across any post-broker state.</li>
+            </ul>
+          </div>
+        </div>
+
+        <!-- 3-Tier Kite Tag Reconciliation Panel (ADR-10) -->
+        <div style="margin-top:20px; padding:16px 18px; border-radius:12px; background:var(--bg-elev); border:1px solid var(--border);">
+          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+            <h3 style="margin:0; font-size:15px;">Broker Correlation Key &amp; 3-Tier Kite Reconciliation Ladder (ADR-10)</h3>
+            <span class="tag tag-blue">20-char Alphanumeric: <code>OM</code> + <code>E|X|F|B</code> + 17-char ULID (distinct per split child)</span>
+          </div>
+          <div class="cli-flow" style="margin-bottom:0;">
+            <div class="cli-step" style="border-top:2px solid var(--green);">
+              <code>Tier 1 · Exact Tag (count == 1)</code>
+              <span>Auto-bind <code>broker_order_id</code>, advance state monotonically, clear symbol hold, fire any latched cancel.</span>
+            </div>
+            <div class="cli-step" style="border-top:2px solid var(--amber);">
+              <code>Tier 2 · Multi-Match (count &gt; 1)</code>
+              <span>Link via <code>parent_order_id</code> if expected (CO/Iceberg); otherwise <strong>do not guess</strong>—hold symbol &amp; alert.</span>
+            </div>
+            <div class="cli-step" style="border-top:2px solid var(--red);">
+              <code>Tier 3 · Missing Tag Candidate</code>
+              <span>Scan <code>[submit-5s, now]</code> tuple matches. <strong>Never auto-bind</strong>—surface candidates for manual operator confirm while symbol stays held.</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Kite Cold-Start Rebuild Pipeline Visual -->
+        <div style="margin-top:16px; padding:16px 18px; border-radius:12px; background:var(--bg-elev); border:1px solid var(--border);">
+          <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+            <h3 style="margin:0; font-size:15px;">5-Step WS-Buffer-First State Machine Rebuild from Kite (ADR-09 &amp; ADR-13)</h3>
+            <span class="tag tag-purple">Closes Snapshot-to-Stream Gap · Empty DB Boots HALTED</span>
+          </div>
+          <div class="cli-flow" style="margin-bottom:0;">
+            <div class="cli-step">
+              <code>1. RECONCILING + Promote</code>
+              <span>Boot locked; promote persisted <code>Submitting</code> → <code>Unknown</code> (never resend).</span>
+            </div>
+            <div class="cli-step">
+              <code>2. Buffer WS FIRST</code>
+              <span>Connect Kite WS &amp; buffer postbacks <strong>before</strong> REST fetch (zero missed fills).</span>
+            </div>
+            <div class="cli-step">
+              <code>3. REST Snapshot</code>
+              <span><code>/orders</code>, <code>/trades</code>, <code>/positions</code>, <code>/holdings</code>, <code>/margins</code>, <code>/gtt</code> + throttled <code>/orders/{id}</code> for <code>mod_count</code>.</span>
+            </div>
+            <div class="cli-step">
+              <code>4. Tag-1st Merge &amp; Drain</code>
+              <span>Map AMO/Trigger/Open/Partial/Complete, drain WS monotonically, fire latched cancels, tag <code>EXTERNAL</code>.</span>
+            </div>
+            <div class="cli-step">
+              <code>5. Verify → READY / HALT</code>
+              <span>Cross-check positions &amp; margin. Mismatch or <strong>empty DB</strong> forces <code>HALTED</code> (<code>STP-4</code>).</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Complete Transition Matrix -->
+        <div style="display:flex; align-items:center; justify-content:space-between; margin-top:20px; gap:12px; flex-wrap:wrap;">
+          <h3 style="margin:0; font-size:15.5px;">Complete Transition Matrix (24 Transitions)</h3>
+          <span id="matrixFilterNote" style="font-size:12px; color:var(--text-muted);">Showing all 24 transitions — click a scenario pill or state box to filter</span>
+        </div>
+        <div class="matrix-wrap">
+          <table class="matrix" id="transitionMatrix">
+            <thead>
+              <tr>
+                <th>From → To</th>
+                <th>Trigger</th>
+                <th>Guards / Preconditions</th>
+                <th>SQLite &amp; System Side Effects</th>
+                <th>Spec / Exit</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr data-edge="e-init-draft" data-from="Init" data-to="Draft">
+                <td><span class="st-pill">[*]</span> → <span class="st-pill">Draft</span></td>
+                <td>Order created (UI, CLI, basket, alert, strategy)</td>
+                <td>Valid instrument, lot/tick size, unique <code>(account_id, request_id)</code></td>
+                <td>Persist <code>ORDERS</code> + unique 20-char <code>OM&lt;role&gt;&lt;17-id&gt;</code> tag (distinct per split child)</td>
+                <td><code>INT-1..2</code> · <code>ORD-7</code></td>
+              </tr>
+              <tr data-edge="e-draft-risk" data-from="Draft" data-to="RiskCheck">
+                <td><span class="st-pill">Draft</span> → <span class="st-pill">RiskCheck</span></td>
+                <td>Submitted (UI confirm or <code>--confirm</code>)</td>
+                <td>Not a dry-run preview; live requires <code>--live</code></td>
+                <td>Log <code>ORDER_EVENTS</code>; snapshot portfolio &amp; market state</td>
+                <td><code>CLI-1..2</code></td>
+              </tr>
+              <tr data-edge="e-draft-not" data-from="Draft" data-to="NotFilled">
+                <td><span class="st-pill">Draft</span> → <span class="st-pill warn">NotFilled</span></td>
+                <td>User discards ticket or preview ends</td>
+                <td>Never reached broker</td>
+                <td>Mark locally discarded; zero broker/margin impact</td>
+                <td><code>CLI-1</code> · Exit <code>0</code></td>
+              </tr>
+              <tr data-edge="e-risk-blk" data-from="RiskCheck" data-to="Blocked">
+                <td><span class="st-pill">RiskCheck</span> → <span class="st-pill term-err">Blocked</span></td>
+                <td><code>RSK-1..11</code> breach, Halted, <code>ACT-12</code>, or dequeue TTL fail</td>
+                <td>Fail-closed; <code>Halt</code> also purges queued non-exit orders here</td>
+                <td>Write <code>RISK_DECISIONS</code> + SHA-256 <code>AUDIT_LOG</code>; 0 net I/O</td>
+                <td><code>RSK-1..11</code> · Exit <code>3</code></td>
+              </tr>
+              <tr data-edge="e-risk-sub" data-from="RiskCheck" data-to="Submitting">
+                <td><span class="st-pill">RiskCheck</span> → <span class="st-pill">Submitting</span></td>
+                <td>Risk pass + rate slot + <strong>dequeue re-check OK</strong></td>
+                <td>Re-checks <code>is_halted</code>, <code>RSK-10</code> staleness, <code>RSK-5</code> margin &amp; TTL; non-zero mkt protection</td>
+                <td>Persist <code>Submitting</code> in SQLite <strong>before</strong> HTTP request fires</td>
+                <td><code>INT-1</code> · <code>RSK-8</code></td>
+              </tr>
+              <tr data-edge="e-sub-ack" data-from="Submitting" data-to="Acknowledged">
+                <td><span class="st-pill">Submitting</span> → <span class="st-pill">Acknowledged</span></td>
+                <td>Broker <code>200</code> ACK (or Paper ACK)</td>
+                <td>Monotonic check (ignored if WS already advanced state)</td>
+                <td>Bind <code>broker_order_id</code>; fire <code>DELETE</code> immediately if <code>cancel_requested</code></td>
+                <td><code>INT-2</code> · <code>ADR-12</code></td>
+              </tr>
+              <tr data-edge="e-sub-ws" data-from="Submitting" data-to="Filled">
+                <td><span class="st-pill">Submitting</span> → <span class="st-pill term-ok">Partial / Filled / PartCanc</span></td>
+                <td>WS postback arrives <strong>before</strong> HTTP <code>200</code> reply</td>
+                <td>Correlated by <code>client_tag</code>; strictly higher monotonic rank</td>
+                <td>Bind <code>broker_order_id</code>, insert deduplicated <code>FILLS</code>, ignore late HTTP <code>200</code></td>
+                <td><code>ADR-12</code> · <code>INT-5</code></td>
+              </tr>
+              <tr data-edge="e-sub-not" data-from="Submitting" data-to="NotFilled">
+                <td><span class="st-pill">Submitting</span> → <span class="st-pill warn">NotFilled</span></td>
+                <td>Broker synchronous <code>4xx</code> rejection</td>
+                <td>Zero fills</td>
+                <td>Plain-language + raw Zerodha error; increment reject counter (<code>STP-4</code>)</td>
+                <td><code>ORD-13</code> · Exit <code>4</code></td>
+              </tr>
+              <tr data-edge="e-sub-cancel" data-from="Submitting" data-to="Submitting">
+                <td><span class="st-pill">Submitting / Unknown</span> → <span class="st-pill term-err">Cancel Latched</span></td>
+                <td>User or <code>Halt</code> cancels before <code>broker_order_id</code> exists</td>
+                <td>Order in-flight (no <code>broker_order_id</code> yet)</td>
+                <td>Persist <code>cancel_requested = true</code> in SQLite; auto-fire <code>DELETE /orders</code> the instant ACK or tag-match lands</td>
+                <td><code>ADR-08</code> · <code>STP-1</code></td>
+              </tr>
+              <tr data-edge="e-sub-unk" data-from="Submitting" data-to="Unknown">
+                <td><span class="st-pill">Submitting</span> → <span class="st-pill unk">Unknown</span></td>
+                <td>HTTP timeout, drop, <code>5xx</code>, or <strong>crash boot promotion</strong></td>
+                <td>All persisted <code>Submitting</code> rows promote here on restart</td>
+                <td>Start 3-tier <code>client_tag</code> reconciliation (WS + <code>GET /orders</code>); <strong>forbid auto-resend</strong></td>
+                <td><code>ACT-1</code> · Exit <code>7</code></td>
+              </tr>
+              <tr data-edge="e-unk-esc" data-from="Unknown" data-to="Unknown">
+                <td><span class="st-pill unk">Unknown</span> → <span class="st-pill term-err">Unknown (Escalated)</span></td>
+                <td>30s elapsed with zero Tier-1 exact tag match</td>
+                <td><strong>Non-terminal!</strong> Absence at 30s ≠ dead (09:15 IST queue lag)</td>
+                <td>Critical alert + <strong>per-symbol hold</strong>; surface Tier-3 tuple candidates for manual confirm only</td>
+                <td><code>ADR-10</code> · Exit <code>7</code></td>
+              </tr>
+              <tr data-edge="e-unk-ack" data-from="Unknown" data-to="Acknowledged">
+                <td><span class="st-pill unk">Unknown</span> → <span class="st-pill">Acknowledged</span></td>
+                <td>Tier-1 exact <code>client_tag</code> match open (<code>filled == 0</code>)</td>
+                <td>Single exact match (<code>count == 1</code>)</td>
+                <td>Bind <code>broker_order_id</code>, clear symbol hold, fire latched <code>DELETE</code> if set</td>
+                <td><code>ADR-10</code> · <code>ADR-08</code></td>
+              </tr>
+              <tr data-edge="e-unk-fill" data-from="Unknown" data-to="PartiallyFilled">
+                <td><span class="st-pill unk">Unknown</span> → <span class="st-pill unk">PartiallyFilled</span></td>
+                <td>Tier-1 exact <code>client_tag</code> match open + partial fills</td>
+                <td>Crash/outage fills discovered (<code>0 &lt; filled &lt; qty</code>)</td>
+                <td>Bind <code>broker_order_id</code>; import deduplicated fills; cancel rem. if latched</td>
+                <td><code>ACT-5</code> · <code>INT-5</code></td>
+              </tr>
+              <tr data-edge="e-unk-fill" data-from="Unknown" data-to="Filled">
+                <td><span class="st-pill unk">Unknown</span> → <span class="st-pill term-ok">Filled</span></td>
+                <td>Tier-1 exact <code>client_tag</code> match fully executed</td>
+                <td>Crash/outage completed 100% of quantity</td>
+                <td>Bind <code>broker_order_id</code>; import deduplicated fills &amp; positions</td>
+                <td><code>ACT-5</code> · <code>INT-5</code></td>
+              </tr>
+              <tr data-edge="e-unk-not" data-from="Unknown" data-to="NotFilled">
+                <td><span class="st-pill unk">Unknown</span> → <span class="st-pill warn">NotFilled</span></td>
+                <td>Tier-1 matched rejected/cancelled (0 fill) OR explicit operator/EOD resolve</td>
+                <td>Never triggered automatically by 30s timer</td>
+                <td>Clear symbol hold &amp; cancel latch; log resolution source in audit log</td>
+                <td><code>ADR-10</code> · <code>ACT-1</code></td>
+              </tr>
+              <tr data-edge="e-ack-mod" data-from="Acknowledged" data-to="Acknowledged">
+                <td><span class="st-pill">Acknowledged</span> → <span class="st-pill">PendReplace / PendCancel</span></td>
+                <td>Modify (<code>PUT</code>) or Cancel (<code>DELETE</code>) in-flight</td>
+                <td>Modify reserves <code>max(old,new)</code> exposure &amp; <code>mod &lt; 25</code>; reject keeps <strong>old</strong> order live</td>
+                <td>Set <code>pending_op</code> overlay; block duplicate cancel/modify until ACK or reject</td>
+                <td><code>ADR-11</code> · <code>ORD-8</code></td>
+              </tr>
+              <tr data-edge="e-ack-part" data-from="Acknowledged" data-to="PartiallyFilled">
+                <td><span class="st-pill">Acknowledged</span> → <span class="st-pill unk">PartiallyFilled</span></td>
+                <td>First partial trade fill arrives</td>
+                <td><code>0 &lt; filled_qty &lt; qty</code>; dedup by <code>broker_trade_id</code></td>
+                <td>Insert <code>FILLS</code>; update positions &amp; P&amp;L; order remains <strong>live</strong></td>
+                <td><code>INT-5</code> · <code>POS-1</code></td>
+              </tr>
+              <tr data-edge="e-ack-fill" data-from="Acknowledged" data-to="Filled">
+                <td><span class="st-pill">Acknowledged</span> → <span class="st-pill term-ok">Filled</span></td>
+                <td>Single fill executes 100% of order</td>
+                <td><code>filled_qty == qty</code>, <code>remaining_qty == 0</code></td>
+                <td>Insert <code>FILLS</code>; clear <code>pending_op</code>; finalize avg price &amp; charges</td>
+                <td><code>INT-5</code> · <code>POS-1</code></td>
+              </tr>
+              <tr data-edge="e-ack-pcanc" data-from="Acknowledged" data-to="PartiallyCancelled">
+                <td><span class="st-pill">Acknowledged</span> → <span class="st-pill warn">PartiallyCancelled</span></td>
+                <td>IOC partial fill + instant remainder cancel in 1 event</td>
+                <td><code>0 &lt; filled_qty &lt; qty</code>, <code>pending_quantity == 0</code></td>
+                <td>Insert <code>FILLS</code>, preserve executed fills &amp; release unused margin</td>
+                <td><code>ADR-12</code> · <code>INT-5</code></td>
+              </tr>
+              <tr data-edge="e-ack-not" data-from="Acknowledged" data-to="NotFilled">
+                <td><span class="st-pill">Acknowledged</span> → <span class="st-pill warn">NotFilled</span></td>
+                <td>Exchange reject, confirmed <code>PendingCancel</code>, Halt/Flatten, IOC/Day expiry</td>
+                <td><code>filled_qty == 0</code></td>
+                <td>Release reserved margin; unblock waiting <code>Flatten</code> barrier; log reason</td>
+                <td><code>ADR-11</code> · <code>STP-1..2</code></td>
+              </tr>
+              <tr data-edge="e-part-loop" data-from="PartiallyFilled" data-to="PartiallyFilled">
+                <td><span class="st-pill unk">PartiallyFilled</span> → <span class="st-pill unk">Next Fill / PendRep / PendCanc</span></td>
+                <td>Additional partial fill, modify remaining, or cancel remaining</td>
+                <td><code>remaining_qty &gt; 0</code>; modify reserves <code>max(old,new)</code> &amp; <code>mod &lt; 25</code></td>
+                <td>Append deduplicated <code>FILLS</code> or set <code>pending_op</code>; stays <strong>live</strong></td>
+                <td><code>ADR-11</code> · <code>INT-5</code></td>
+              </tr>
+              <tr data-edge="e-part-fill" data-from="PartiallyFilled" data-to="Filled">
+                <td><span class="st-pill unk">PartiallyFilled</span> → <span class="st-pill term-ok">Filled</span></td>
+                <td>Final trade fill completes order (beats racing <code>PendingCancel</code>)</td>
+                <td><code>remaining_qty == 0</code>, <code>filled_qty == qty</code></td>
+                <td>Append final <code>FILLS</code>; clear <code>pending_op</code>; finalize avg price &amp; charges</td>
+                <td><code>INT-5</code> · <code>POS-1</code></td>
+              </tr>
+              <tr data-edge="e-part-pcanc" data-from="PartiallyFilled" data-to="PartiallyCancelled">
+                <td><span class="st-pill unk">PartiallyFilled</span> → <span class="st-pill warn">PartiallyCancelled</span></td>
+                <td>Confirmed user / <code>Halt</code> / <code>Flatten</code> cancel, or IOC/Day expiry</td>
+                <td><code>filled_qty &gt; 0</code>; broker confirms remainder closed</td>
+                <td><strong>Keep executed fills &amp; position</strong>; set <code>remaining_qty = 0</code>; unblock <code>Flatten</code> barrier</td>
+                <td><code>ADR-07</code> · <code>ADR-11</code></td>
+              </tr>
+              <tr data-edge="e-ext-ack" data-from="external" data-to="Acknowledged">
+                <td><span class="st-pill ext">External</span> → <span class="st-pill">Any Post-Broker State</span></td>
+                <td>Reconciliation finds Kite mobile/web order</td>
+                <td><strong>Tag-checked FIRST</strong> against local <code>client_tag</code> (no double-counting)</td>
+                <td>Import directly into true state (<code>Ack/Part/Filled/PartCanc/NotFilled</code>) as <code>EXTERNAL</code></td>
+                <td><code>ACT-9</code> · <code>ADR-13</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 3: RISK GATE & STOP CONTROLS -->
+    <section id="risk">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">03 · Pre-Trade Safety</div>
+          <h2 class="sec-title">Risk Gate Rules (RSK-1 to RSK-11) &amp; Stop Controls</h2>
+          <p class="sec-sub">Percentages measure against start-of-day capital. Tightening applies instantly; loosening waits for next trading day.</p>
+        </div>
+        <div class="pill-bar" id="riskFilters">
+          <button class="pill active" data-filter="all" type="button">All (11)</button>
+          <button class="pill" data-filter="block" type="button">Hard Block</button>
+          <button class="pill" data-filter="exits" type="button">Allow Exits Only</button>
+          <button class="pill" data-filter="confirm" type="button">Warn / Queue</button>
+        </div>
+      </div>
+
+      <div class="risk-grid" id="riskGrid">
+        <div class="risk-card" data-kind="block">
+          <div class="risk-top"><span class="risk-id">RSK-1</span><span class="tag tag-red">Block</span></div>
+          <div class="risk-val">10% Capital</div>
+          <div class="risk-name">Max single order size (equity notional or derivatives margin)</div>
+        </div>
+        <div class="risk-card" data-kind="confirm">
+          <div class="risk-top"><span class="risk-id">RSK-2</span><span class="tag tag-amber">Warn + Confirm</span></div>
+          <div class="risk-val">3% Eq · 20% Opt</div>
+          <div class="risk-name">Limit price distance from last traded price (fat-finger guard)</div>
+        </div>
+        <div class="risk-card" data-kind="block">
+          <div class="risk-top"><span class="risk-id">RSK-3</span><span class="tag tag-red">Block</span></div>
+          <div class="risk-val">1% Capital</div>
+          <div class="risk-name">Maximum rupee risk to stop-loss on a single trade</div>
+        </div>
+        <div class="risk-card" data-kind="exits">
+          <div class="risk-top"><span class="risk-id">RSK-4</span><span class="tag tag-purple">Exits Only + Halt</span></div>
+          <div class="risk-val">3% Daily Loss</div>
+          <div class="risk-name">Combined realised + unrealised daily loss triggers auto-Halt</div>
+        </div>
+        <div class="risk-card" data-kind="exits">
+          <div class="risk-top"><span class="risk-id">RSK-5</span><span class="tag tag-purple">Allow Exits</span></div>
+          <div class="risk-val">80% Margin</div>
+          <div class="risk-name">Post-order margin utilisation ceiling across account</div>
+        </div>
+        <div class="risk-card" data-kind="block">
+          <div class="risk-top"><span class="risk-id">RSK-6</span><span class="tag tag-red">Block</span></div>
+          <div class="risk-val">25% Capital</div>
+          <div class="risk-name">Single-underlying concentration exposure cap</div>
+        </div>
+        <div class="risk-card" data-kind="confirm">
+          <div class="risk-top"><span class="risk-id">RSK-7</span><span class="tag tag-amber">Confirm / Block Auto</span></div>
+          <div class="risk-val">3 Seconds</div>
+          <div class="risk-name">Duplicate order guard (same symbol, side, and quantity)</div>
+        </div>
+        <div class="risk-card" data-kind="confirm">
+          <div class="risk-top"><span class="risk-id">RSK-8</span><span class="tag tag-blue">Priority Queue + Dequeue Check</span></div>
+          <div class="risk-val">8 Orders / sec</div>
+          <div class="risk-name">Exits go first; re-validates <code>Halt</code>, staleness, margin &amp; TTL right at dequeue (purged on Halt)</div>
+        </div>
+        <div class="risk-card" data-kind="exits">
+          <div class="risk-top"><span class="risk-id">RSK-9</span><span class="tag tag-purple">Allow Exits</span></div>
+          <div class="risk-val">1,000 / Day</div>
+          <div class="risk-name">Daily total order cap (below exchange/broker ceiling)</div>
+        </div>
+        <div class="risk-card" data-kind="block">
+          <div class="risk-top"><span class="risk-id">RSK-10</span><span class="tag tag-red">Block Auto &amp; Mkt</span></div>
+          <div class="risk-val">&gt; 5s Stale Feed</div>
+          <div class="risk-name">Age of last price update for liquid instruments during market hours</div>
+        </div>
+        <div class="risk-card" data-kind="block">
+          <div class="risk-top"><span class="risk-id">RSK-11</span><span class="tag tag-red">Block</span></div>
+          <div class="risk-val">Custom Policy</div>
+          <div class="risk-name">User-configured restricted symbols, products, and trading hours</div>
+        </div>
+      </div>
+
+      <div class="stop-grid">
+        <div class="stop-box halt">
+          <h4><span>HALT (STP-1 · STP-3 · STP-5)</span><span class="tag tag-amber">Instant · No Confirm</span></h4>
+          <p>Reachable via global hotkey, persistent button, or <code>tt risk halt</code>. Purges queued non-exit entries, pauses strategies, cancels open entries (across <code>Acknowledged</code> &amp; <code>PartiallyFilled</code>; latches in-flight <code>Submitting</code>/<code>Unknown</code>), <strong>preserves protective stops</strong> (<code>OMX</code> tag + position-reducing check), and persists across restarts.</p>
+        </div>
+        <div class="stop-box flatten">
+          <h4><span>FLATTEN (STP-2 · ACT-7 · ADR-11)</span><span class="tag tag-red">Terminal Barrier · Safe Exit</span></h4>
+          <p>Triggers Halt first, sends cancels for conflicting open exits and <strong>barrier-waits until every exit reaches a confirmed terminal state</strong> (<code>NotFilled</code> / <code>PartiallyCancelled</code> / <code>Filled</code>), then recalculates exact open quantity (<code>INT-7</code>) before closing—eliminating reversal races.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 4: DATA MODEL & AUDIT CHAIN -->
+    <section id="data">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">04 · Storage &amp; Auditability</div>
+          <h2 class="sec-title">SQLite Ledger Schema &amp; Tamper-Evident Audit Chain</h2>
+          <p class="sec-sub">Transactional WAL SQLite for orders &amp; risk decisions (8-year retention) + Parquet/DuckDB for ticks &amp; candles.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="svg-wrap">
+          <svg class="diagram" viewBox="0 0 860 270" xmlns="http://www.w3.org/2000/svg">
+            <!-- ACCOUNTS -->
+            <rect x="16" y="18" width="175" height="118" rx="10" fill="#111827" stroke="#38bdf8" stroke-width="1.5"/>
+            <rect x="16" y="18" width="175" height="28" rx="10" fill="rgba(56,189,248,0.16)"/>
+            <text x="28" y="37" fill="#38bdf8" font-size="12" font-weight="700" font-family="ui-monospace, monospace">ACCOUNTS</text>
+            <text x="28" y="62" fill="#f1f5f9" font-size="11" font-family="ui-monospace, monospace">PK account_id</text>
+            <text x="28" y="79" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   label · color_hex</text>
+            <text x="28" y="96" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   mode_default</text>
+            <text x="28" y="113" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   bod_capital · is_halted</text>
+
+            <!-- INSTRUMENTS -->
+            <rect x="16" y="152" width="175" height="106" rx="10" fill="#111827" stroke="#a78bfa" stroke-width="1.5"/>
+            <rect x="16" y="152" width="175" height="28" rx="10" fill="rgba(167,139,250,0.16)"/>
+            <text x="28" y="171" fill="#a78bfa" font-size="12" font-weight="700" font-family="ui-monospace, monospace">INSTRUMENTS</text>
+            <text x="28" y="196" fill="#f1f5f9" font-size="11" font-family="ui-monospace, monospace">PK instrument_token</text>
+            <text x="28" y="213" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   exchange · symbol</text>
+            <text x="28" y="230" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   lot_size · tick_size</text>
+            <text x="28" y="247" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   expiry · valid_date</text>
+
+            <!-- ORDERS (Center Hub) -->
+            <rect x="260" y="54" width="235" height="168" rx="10" fill="#111827" stroke="#34d399" stroke-width="2"/>
+            <rect x="260" y="54" width="235" height="30" rx="10" fill="rgba(52,211,153,0.16)"/>
+            <text x="272" y="74" fill="#34d399" font-size="12.5" font-weight="700" font-family="ui-monospace, monospace">ORDERS (Write-Ahead Hub)</text>
+            <text x="272" y="100" fill="#f1f5f9" font-size="11" font-family="ui-monospace, monospace">PK internal_id</text>
+            <text x="272" y="117" fill="#38bdf8" font-size="11" font-family="ui-monospace, monospace">UK request_id · client_tag</text>
+            <text x="272" y="134" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   broker_order_id</text>
+            <text x="272" y="151" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">FK account_id · token</text>
+            <text x="272" y="168" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   mode (paper/live) · source</text>
+            <text x="272" y="185" fill="#fbbf24" font-size="11" font-family="ui-monospace, monospace">   state (10 FSM) · mod_count</text>
+            <text x="272" y="202" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   created_utc</text>
+
+            <!-- FILLS -->
+            <rect x="572" y="18" width="270" height="106" rx="10" fill="#111827" stroke="#34d399" stroke-width="1.5"/>
+            <rect x="572" y="18" width="270" height="28" rx="10" fill="rgba(52,211,153,0.14)"/>
+            <text x="584" y="37" fill="#34d399" font-size="12" font-weight="700" font-family="ui-monospace, monospace">FILLS (Deduplicated by trade_id)</text>
+            <text x="584" y="62" fill="#f1f5f9" font-size="11" font-family="ui-monospace, monospace">PK fill_id · FK internal_id</text>
+            <text x="584" y="79" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   broker_trade_id · qty · price_dec</text>
+            <text x="584" y="96" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   est_charges_dec · actual_charges_dec</text>
+            <text x="584" y="113" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   filled_utc</text>
+
+            <!-- RISK_DECISIONS -->
+            <rect x="572" y="148" width="270" height="108" rx="10" fill="#111827" stroke="#f87171" stroke-width="1.5"/>
+            <rect x="572" y="148" width="270" height="28" rx="10" fill="rgba(248,113,113,0.14)"/>
+            <text x="584" y="167" fill="#f87171" font-size="12" font-weight="700" font-family="ui-monospace, monospace">RISK_DECISIONS (Every Attempt)</text>
+            <text x="584" y="192" fill="#f1f5f9" font-size="11" font-family="ui-monospace, monospace">PK decision_id · FK internal_id</text>
+            <text x="584" y="209" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   result (PASS / WARN / BLOCK)</text>
+            <text x="584" y="226" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   rules_json · snapshot_json</text>
+            <text x="584" y="243" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   decided_utc</text>
+
+            <!-- Relations -->
+            <path d="M 191 80 L 260 110" stroke="#38bdf8" stroke-width="1.5" fill="none"/>
+            <path d="M 191 200 L 260 170" stroke="#a78bfa" stroke-width="1.5" fill="none"/>
+            <path d="M 495 110 L 572 72" stroke="#34d399" stroke-width="1.5" fill="none"/>
+            <path d="M 495 172 L 572 200" stroke="#f87171" stroke-width="1.5" fill="none"/>
+          </svg>
+        </div>
+
+        <h4 style="margin: 18px 0 6px; font-size: 14px;">Append-Only SHA-256 Audit Chain (SEC-7 · Verified by <code>tt doctor</code>)</h4>
+        <div class="chain">
+          <div class="block">
+            <div class="b-head">SEQ #1041 · ORDER_DRAFT</div>
+            <div>payload: INFY BUY 10</div>
+            <div class="b-prev">prev: 0x9f2a…4c1e</div>
+            <div class="b-hash">hash: 0x3b71…a802</div>
+          </div>
+          <span class="chain-arrow">→</span>
+          <div class="block">
+            <div class="b-head">SEQ #1042 · RISK_PASS</div>
+            <div>RSK-1..11: OK (14ms)</div>
+            <div class="b-prev">prev: 0x3b71…a802</div>
+            <div class="b-hash">hash: 0x7c04…d19b</div>
+          </div>
+          <span class="chain-arrow">→</span>
+          <div class="block">
+            <div class="b-head">SEQ #1043 · BROKER_ACK</div>
+            <div>tag: OM-7f9c · id: 2612…</div>
+            <div class="b-prev">prev: 0x7c04…d19b</div>
+            <div class="b-hash">hash: 0xe519…88fa</div>
+          </div>
+          <span class="chain-arrow">→</span>
+          <div class="block">
+            <div class="b-head">SEQ #1044 · FILL_MATCH</div>
+            <div>qty: 10 @ 1500.00 INR</div>
+            <div class="b-prev">prev: 0xe519…88fa</div>
+            <div class="b-hash">hash: 0x1a8d…f023</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 5: REPO LAYOUT & CLI -->
+    <section id="repo-cli">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">05 · Codebase &amp; Automation</div>
+          <h2 class="sec-title">Monorepo Layout &amp; <code>tt</code> CLI Safety Contract</h2>
+          <p class="sec-sub">Clean Rust workspace separation paired with preview-first CLI commands and deterministic exit codes.</p>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="card">
+          <h3 style="margin: 0 0 12px; font-size: 16px;">Proposed Repository Tree</h3>
+          <div class="tree"><span class="dir">OM/</span>
+├── Cargo.toml                 <span class="cmt"># Rust workspace root</span>
+├── <span class="dir">docs/</span>                      <span class="cmt"># Spec, DESIGN.md, DECISIONS.md</span>
+├── <span class="dir">config/</span>
+│   └── defaults.toml          <span class="cmt"># Zerodha limits &amp; risk defaults</span>
+├── <span class="dir">crates/</span>
+│   ├── <span class="dir">om-domain/</span>             <span class="cmt"># Decimal Money, Orders, Risk types</span>
+│   ├── <span class="dir">om-storage/</span>            <span class="cmt"># SQLite WAL, Audit Log, DuckDB/Parquet</span>
+│   ├── <span class="dir">om-risk/</span>               <span class="cmt"># RSK-1..11, Rate Limiter, Halt/Flatten</span>
+│   ├── <span class="dir">om-adapters/</span>
+│   │   ├── <span class="dir">paper/</span>             <span class="cmt"># R1 realistic paper simulator</span>
+│   │   ├── <span class="dir">kite-connect/</span>      <span class="cmt"># REST + WS binary ticks + postbacks</span>
+│   │   └── <span class="dir">kite-cli/</span>          <span class="cmt"># Optional reads &amp; manual fallback</span>
+│   ├── <span class="dir">om-core/</span>               <span class="cmt"># Headless daemon &amp; IPC server</span>
+│   └── <span class="dir">tt/</span>                    <span class="cmt"># Companion CLI client</span>
+├── <span class="dir">desktop/</span>                   <span class="cmt"># Tauri v2 + React/TypeScript UI</span>
+└── <span class="dir">strategies/</span>                <span class="cmt"># R3 Python strategy SDK &amp; backtests</span></div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin: 0 0 12px; font-size: 16px;"><code>tt</code> CLI Two-Key Safety Flow (CLI-1..8)</h3>
+          <div class="cli-flow">
+            <div class="cli-step">
+              <code>tt order buy INFY --qty 10</code>
+              <span>Dry-run preview only: margin, charges, risk check. Sends nothing.</span>
+            </div>
+            <div class="cli-step">
+              <code>+ --confirm</code>
+              <span>Executes in <strong>Paper Mode</strong> (default for new installs).</span>
+            </div>
+            <div class="cli-step">
+              <code>+ --live --confirm</code>
+              <span>Required together for real money orders on Kite Connect.</span>
+            </div>
+          </div>
+
+          <h4 style="margin: 12px 0 8px; font-size: 13.5px; color: var(--text-muted);">Documented Exit Codes (CLI-5)</h4>
+          <div class="exit-grid">
+            <div class="exit-item"><span class="exit-code tag-green">0</span><span>Success / preview</span></div>
+            <div class="exit-item"><span class="exit-code tag-amber">2</span><span>Invalid input / usage</span></div>
+            <div class="exit-item"><span class="exit-code tag-red">3</span><span>Risk gate / halted</span></div>
+            <div class="exit-item"><span class="exit-code tag-red">4</span><span>Broker rejection</span></div>
+            <div class="exit-item"><span class="exit-code tag-purple">5</span><span>Expired session</span></div>
+            <div class="exit-item"><span class="exit-code tag-amber">6</span><span>Network failure</span></div>
+            <div class="exit-item"><span class="exit-code tag-blue">7</span><span>Unknown order state</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 6: ROADMAP -->
+    <section id="roadmap">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">06 · Delivery Plan</div>
+          <h2 class="sec-title">Release Roadmap (R1–R4) &amp; R1 Build Phases</h2>
+          <p class="sec-sub">Each release must pass its live/simulated exit test before the next begins.</p>
+        </div>
+      </div>
+
+      <div class="release-strip">
+        <div class="rel-card active-rel">
+          <span class="tag tag-blue">R1 · UP NEXT</span>
+          <div class="rel-title">Paper &amp; Monitoring</div>
+          <div class="rel-desc">Live feeds, watchlists, charts, paper trading, risk gate, pre-market checks, <code>tt</code> CLI.</div>
+          <div class="rel-exit">Exit: 10 trading days · 0 unexplained diffs</div>
+        </div>
+        <div class="rel-card">
+          <span class="tag tag-green">R2</span>
+          <div class="rel-title">Live Manual Trading</div>
+          <div class="rel-desc">Real orders, depth ladder, option chain &amp; Greeks, baskets, GTTs, journal, family accounts.</div>
+          <div class="rel-exit">Exit: 20 small-size days · 0 duplicate orders</div>
+        </div>
+        <div class="rel-card">
+          <span class="tag tag-purple">R3</span>
+          <div class="rel-title">Automation</div>
+          <div class="rel-desc">Isolated Python strategies, realistic backtester, local script API, private server hosting.</div>
+          <div class="rel-exit">Exit: 20 paper + 20 min-size days + drills</div>
+        </div>
+        <div class="rel-card">
+          <span class="tag tag-amber">R4</span>
+          <div class="rel-title">Advanced Analysis</div>
+          <div class="rel-desc">Universe scanner, market replay, option stress tests, no-code rule builder, Console imports.</div>
+          <div class="rel-exit">Exit: Matches independent math tolerances</div>
+        </div>
+      </div>
+
+      <div class="phase-grid">
+        <div class="phase-card">
+          <div class="phase-head"><span class="phase-code">PHASE 1A</span><span class="chip">Foundation</span></div>
+          <div class="phase-title">Workspace, Ledger &amp; Keychain</div>
+          <div class="phase-desc">Rust Cargo workspace, SQLite migrations, SHA-256 audit log, <code>defaults.toml</code>, OS secure store wrapper.</div>
+          <div class="chip-row"><span class="chip">INT-1..2</span><span class="chip">SEC-1</span><span class="chip">SEC-7</span></div>
+        </div>
+        <div class="phase-card">
+          <div class="phase-head"><span class="phase-code">PHASE 1B</span><span class="chip">Connectivity</span></div>
+          <div class="phase-title">Kite Adapters &amp; Pre-Market Checks</div>
+          <div class="phase-desc">Kite Connect OAuth/WS feed, daily instrument diffing, staleness monitor, NTP clock check, optional <code>kite-cli</code> reader.</div>
+          <div class="chip-row"><span class="chip">ACC-1..3</span><span class="chip">MKT-1</span><span class="chip">MKT-5</span></div>
+        </div>
+        <div class="phase-card">
+          <div class="phase-head"><span class="phase-code">PHASE 1C</span><span class="chip">Safety Core</span></div>
+          <div class="phase-title">Risk Gate &amp; Paper Engine</div>
+          <div class="phase-desc">Synchronous <code>RSK-1..11</code> evaluator, 8/s rate queue, persistent Halt/Flatten, realistic paper fills with slippage &amp; charges.</div>
+          <div class="chip-row"><span class="chip">RSK-1..11</span><span class="chip">STP-1..6</span><span class="chip">STR-1</span></div>
+        </div>
+        <div class="phase-card">
+          <div class="phase-head"><span class="phase-code">PHASE 1D</span><span class="chip">Daemon + CLI</span></div>
+          <div class="phase-title"><code>om-core</code> IPC &amp; <code>tt</code> CLI</div>
+          <div class="phase-desc">Local Unix socket API + full R1 CLI commands (<code>session</code>, <code>quote</code>, <code>order</code>, <code>positions</code>, <code>risk</code>, <code>doctor</code>).</div>
+          <div class="chip-row"><span class="chip">CLI-1..8</span><span class="chip">POS-1</span><span class="chip">POS-5..6</span></div>
+        </div>
+        <div class="phase-card">
+          <div class="phase-head"><span class="phase-code">PHASE 1E</span><span class="chip">Desktop UI</span></div>
+          <div class="phase-title">Tauri + TypeScript Terminal</div>
+          <div class="phase-desc">Dockable layouts, colour-linked panels, command palette, watchlists, 5-level depth, charts + 40 indicators, alerts, health view.</div>
+          <div class="chip-row"><span class="chip">WSP-1..6</span><span class="chip">CHT-1..3</span><span class="chip">ALT-1..2</span></div>
+        </div>
+        <div class="phase-card">
+          <div class="phase-head"><span class="phase-code">PHASE 1F</span><span class="chip">Verification</span></div>
+          <div class="phase-title">Failure Drills &amp; 10-Day Soak</div>
+          <div class="phase-desc">Automated simulation of lost replies, crashes, stale feeds, rate bursts, Kite CLI strategy blocks, then 10-day paper soak.</div>
+          <div class="chip-row"><span class="chip">ACT-1..12</span><span class="chip">NFR-1..9</span></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SECTION 7: OWNER DECISIONS -->
+    <section id="decisions">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">07 · Sign-Off Checklist</div>
+          <h2 class="sec-title">Pending Owner Decisions (from <code>docs/DECISIONS.md</code>)</h2>
+          <p class="sec-sub">Quick decisions to confirm before committing and starting Phase 1A.</p>
+        </div>
+      </div>
+
+      <div class="dec-grid">
+        <div class="dec-card">
+          <strong>OD-1 · Static IP Hosting</strong>
+          <span>Local machine with home/office static IP (R1–R2) or private server from day one? *(R1 paper runs locally either way.)*</span>
+        </div>
+        <div class="dec-card">
+          <strong>OD-2 · Account Scope</strong>
+          <span>Confirm v1 stays strictly personal &amp; immediate family (avoids broker empanelment &amp; SEBI RA licensing).</span>
+        </div>
+        <div class="dec-card">
+          <strong>OD-3 · Initial Markets</strong>
+          <span>Equity only first, NSE index options, MCX commodities, or all segments enabled in R1?</span>
+        </div>
+        <div class="dec-card">
+          <strong>OD-4 · Opening Risk Limits</strong>
+          <span>Approve defaults (10% order, 1% stop risk, 3% daily loss, 80% margin, 8/s rate) or adjust any?</span>
+        </div>
+        <div class="dec-card">
+          <strong>OD-5 · Data Retention</strong>
+          <span>Confirm 8-year ledger/audit retention with accountant (30 days default for raw ticks).</span>
+        </div>
+        <div class="dec-card">
+          <strong>OD-6 · Tech Stack</strong>
+          <span>Confirm Rust (`om-core`, `tt`) + Tauri/TypeScript + SQLite + DuckDB/Parquet + Python strategies.</span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // Theme toggle
+    const themeBtn = document.getElementById('themeBtn');
+    themeBtn.addEventListener('click', () => {
+      const root = document.documentElement;
+      const isDark = root.getAttribute('data-theme') === 'dark';
+      root.setAttribute('data-theme', isDark ? 'light' : 'dark');
+      themeBtn.textContent = isDark ? 'Dark Mode' : 'Light Mode';
+    });
+
+    // Interactive architecture inspector
+    const nodeInfo = {
+      desktop: {
+        badge: 'TAURI v2 · TYPESCRIPT / REACT',
+        title: 'Desktop Terminal (om-desktop)',
+        summary: 'Keyboard-first, multi-monitor workspace for watchlists, charts, depth ladders, option chains, order tickets, and system health. Holds zero broker credentials.',
+        bullets: [
+          'Dockable, resizable saved layouts with colour-linked symbol groups (WSP-1..3).',
+          'Command palette (e.g., BUY INFY 10 LIMIT 1500) opens pre-filled tickets (WSP-4).',
+          'Persistent Paper vs Live colour/text banner on every window (ACC-6).',
+          'Sub-100ms tick-to-screen render target; WCAG 2.2 AA contrast (NFR-1, NFR-9).'
+        ],
+        chips: ['WSP-1..6', 'CHT-1..7', 'ACC-6', 'NFR-1', 'NFR-9']
+      },
+      cli: {
+        badge: 'RUST · THIN CLIENT',
+        title: 'Companion CLI (tt)',
+        summary: 'Scriptable terminal client talking to om-core over local IPC. Shares the exact same orders, risk gate, and account state as the desktop UI.',
+        bullets: [
+          'Preview-first by default; requires --confirm to execute and --live --confirm for real money.',
+          'tt risk halt takes immediate effect without confirmation; resuming requires confirmation.',
+          'Versioned --json on stdout, diagnostics on stderr, deterministic exit codes (0, 2–7).',
+          'Supports caller-supplied --request-id for strict idempotency (ACT-2).'
+        ],
+        chips: ['CLI-1..8', 'ACT-2', 'STP-3']
+      },
+      strategies: {
+        badge: 'PYTHON · ISOLATED PROCESSES (R3)',
+        title: 'Strategies & Local Scripts',
+        summary: 'User-authored Python strategies run in separate child processes with scoped local API tokens, per-strategy limits, and mandatory paper runs before live promotion.',
+        bullets: [
+          'Same strategy code moves from DuckDB backtest → paper trading → live without rewrites.',
+          'Every automated order tagged with strategy ID, version fingerprint, and signal.',
+          'Hard-blocked from ever routing through Kite CLI (ACT-12).',
+          'After restart, stays paused until reconciliation finishes and user approves resume.'
+        ],
+        chips: ['STR-1..9', 'SEC-5', 'ACT-8', 'ACT-12']
+      },
+      market: {
+        badge: 'RUST · STREAMING HUB',
+        title: 'Market Data Hub',
+        summary: 'Manages WebSocket subscriptions (up to 3 connections × 3,000 instruments), daily instrument master refresh, local option Greeks, and live feed staleness detection.',
+        bullets: [
+          'Refreshes instrument master daily and flags lot-size, tick-size, or expiry changes.',
+          'Flags any liquid instrument as stale after 5s without updates during market hours (ACT-4).',
+          'Replaces REST polling (capped at 1 quote/s) with streaming ticks and 5-level depth.',
+          'Feeds real-time ticks to Parquet writers and UI/CLI subscribers.'
+        ],
+        chips: ['MKT-1..5', 'NFR-3', 'NFR-7', 'ACT-4']
+      },
+      oms: {
+        badge: 'RUST · 10-STATE FSM (ADR-07)',
+        title: 'Order Manager',
+        summary: 'Owns the 10-state order lifecycle (with first-class PartiallyFilled and PartiallyCancelled states), write-before-send SQLite persistence, unique client correlation tags, and continuous reconciliation with Zerodha.',
+        bullets: [
+          'Persists every Draft order to SQLite before network submission (INT-1).',
+          'Matches Unknown/timed-out orders by unique client_tag for 30s—never auto-resends (ACT-1).',
+          'Imports orders placed in Kite mobile/web as EXTERNAL and includes them in risk totals (ACT-9).',
+          'Deduplicates fills and recalculates open quantity before every exit (INT-5, INT-7).'
+        ],
+        chips: ['INT-1..7', 'ACT-1', 'ACT-5', 'ACT-9']
+      },
+      risk: {
+        badge: 'RUST · FAIL-CLOSED',
+        title: 'Fail-Closed Risk Gate',
+        summary: 'Every order from UI, CLI, baskets, alerts, or Python strategies must pass synchronous pre-trade evaluation here. If the gate cannot run, all new risk-increasing orders stop immediately.',
+        bullets: [
+          'Evaluates 11 configurable rules (RSK-1..11) and logs every decision to SQLite.',
+          'Tightening limits applies immediately; loosening takes effect the next trading day.',
+          'Enforces 8 orders/sec aggregate cap with exit-first priority queue.',
+          'Owns persistent Halt and two-phase Flatten controls.'
+        ],
+        chips: ['RSK-1..11', 'STP-1..6', 'ACT-3', 'ACT-11', 'ACT-12']
+      },
+      ledger: {
+        badge: 'SQLITE · WAL + SHA-256',
+        title: 'SQLite Ledger & Audit Log',
+        summary: 'Local transactional database storing accounts, versioned instruments, orders, fills, position snapshots, risk decisions, and an append-only tamper-evident audit trail.',
+        bullets: [
+          'Zero external DB server to operate; encrypted at rest when hosted on a server in R3.',
+          'Fixed-precision decimal strings for all prices/charges; UTC timestamps everywhere.',
+          'Append-only hash-chained audit_log detects any post-hoc tampering.',
+          'Proposed 8-year retention with daily automated backups and restore drills.'
+        ],
+        chips: ['INT-1', 'SEC-3', 'SEC-7', 'NFR-6']
+      },
+      parquet: {
+        badge: 'PARQUET + EMBEDDED DUCKDB',
+        title: 'Tick & Candle Historical Store',
+        summary: 'Columnar local archive for streamed ticks (30-day default retention) and OHLCV historical candles queried directly via embedded DuckDB.',
+        bullets: [
+          'Queues, caches, and resumes historical candle downloads within Zerodha’s 3 req/s cap.',
+          'Powers fast multi-timeframe charts (1m–1M) and R3 backtests with zero cloud dependency.',
+          'Supports R4 variable-speed market session replay with paper execution.'
+        ],
+        chips: ['CHT-1', 'CHT-7', 'STR-4']
+      },
+      keychain: {
+        badge: 'OS SECURE STORE',
+        title: 'Credential & Session Vault',
+        summary: 'Stores Zerodha API secrets and daily access tokens solely inside macOS Keychain, Windows DPAPI, or Linux Secret Service—never in config files, logs, or UI memory.',
+        bullets: [
+          'Never prompts for or stores Zerodha login passwords or 2FA codes (ACC-1).',
+          'Tracks daily ~06:00 IST token expiry and gates strategies until morning sign-in completes.',
+          'Pairs with idle trading lock and OS biometric unlock (SEC-2).'
+        ],
+        chips: ['ACC-1..2', 'SEC-1..2', 'CLI-7', 'ACT-8']
+      },
+      paper: {
+        badge: 'BROKER ADAPTER · R1 DEFAULT',
+        title: 'Paper Trading Engine',
+        summary: 'Implements the exact same BrokerAdapter interface as Kite Connect, simulating fills against live market prices with realistic charges, slippage, partial fills, and rejections.',
+        bullets: [
+          'Guarantees zero network order calls to Zerodha while in Paper mode.',
+          'Exercises the full Risk Gate, ledger, reconciliation, CLI, and UI flows before R2.',
+          'Mandatory proving ground before any R3 strategy version can trade live (STR-6).'
+        ],
+        chips: ['STR-1', 'STR-6', 'ACC-6']
+      },
+      kiteconnect: {
+        badge: 'BROKER ADAPTER · PRIMARY LIVE',
+        title: 'Kite Connect Adapter',
+        summary: 'Primary production connection to Zerodha for live WebSocket market data, streaming order postbacks, historical candles, and live order execution (R2+).',
+        bullets: [
+          'Verifies registered static IP match before enabling live orders (ACT-10).',
+          'Sets non-zero market protection on every market order automatically.',
+          'Uses exponential backoff reconnect followed by full order/position reconciliation.',
+          'Encapsulates all Zerodha-specific schemas so other brokers can be added later.'
+        ],
+        chips: ['ACC-3', 'ACT-10', 'ORD-1..14']
+      },
+      kitecli: {
+        badge: 'BROKER ADAPTER · OPTIONAL FALLBACK',
+        title: 'Kite CLI Adapter (Manual Only)',
+        summary: 'Optional secondary adapter wrapping Zerodha’s official kite --json CLI for account reads, diagnostics, and user-confirmed manual fallback when Kite Connect is unavailable.',
+        bullets: [
+          'Checks installed kite CLI version against compatibility matrix before use.',
+          'Reuses the single active Kite CLI session; never reads its credential files.',
+          'Manual fallback orders still pass the Risk Gate and log into SQLite.',
+          'Hard-blocked for strategies, schedules, and alert rules (ACT-12).'
+        ],
+        chips: ['ACT-12', 'CLI-7']
+      }
+    };
+
+    const nodes = document.querySelectorAll('.node-box');
+    const insBadge = document.getElementById('insBadge');
+    const insTitle = document.getElementById('insTitle');
+    const insSummary = document.getElementById('insSummary');
+    const insBullets = document.getElementById('insBullets');
+    const insChips = document.getElementById('insChips');
+
+    nodes.forEach(node => {
+      node.addEventListener('click', () => {
+        nodes.forEach(n => n.classList.remove('active'));
+        node.classList.add('active');
+        const info = nodeInfo[node.dataset.node];
+        if (!info) return;
+        insBadge.textContent = info.badge;
+        insTitle.textContent = info.title;
+        insSummary.textContent = info.summary;
+        insBullets.innerHTML = info.bullets.map(b => `<li>${b}</li>`).join('');
+        insChips.innerHTML = info.chips.map(c => `<span class="chip">${c}</span>`).join('');
+      });
+    });
+
+    // Interactive FSM Scenario Simulator & Clickable State Matrix
+    const allStates = ['s-draft','s-risk','s-sub','s-ack','s-part','s-fill','s-pcanc','s-blk','s-unk','s-not','s-ext'];
+    const allEdges = [
+      'e-draft-risk','e-risk-sub','e-sub-ack','e-sub-ws','e-ack-part','e-part-fill','e-ack-fill','e-ack-pcanc',
+      'e-draft-not','e-risk-blk','e-sub-cancel','e-sub-unk','e-sub-not',
+      'e-unk-esc','e-unk-ack','e-unk-fill','e-unk-not','e-ack-not','e-part-pcanc',
+      'e-ack-mod','e-part-loop','e-ext-ack'
+    ];
+    const scenarios = {
+      all: {
+        states: allStates,
+        edges: allEdges,
+        rows: null,
+        text: '<strong>All 10 States + In-Flight Overlays &amp; 24 Transitions (ADR-07..13):</strong> Live <code>PartiallyFilled</code> separated from terminal <code>Filled</code> &amp; <code>PartiallyCancelled</code>, <code>PendingReplace</code>/<code>PendingCancel</code> overlays with <code>Flatten</code> barrier, non-terminal escalated <code>Unknown</code>, monotonic WS correlation, and 3-tier Kite <code>tag</code> reconciliation.'
+      },
+      ws_race: {
+        states: ['s-draft', 's-risk', 's-sub', 's-ack', 's-fill', 's-pcanc'],
+        edges: ['e-draft-risk', 'e-risk-sub', 'e-sub-ws', 'e-sub-ack', 'e-ack-pcanc'],
+        rows: ['e-sub-ws', 'e-sub-ack', 'e-ack-pcanc'],
+        text: '<strong>WS Beats HTTP ACK &amp; IOC Partial Cancel (ADR-12):</strong> On fast NSE market orders, Kite’s WS postback (<code>COMPLETE</code>) often arrives <em>before</em> HTTP <code>POST /orders</code> returns <code>broker_order_id</code>. Correlating by 20-char <code>client_tag</code> lets <code>Submitting</code> jump straight to <code>Filled</code>, while monotonic state rank ignores the late HTTP 200. IOC partial fills also transition directly via <code>Acknowledged → PartiallyCancelled</code>.'
+      },
+      inflight_cancel: {
+        states: ['s-draft', 's-risk', 's-sub', 's-unk', 's-ack', 's-not', 's-part', 's-pcanc'],
+        edges: ['e-draft-risk', 'e-risk-sub', 'e-sub-cancel', 'e-sub-ack', 'e-sub-unk', 'e-unk-ack', 'e-ack-not', 'e-part-pcanc'],
+        rows: ['e-risk-sub', 'e-sub-cancel', 'e-sub-ack', 'e-unk-ack', 'e-ack-not', 'e-part-pcanc'],
+        text: '<strong>In-Flight Cancel Latch (ADR-08):</strong> Cancel arrives while order is still in <code>Submitting</code> or <code>Unknown</code> (no <code>broker_order_id</code> yet). <code>om-core</code> persists <code>cancel_requested = true</code> in SQLite and automatically fires <code>DELETE /orders</code> the millisecond ACK, WS postback, or Tier-1 tag match lands.'
+      },
+      rebuild: {
+        states: ['s-ext', 's-sub', 's-unk', 's-ack', 's-part', 's-fill', 's-pcanc', 's-not'],
+        edges: ['e-sub-unk', 'e-ext-ack', 'e-unk-ack', 'e-unk-fill', 'e-unk-not', 'e-ack-part', 'e-ack-fill', 'e-part-pcanc'],
+        rows: ['e-sub-unk', 'e-ext-ack', 'e-unk-ack', 'e-unk-fill', 'e-unk-not', 'e-sub-cancel'],
+        text: '<strong>WS-Buffer-First Cold Rebuild (ADR-09 &amp; ADR-13):</strong> Boots locked in <code>RECONCILING</code>, promotes persisted <code>Submitting</code> → <code>Unknown</code>, connects &amp; buffers WS postbacks <strong>before</strong> fetching REST snapshots, runs tag-first matching before classifying <code>EXTERNAL</code>, replays latched cancels, and forces <code>HALTED</code> on any mismatch or empty DB.'
+      },
+      happy: {
+        states: ['s-draft', 's-risk', 's-sub', 's-ack', 's-fill'],
+        edges: ['e-draft-risk', 'e-risk-sub', 'e-sub-ack', 'e-ack-fill'],
+        rows: ['e-init-draft', 'e-draft-risk', 'e-risk-sub', 'e-sub-ack', 'e-ack-fill'],
+        text: '<strong>Single Full Fill:</strong> Written to SQLite as <code>Draft</code> with 20-char <code>client_tag</code>, passes <code>RiskCheck</code> + dequeue re-check in &lt;50ms, persists <code>Submitting</code> pre-HTTP, binds <code>broker_order_id</code>, and executes 100% into terminal <code>Filled</code>.'
+      },
+      partial_cancel: {
+        states: ['s-draft', 's-risk', 's-sub', 's-ack', 's-part', 's-pcanc'],
+        edges: ['e-draft-risk', 'e-risk-sub', 'e-sub-ack', 'e-ack-part', 'e-part-pcanc'],
+        rows: ['e-draft-risk', 'e-risk-sub', 'e-sub-ack', 'e-ack-part', 'e-part-pcanc'],
+        text: '<strong>Partial Fill → Cancel Remainder (ADR-07):</strong> After partial execution enters live <code>PartiallyFilled</code>, user cancel, <code>Halt</code>, or IOC/Day expiry cancels the remainder into terminal <code>PartiallyCancelled</code>—preserving executed fills &amp; position while releasing unused margin and unblocking <code>Flatten</code>.'
+      },
+      modify: {
+        states: ['s-draft', 's-risk', 's-sub', 's-ack', 's-part', 's-fill'],
+        edges: ['e-draft-risk', 'e-risk-sub', 'e-sub-ack', 'e-ack-mod', 'e-ack-part', 'e-part-loop', 'e-part-fill'],
+        rows: ['e-ack-mod', 'e-ack-part', 'e-part-loop', 'e-part-fill'],
+        text: '<strong>PendingReplace &amp; PendingCancel Overlays (ADR-11):</strong> Modifying reserves <code>max(old, new)</code> exposure (<code>mod_count &lt; 25</code>, warn 20); if exchange rejects modify, the <strong>old</strong> order stays live. Cancelling sets <code>PendingCancel</code> and blocks duplicate ops; <code>Flatten</code> barrier-waits until terminal.'
+      },
+      blocked: {
+        states: ['s-draft', 's-risk', 's-blk'],
+        edges: ['e-draft-risk', 'e-risk-blk'],
+        rows: ['e-init-draft', 'e-draft-risk', 'e-risk-blk'],
+        text: '<strong>Risk / Dequeue Blocked (Exit Code 3):</strong> Fails <code>RSK-1..11</code>, hits active Halt, attempts Kite CLI from a strategy (<code>ACT-12</code>), or fails <strong>dequeue re-check / queue TTL</strong> (or gets purged on Halt while queued). Zero network I/O.'
+      },
+      unknown_match: {
+        states: ['s-draft', 's-risk', 's-sub', 's-unk', 's-ack', 's-fill'],
+        edges: ['e-draft-risk', 'e-risk-sub', 'e-sub-unk', 'e-unk-ack', 'e-ack-fill'],
+        rows: ['e-risk-sub', 'e-sub-unk', 'e-unk-ack', 'e-ack-fill'],
+        text: '<strong>Lost Reply → Tier-1 Exact Tag Match (ADR-10):</strong> HTTP reply drops, so <code>om-core</code> reconciles via WS + <code>GET /orders</code> using the unique 20-char <code>client_tag</code>. Single exact match deterministically binds <code>broker_order_id</code> and promotes monotonically.'
+      },
+      unknown_timeout: {
+        states: ['s-draft', 's-risk', 's-sub', 's-unk', 's-not'],
+        edges: ['e-draft-risk', 'e-risk-sub', 'e-sub-unk', 'e-unk-esc', 'e-unk-not'],
+        rows: ['e-risk-sub', 'e-sub-unk', 'e-unk-esc', 'e-unk-not'],
+        text: '<strong>Lost Reply → 30s Escalated Hold (NON-TERMINAL · ADR-10):</strong> At 30s unmatched, <code>Unknown</code> does <strong>NOT</strong> falsely close to <code>NotFilled</code> (09:15 IST queues can lag &gt;30s). It stays non-terminal in <code>Unknown (Escalated · Symbol Held)</code>, surfaces any Tier-3 tuple candidates for manual review only, and only reaches <code>NotFilled</code> on broker reject match or explicit operator/EOD resolution.'
+      },
+      rejected: {
+        states: ['s-draft', 's-risk', 's-sub', 's-ack', 's-not'],
+        edges: ['e-draft-risk', 'e-risk-sub', 'e-sub-not', 'e-sub-ack', 'e-ack-not', 'e-draft-not'],
+        rows: ['e-draft-not', 'e-sub-not', 'e-ack-not'],
+        text: '<strong>Reject / Cancel with 0 Fills (Exit Code 4 · ORD-13):</strong> Terminal <code>NotFilled</code> is strictly for zero-fill outcomes: discarded <code>Draft</code>, synchronous <code>4xx</code> reject on <code>Submitting</code>, or exchange reject / confirmed cancel / Halt / IOC expiry on <code>Acknowledged</code>.'
+      }
+    };
+
+    const fsmCaption = document.getElementById('fsmCaption');
+    const matrixNote = document.getElementById('matrixFilterNote');
+    const matrixRows = document.querySelectorAll('#transitionMatrix tbody tr');
+
+    function resetEdgeStyles() {
+      allEdges.forEach(id => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const isExt = id === 'e-ext-ack';
+        const isPcanc = id === 'e-part-pcanc' || id === 'e-ack-pcanc';
+        const isRed = id === 'e-sub-cancel' || id === 'e-unk-esc';
+        const isWs = id === 'e-sub-ws';
+        el.style.opacity = '1';
+        el.setAttribute('stroke', isExt ? '#a78bfa' : isPcanc ? '#fbbf24' : isRed ? '#f87171' : isWs ? '#34d399' : '#64748b');
+        el.setAttribute('stroke-width', id === 'e-part-pcanc' ? '2.2' : '1.8');
+        el.setAttribute('marker-end', isExt ? 'url(#fsmArrPurp)' : isPcanc ? 'url(#fsmArrAmb)' : isRed ? 'url(#fsmArrRed)' : isWs ? 'url(#fsmArrGrn)' : 'url(#fsmArr)');
+      });
+    }
+
+    function applyScenario(key) {
+      const sc = scenarios[key];
+      allStates.forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.style.opacity = sc.states.includes(id) ? '1' : '0.22';
+      });
+      if (key === 'all') {
+        resetEdgeStyles();
+        matrixRows.forEach(r => { r.classList.remove('row-hi', 'row-hidden'); });
+        matrixNote.textContent = 'Showing all 24 transitions — click a scenario pill or state box to filter';
+      } else {
+        allEdges.forEach(id => {
+          const el = document.getElementById(id);
+          if (!el) return;
+          const on = sc.edges.includes(id);
+          el.style.opacity = on ? '1' : '0.15';
+          el.setAttribute('stroke', on ? '#38bdf8' : '#64748b');
+          el.setAttribute('stroke-width', on ? '2.8' : '1.6');
+          el.setAttribute('marker-end', on ? 'url(#fsmArrHi)' : 'url(#fsmArr)');
+        });
+        let matched = 0;
+        matrixRows.forEach(r => {
+          const on = sc.rows.includes(r.dataset.edge);
+          r.classList.toggle('row-hi', on);
+          r.classList.toggle('row-hidden', false);
+          if (on) matched++;
+        });
+        matrixNote.textContent = `Highlighting ${matched} transitions for this scenario`;
+      }
+      fsmCaption.innerHTML = sc.text;
+    }
+
+    document.querySelectorAll('#fsmPills .pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#fsmPills .pill').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        applyScenario(btn.dataset.scenario);
+      });
+    });
+
+    // Clicking any state box filters the transition matrix to incoming + outgoing transitions for that state
+    document.querySelectorAll('.fsm-state-box').forEach(box => {
+      box.addEventListener('click', () => {
+        const st = box.dataset.state;
+        document.querySelectorAll('#fsmPills .pill').forEach(b => b.classList.remove('active'));
+        allStates.forEach(id => {
+          const el = document.getElementById(id);
+          if (el) el.style.opacity = el === box ? '1' : '0.45';
+        });
+        resetEdgeStyles();
+        let count = 0;
+        const activeEdges = new Set();
+        matrixRows.forEach(r => {
+          const match = r.dataset.from === st || r.dataset.to === st;
+          r.classList.toggle('row-hi', match);
+          r.classList.toggle('row-hidden', !match);
+          if (match) {
+            count++;
+            if (r.dataset.edge) activeEdges.add(r.dataset.edge);
+          }
+        });
+        allEdges.forEach(id => {
+          const el = document.getElementById(id);
+          if (!el) return;
+          const on = activeEdges.has(id);
+          el.style.opacity = on ? '1' : '0.16';
+          if (on) {
+            el.setAttribute('stroke', '#38bdf8');
+            el.setAttribute('stroke-width', '2.8');
+            el.setAttribute('marker-end', 'url(#fsmArrHi)');
+          }
+        });
+        fsmCaption.innerHTML = `<strong>State Focus — ${st}:</strong> Showing all ${count} incoming and outgoing transitions involving <code>${st}</code>. Click <em>All Transitions</em> to reset.`;
+        matrixNote.textContent = `Filtered to ${count} transitions involving ${st}`;
+      });
+    });
+
+    applyScenario('all');
+
+    // Risk filters
+    document.querySelectorAll('#riskFilters .pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#riskFilters .pill').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        const filter = btn.dataset.filter;
+        document.querySelectorAll('#riskGrid .risk-card').forEach(card => {
+          card.classList.toggle('hidden', filter !== 'all' && card.dataset.kind !== filter);
+        });
+      });
+    });
+  </script>
+</body>
+</html>
