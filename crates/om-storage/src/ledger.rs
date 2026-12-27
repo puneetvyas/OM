@@ -31,6 +31,12 @@ pub enum StorageError {
     FillOrderMismatch(String),
     #[error("sum of fills ({fills_sum}) exceeds order.filled_quantity ({order_filled})")]
     FillQuantityExceedsOrder { fills_sum: u64, order_filled: u64 },
+    #[error("conflicting duplicate fill for ({broker_order_id}, {broker_trade_id}): {detail}")]
+    ConflictingDuplicateFill {
+        broker_order_id: String,
+        broker_trade_id: String,
+        detail: String,
+    },
     #[error("audit integrity check failed: {0}")]
     AuditIntegrity(String),
     #[error("audit anchor persistence failed: {0}")]
@@ -109,6 +115,8 @@ pub struct Ledger {
     audit_anchor: Option<Box<dyn AuditAnchorStore>>,
     /// Tracks whether an anchor has ever been persisted (prevents deleted anchor auto-recovery).
     anchor_ever_persisted: bool,
+    /// Expected `(seq, entry_hash)` of the `audit_log` head verified inside every write tx (R4-3).
+    expected_head: Option<(i64, String)>,
 }
 
 impl Ledger {
@@ -135,11 +143,14 @@ impl Ledger {
         .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
 
         let anchor_ever_persisted = existing_anchor.is_some() || verification.entries_checked > 0;
+        let expected_head = (verification.latest_seq > 0)
+            .then_some((verification.latest_seq, verification.latest_hash));
         Ok(Self {
             conn,
             audit_hmac_key,
             audit_anchor: Some(audit_anchor),
             anchor_ever_persisted,
+            expected_head,
         })
     }
 
@@ -163,7 +174,7 @@ impl Ledger {
                 "cannot run missing-anchor recovery: an anchor already exists".into(),
             ));
         }
-        audit::verify_chain(
+        let verification = audit::verify_chain(
             &conn,
             audit_hmac_key.expose_secret().as_bytes(),
             false,
@@ -182,11 +193,14 @@ impl Ledger {
                 .save_anchor(&signed)
                 .map_err(StorageError::Anchor)?;
         }
+        let expected_head = (verification.latest_seq > 0)
+            .then_some((verification.latest_seq, verification.latest_hash));
         Ok(Self {
             conn,
             audit_hmac_key,
             audit_anchor: Some(audit_anchor),
             anchor_ever_persisted: true,
+            expected_head,
         })
     }
 
@@ -202,6 +216,7 @@ impl Ledger {
             audit_hmac_key,
             audit_anchor,
             anchor_ever_persisted: false,
+            expected_head: None,
         })
     }
 
@@ -316,14 +331,17 @@ impl Ledger {
             "bod_capital": acc.bod_capital.to_string(),
         })
         .to_string();
-        let entry = audit::append_entry(
+        let entry = audit::append_entry_checked(
             &tx,
             key.expose_secret().as_bytes(),
+            self.expected_head.as_ref().map(|(s, h)| (*s, h.as_str())),
             "ACCOUNT_UPSERT",
             &payload,
             acc.updated_utc,
-        )?;
+        )
+        .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
         tx.commit()?;
+        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
         Ok(self.persist_anchor_nonfatal(&entry))
     }
 
@@ -350,14 +368,17 @@ impl Ledger {
             "reason": reason,
         })
         .to_string();
-        let entry = audit::append_entry(
+        let entry = audit::append_entry_checked(
             &tx,
             key.expose_secret().as_bytes(),
+            self.expected_head.as_ref().map(|(s, h)| (*s, h.as_str())),
             if halted { "RISK_HALT" } else { "RISK_RESUME" },
             &payload,
             now_utc,
-        )?;
+        )
+        .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
         tx.commit()?;
+        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
         Ok(self.persist_anchor_nonfatal(&entry))
     }
 
@@ -391,26 +412,25 @@ impl Ledger {
         let new_version =
             persist_order_in_tx(&tx, order, from_state, event_label, detail_json, now_utc)?;
         let audit_payload = build_order_audit_payload(order, from_state, event_label, new_version);
-        let entry = audit::append_entry(
+        let entry = audit::append_entry_checked(
             &tx,
             key.expose_secret().as_bytes(),
+            self.expected_head.as_ref().map(|(s, h)| (*s, h.as_str())),
             "ORDER_TRANSITION",
             &audit_payload,
             now_utc,
-        )?;
+        )
+        .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
         tx.commit()?;
         order.version = new_version;
+        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
         Ok(self.persist_anchor_nonfatal(&entry))
     }
 
     /// Atomically cross-checks `fill` vs. `order` (`internal_id`, `broker_order_id`, `qty > 0`),
-    /// inserts the deduplicated fill, checks `SUM(fills.qty)` against `order.filled_quantity`,
-    /// updates `orders` with optimistic `version`, and seals `audit_log` inside ONE SQLite transaction.
-    ///
-    /// - `SUM(fills.qty) > order.filled_quantity`: rolls back and returns `Err(FillQuantityExceedsOrder)`.
-    /// - `SUM(fills.qty) < order.filled_quantity`: commits and returns `FillCompleteness::Incomplete { missing }`
-    ///   (normal when Kite reports cumulative `filled_quantity` ahead of individual `GET /trades` arrivals).
-    /// - `SUM(fills.qty) == order.filled_quantity`: commits and returns `FillCompleteness::Complete`.
+    /// inserts the deduplicated fill (verifying exact match on conflict — R4-1), checks `SUM(fills.qty)`
+    /// against `order.filled_quantity`, updates `orders` with optimistic `version`, and seals `audit_log`
+    /// with active-session head continuity (R4-3) inside ONE SQLite transaction.
     pub fn record_fill_and_order_transition(
         &mut self,
         order: &mut Order,
@@ -460,8 +480,31 @@ impl Ledger {
             ],
         )?;
         if changed == 0 {
+            // R4-1: Compare incoming fill against persisted record; ignore ONLY exact duplicates!
+            let (persisted_internal_id, persisted_qty, persisted_price): (String, i64, String) = tx
+                .query_row(
+                    "SELECT internal_id, qty, price_dec FROM fills
+                     WHERE broker_order_id = ?1 AND broker_trade_id = ?2",
+                    params![fill.broker_order_id, fill.broker_trade_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?;
+            let incoming_internal_id = fill.internal_id.to_string();
+            let incoming_price = fill.price.to_string();
             tx.rollback()?;
-            return Ok(FillWriteOutcome::DuplicateIgnored);
+            if persisted_internal_id == incoming_internal_id
+                && persisted_qty == fill.qty as i64
+                && persisted_price == incoming_price
+            {
+                return Ok(FillWriteOutcome::DuplicateIgnored);
+            }
+            return Err(StorageError::ConflictingDuplicateFill {
+                broker_order_id: fill.broker_order_id.clone(),
+                broker_trade_id: fill.broker_trade_id.clone(),
+                detail: format!(
+                    "persisted(order={persisted_internal_id}, qty={persisted_qty}, price={persisted_price}) != incoming(order={incoming_internal_id}, qty={}, price={incoming_price})",
+                    fill.qty
+                ),
+            });
         }
 
         let fills_sum = tx.query_row(
@@ -494,19 +537,29 @@ impl Ledger {
             now_utc,
         )?;
         let fill_payload = serde_json::to_string(fill)?;
-        audit::append_entry(
+        let fill_entry = audit::append_entry_checked(
             &tx,
             key_bytes,
+            self.expected_head.as_ref().map(|(s, h)| (*s, h.as_str())),
             "FILL_RECORDED",
             &fill_payload,
             fill.filled_utc,
-        )?;
+        )
+        .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
         let audit_payload =
             build_order_audit_payload(order, Some(from_state), event_label, new_version);
-        let entry =
-            audit::append_entry(&tx, key_bytes, "ORDER_TRANSITION", &audit_payload, now_utc)?;
+        let entry = audit::append_entry_checked(
+            &tx,
+            key_bytes,
+            Some((fill_entry.seq, fill_entry.entry_hash.as_str())),
+            "ORDER_TRANSITION",
+            &audit_payload,
+            now_utc,
+        )
+        .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
         tx.commit()?;
         order.version = new_version;
+        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
         let write = self.persist_anchor_nonfatal(&entry);
         Ok(FillWriteOutcome::Applied {
             write,
@@ -561,6 +614,7 @@ impl Ledger {
                 ids.push(r?);
             }
         }
+        let mut running_head = self.expected_head.clone();
         let mut last_entry: Option<audit::AuditEntry> = None;
         for id in &ids {
             tx.execute(
@@ -574,15 +628,22 @@ impl Ledger {
             )?;
             let payload =
                 serde_json::json!({"internal_id": id, "reason": "crash_boot_promote"}).to_string();
-            last_entry = Some(audit::append_entry(
+            let entry = audit::append_entry_checked(
                 &tx,
                 key_bytes,
+                running_head.as_ref().map(|(s, h)| (*s, h.as_str())),
                 "BOOT_PROMOTE_UNKNOWN",
                 &payload,
                 now_utc,
-            )?);
+            )
+            .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
+            running_head = Some((entry.seq, entry.entry_hash.clone()));
+            last_entry = Some(entry);
         }
         tx.commit()?;
+        if let Some(head) = running_head {
+            self.expected_head = Some(head);
+        }
         let outcome = match last_entry {
             Some(entry) => self.persist_anchor_nonfatal(&entry),
             None => WriteOutcome::Committed,
@@ -610,14 +671,17 @@ impl Ledger {
             ],
         )?;
         let payload = serde_json::to_string(dec)?;
-        let entry = audit::append_entry(
+        let entry = audit::append_entry_checked(
             &tx,
             key.expose_secret().as_bytes(),
+            self.expected_head.as_ref().map(|(s, h)| (*s, h.as_str())),
             "RISK_DECISION",
             &payload,
             dec.decided_utc,
-        )?;
+        )
+        .map_err(|e| StorageError::AuditIntegrity(e.to_string()))?;
         tx.commit()?;
+        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
         Ok(self.persist_anchor_nonfatal(&entry))
     }
 
@@ -1190,7 +1254,7 @@ mod tests {
             }
         );
 
-        // Duplicate replay ignored
+        // Duplicate replay with identical qty & price is ignored
         assert_eq!(
             ledger
                 .record_fill_and_order_transition(
@@ -1204,6 +1268,34 @@ mod tests {
                 .unwrap(),
             FillWriteOutcome::DuplicateIgnored
         );
+
+        // R4-1: Conflicting duplicate trade_id (different price or qty) MUST return ConflictingDuplicateFill!
+        let mut t2_bad_price = t2.clone();
+        t2_bad_price.price = Price::from_str_exact("1505.00").unwrap();
+        assert!(matches!(
+            ledger.record_fill_and_order_transition(
+                &mut o1,
+                OrderState::Filled,
+                "Fill60ConflictPrice",
+                "{}",
+                &t2_bad_price,
+                now
+            ),
+            Err(StorageError::ConflictingDuplicateFill { .. })
+        ));
+        let mut t2_bad_qty = t2.clone();
+        t2_bad_qty.qty = 55;
+        assert!(matches!(
+            ledger.record_fill_and_order_transition(
+                &mut o1,
+                OrderState::Filled,
+                "Fill60ConflictQty",
+                "{}",
+                &t2_bad_qty,
+                now
+            ),
+            Err(StorageError::ConflictingDuplicateFill { .. })
+        ));
 
         // Over-fill (sum 105 > 100) MUST fail & roll back!
         let t_over = FillRecord {
@@ -1340,7 +1432,7 @@ mod tests {
                 .set_account_halted("puneet-main", false, Some("clear"), now)
                 .unwrap();
 
-            // Mid-session truncation: delete rows 2..=3 -> BOTH verify AND sync_anchor MUST fail!
+            // Mid-session truncation: delete rows 2..=3 -> verify, sync_anchor, AND ordinary writes MUST fail closed (R4-3)!
             ledger
                 .connection()
                 .execute("DELETE FROM audit_log WHERE seq >= 2", [])
@@ -1350,6 +1442,17 @@ mod tests {
                 ledger.sync_anchor(),
                 Err(StorageError::AuditIntegrity(_))
             ));
+            // Ordinary write MUST fail closed, roll back, and NOT overwrite the external anchor!
+            assert!(matches!(
+                ledger.set_account_halted("puneet-main", true, Some("after trunc"), now),
+                Err(StorageError::AuditIntegrity(_))
+            ));
+            assert!(!ledger.is_account_halted("puneet-main").unwrap());
+            let untouched_anchor = FileAuditAnchor::new(&anchor_path)
+                .load_anchor()
+                .unwrap()
+                .unwrap();
+            assert_eq!(untouched_anchor.seq, 3);
         }
 
         // 2) Reopening the truncated DB MUST FAIL BEFORE ANY WRITE (cannot overwrite anchor)!

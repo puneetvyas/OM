@@ -3,8 +3,9 @@
 - **Phase:** 1A — Workspace, Domain FSM, SQLite Ledger & OS Keychain (`INT-1..2`, `SEC-1`, `SEC-7`)
 - **Baseline Commit:** `e3832a4` (`phase-1a: baseline om-domain and om-storage before review fixes`)
 - **Round 1 + 2 Commit:** `e61b949` (`phase-1a: apply round 1 and round 2 review fixes`)
+- **Round 3 Commit:** `1a60ade` (`phase-1a: apply round 3 review fixes`)
 - **Date:** 2026-12-27
-- **Status:** Round 1 (10 Blockers, 9 Should-Fixes), Round 2 (2 Must-Fixes, 5 Should-Fixes, 3 Minors), and Round 3 (1 Must-Fix, 1 Should-Fix, 2 Minors) all resolved & verified (`25/25` tests, `cargo fmt --check`, and `cargo clippy --all-targets -- -D warnings` clean)
+- **Status:** Rounds 1–4 all resolved & verified (`25/25` tests, `cargo fmt --check`, and `cargo clippy --all-targets -- -D warnings` clean)
 
 ---
 
@@ -93,3 +94,14 @@ cargo test --offline
 | **R3-1** | **Must Fix** | `om-storage` Ledger | Requiring `SUM(fills.qty) == order.filled_quantity` after every single fill rejected valid multi-trade orders (e.g. cumulative `100` from trades `40 + 60`, or IOC `PartiallyCancelled` `40` from trades `15 + 25`). | Rejects and rolls back only when `SUM(fills.qty) > order.filled_quantity` (`FillQuantityExceedsOrder`). When `SUM(fills.qty) < order.filled_quantity`, commits the fill and returns `FillWriteOutcome::Applied { write, fills: FillCompleteness::Incomplete { missing } }` (and `FillCompleteness::Complete` once equal). Added tests for both multi-trade cases + over-fill rollback. | `crates/om-storage/src/ledger.rs` · `round3_multi_trade_fills_for_full_and_ioc_partial_cancel_and_overfill_guard` |
 | **R3-2** | **Should Fix** | `om-storage` Ledger | Writing or calling `sync_anchor()` after tail truncation (or opening with a wrong HMAC key) re-signed the anchor and erased truncation/tampering evidence. | `Ledger::open` now verifies the full HMAC chain + signed anchor **before** returning `Ok(Ledger)` (rejecting truncation, tampering, wrong HMAC key, or missing anchor on non-empty DBs while still allowing a legitimately crash-behind anchor whose row matches). `sync_anchor()` also verifies before advancing, and missing-anchor recovery requires explicit `Ledger::operator_recover_missing_anchor`. | `crates/om-storage/src/ledger.rs` · `round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor` |
 | **R3-3** | **Minor** | Docs & Tests | Tail-truncation test had been dropped in Round 2, and `phase-1a-review.md` cited renamed tests and pre-`R2-1` row-2 behavior. | Restored explicit `DELETE FROM audit_log` truncation + reopen + wrong-key + `sync_anchor` refusal + crash-behind anchor test; synchronized every test name and row-2 description in `phase-1a-review.md`. | `crates/om-storage/src/ledger.rs`, `docs/reviews/phase-1a-review.md` |
+
+---
+
+## 6. Round 4 Review Findings & Resolutions
+
+| # | Severity | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- | --- |
+| **R4-1** | **Blocker** | `om-storage` Ledger | `INSERT OR IGNORE` treated every uniqueness conflict on `(broker_order_id, broker_trade_id)` as a harmless duplicate, silently dropping conflicting qty, price, or order association. | On conflict (`changed == 0`), queries the persisted `(internal_id, qty, price_dec)` inside the transaction; returns `FillWriteOutcome::DuplicateIgnored` only on exact match and `Err(StorageError::ConflictingDuplicateFill)` on any mismatch. | `crates/om-storage/src/ledger.rs` · `round3_multi_trade_fills_for_full_and_ioc_partial_cancel_and_overfill_guard` |
+| **R4-2** | **Blocker** | `om-domain` Order FSM | `100 → PendingReplace(120) → ClosedPartialCancelled(110)` cleared `in_flight` while leaving `quantity = 100`, violating `filled_quantity <= quantity`. | Reconciles `self.quantity = max_qty` whenever `cumulative_filled > self.quantity` before clearing `in_flight` in `ClosedPartialCancelled`. Added regression test. | `crates/om-domain/src/order.rs` · `blocker_3_fills_racing_with_qty_increase_replace` |
+| **R4-3** | **Should Fix** | `om-storage` Audit Log | During an active session, ordinary writes could still append and advance the external anchor without verifying that the DB head matched the expected head. | Tracked `expected_head: Option<(i64, String)>` on `Ledger` and replaced `append_entry` with `audit::append_entry_checked`, verifying `(seq, entry_hash)` continuity inside every write transaction and failing closed (rolling back without touching the anchor) on divergence. | `crates/om-storage/src/audit.rs`, `ledger.rs` · `round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor` |
+| **R4-4** | **Should Fix** | `om-domain` Order FSM | `remaining_quantity()` returned `0` for `100` filled while a `100 → 120` replacement was pending, understating open exposure by `20`. | Added explicit `Order::max_remaining_quantity()` returning `effective_max_quantity().saturating_sub(filled_quantity)` for risk consumers (0 once terminal). Added regression test. | `crates/om-domain/src/order.rs` · `blocker_3_fills_racing_with_qty_increase_replace` |

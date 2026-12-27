@@ -429,11 +429,24 @@ impl Order {
         })
     }
 
+    /// Confirmed remaining quantity against the currently acknowledged `quantity`.
+    /// For worst-case risk exposure when a qty-increase replace is in flight, use `max_remaining_quantity()`.
     pub fn remaining_quantity(&self) -> u64 {
         if self.state.is_terminal() {
             0
         } else {
             self.quantity.saturating_sub(self.filled_quantity)
+        }
+    }
+
+    /// Worst-case remaining executable quantity for risk checks (R4-4, ADR-11).
+    /// Accounts for any in-flight quantity-increase replacement (`max(qty, pending_new_qty) - filled_qty`).
+    pub fn max_remaining_quantity(&self) -> u64 {
+        if self.state.is_terminal() {
+            0
+        } else {
+            self.effective_max_quantity()
+                .saturating_sub(self.filled_quantity)
         }
     }
 
@@ -943,6 +956,11 @@ impl Order {
                     });
                 }
                 self.broker_order_id = Some(broker_order_id);
+                // R4-2: if fills exceeded original qty via an in-flight qty-increase replace,
+                // reconcile `quantity` BEFORE clearing `in_flight` so `filled_quantity <= quantity` holds!
+                if cumulative_filled > self.quantity {
+                    self.quantity = max_qty;
+                }
                 self.filled_quantity = self.filled_quantity.max(cumulative_filled);
                 self.state = OrderState::PartiallyCancelled;
                 self.in_flight.clear_all();
@@ -1384,6 +1402,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(o.state, OrderState::PartiallyFilled);
+        // R4-4: remaining_quantity() is 0 against old qty, while max_remaining_quantity() exposes the 20 at risk!
+        assert_eq!(o.remaining_quantity(), 0);
+        assert_eq!(o.max_remaining_quantity(), 20);
 
         // If replace is accepted -> qty becomes 120, remaining 20!
         let mut o_acc = o.clone();
@@ -1400,8 +1421,9 @@ mod tests {
         assert_eq!(o_acc.state, OrderState::PartiallyFilled);
         assert_eq!(o_acc.quantity, 120);
         assert_eq!(o_acc.remaining_quantity(), 20);
+        assert_eq!(o_acc.max_remaining_quantity(), 20);
 
-        // If replace is rejected -> 100/100 now promotes cleanly to terminal Filled!
+        // If replace is rejected -> 100/100 now promotes cleanly to terminal Filled (0 remaining)!
         o.apply(
             OrderEvent::ReplaceRejected {
                 reason: "already filled".into(),
@@ -1410,6 +1432,35 @@ mod tests {
         )
         .unwrap();
         assert_eq!(o.state, OrderState::Filled);
+        assert_eq!(o.max_remaining_quantity(), 0);
+
+        // R4-2: 100 -> PendingReplace(120) -> ClosedPartialCancelled(110) must reconcile quantity to 120!
+        let mut o_pc = order_in_state(OrderState::Acknowledged);
+        o_pc.apply(
+            OrderEvent::RequestReplace {
+                new_price: None,
+                new_trigger_price: None,
+                new_qty: Some(120),
+                reserved_exposure: Money::from_str_exact("180000").unwrap(),
+                max_modifications: 25,
+            },
+            now,
+        )
+        .unwrap();
+        o_pc.apply(
+            OrderEvent::ClosedPartialCancelled {
+                broker_order_id: "B-1".into(),
+                cumulative_filled: 110,
+                reason: "broker cancelled remainder".into(),
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(o_pc.state, OrderState::PartiallyCancelled);
+        assert_eq!(o_pc.quantity, 120);
+        assert_eq!(o_pc.filled_quantity, 110);
+        assert!(o_pc.filled_quantity <= o_pc.quantity);
+        assert_eq!(o_pc.max_remaining_quantity(), 0);
 
         // Case B: Fill of 110 arrives BEFORE ReplaceAccepted for 100 -> 120!
         let mut o2 = order_in_state(OrderState::Acknowledged);

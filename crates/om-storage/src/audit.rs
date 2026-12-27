@@ -140,6 +140,11 @@ pub enum AuditError {
         expected: String,
         found: String,
     },
+    #[error("active-session audit head diverged: expected {expected:?}, found {found:?}")]
+    HeadDiverged {
+        expected: Option<(i64, String)>,
+        found: Option<(i64, String)>,
+    },
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -220,14 +225,16 @@ fn compute_entry_hash(
     to_hex(hmac_sha256(hmac_key, &msg))
 }
 
-/// Appends a keyed HMAC-SHA256 hash-chained audit row (SEC-7).
-pub fn append_entry(
+/// Appends a keyed HMAC-SHA256 hash-chained audit row after verifying inside the transaction
+/// that the current DB head matches `expected_head` (fail-closed active-session continuity, R4-3).
+pub fn append_entry_checked(
     conn: &Connection,
     hmac_key: &[u8],
+    expected_head: Option<(i64, &str)>,
     event_type: &str,
     payload_json: &str,
     now_utc: DateTime<Utc>,
-) -> rusqlite::Result<AuditEntry> {
+) -> Result<AuditEntry, Box<dyn std::error::Error>> {
     let last: Option<(i64, String)> = conn
         .query_row(
             "SELECT seq, entry_hash FROM audit_log ORDER BY seq DESC LIMIT 1",
@@ -235,6 +242,20 @@ pub fn append_entry(
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
+
+    let matches = match (expected_head, &last) {
+        (None, None) => true,
+        (Some((exp_seq, exp_hash)), Some((cur_seq, cur_hash))) => {
+            exp_seq == *cur_seq && constant_time_eq(exp_hash.as_bytes(), cur_hash.as_bytes())
+        }
+        _ => false,
+    };
+    if !matches {
+        return Err(Box::new(AuditError::HeadDiverged {
+            expected: expected_head.map(|(s, h)| (s, h.to_string())),
+            found: last,
+        }));
+    }
 
     let (next_seq, prev_hash) = match last {
         Some((seq, hash)) => (seq + 1, hash),
