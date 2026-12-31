@@ -585,6 +585,8 @@ pub struct MarketCalendar {
     pub special_sessions: HashMap<(Exchange, NaiveDate), SpecialSession>,
     /// Calendar years explicitly covered by loaded circulars/entries (`R3-3`).
     pub covered_years: HashSet<i32>,
+    /// Per-exchange calendar years whose dates are provisional / pending official circular verification (`R6-2`).
+    pub provisional_exchange_years: HashSet<(Exchange, i32)>,
 }
 
 impl MarketCalendar {
@@ -620,6 +622,22 @@ impl MarketCalendar {
                 confirmed,
             },
         );
+    }
+
+    /// Marks `(exchange, year)` as provisional until verified against official exchange circulars (`R6-2`).
+    pub fn mark_exchange_year_provisional(&mut self, exchange: Exchange, year: i32) {
+        self.provisional_exchange_years.insert((exchange, year));
+    }
+
+    /// Returns all exchanges whose holiday calendar for `year` is still marked provisional (`R6-2`).
+    pub fn provisional_exchanges_for_year(&self, year: i32) -> Vec<Exchange> {
+        let mut out: Vec<Exchange> = self
+            .provisional_exchange_years
+            .iter()
+            .filter_map(|&(ex, y)| (y == year).then_some(ex))
+            .collect();
+        out.sort_by_key(|e| e.to_string());
+        out
     }
 
     /// Returns `true` iff this calendar contains holiday/circular coverage for `year` (R3-3).
@@ -677,9 +695,16 @@ impl MarketCalendar {
             confirmed: bool,
         }
         #[derive(serde::Deserialize)]
+        struct ProvisionalCalendarEntry {
+            exchange: String,
+            year: i32,
+        }
+        #[derive(serde::Deserialize)]
         struct HolidayFile {
             #[serde(default)]
             meta: MetaSection,
+            #[serde(default)]
+            provisional_calendars: Vec<ProvisionalCalendarEntry>,
             #[serde(default)]
             holidays: Vec<HolidayEntry>,
             #[serde(default)]
@@ -691,6 +716,10 @@ impl MarketCalendar {
         let mut cal = Self::default();
         for y in parsed.meta.covered_years {
             cal.covered_years.insert(y);
+        }
+        for p in parsed.provisional_calendars {
+            let ex = parse_exchange_str(&p.exchange)?;
+            cal.mark_exchange_year_provisional(ex, p.year);
         }
 
         for h in parsed.holidays {
@@ -928,13 +957,17 @@ impl StalenessTracker {
         self.tokens.get(&token).and_then(|t| t.last_tick_utc)
     }
 
-    /// Monotonic heartbeat health check immune to wall-clock adjustments (`R5-3`).
-    pub fn is_feed_healthy_mono(&self, now_mono: Instant) -> bool {
-        self.last_feed_activity_mono.is_some_and(|last| {
+    /// Dual-clock heartbeat health check (`R5-3`, `R6-1`): requires BOTH monotonic `Instant` AND
+    /// wall-clock UTC elapsed durations to be within `0..=feed_heartbeat_timeout`.
+    /// Prevents false healthy readings after macOS sleep (where `Instant` pauses while UTC advances)
+    /// AND after backward wall-clock rollbacks.
+    pub fn is_feed_healthy_mono(&self, now_utc: DateTime<Utc>, now_mono: Instant) -> bool {
+        let mono_ok = self.last_feed_activity_mono.is_some_and(|last| {
             now_mono
                 .checked_duration_since(last)
                 .is_some_and(|elapsed| elapsed <= self.feed_heartbeat_timeout_std)
-        })
+        });
+        mono_ok && self.is_feed_healthy(now_utc)
     }
 
     /// Wall-clock heartbeat health check; rejects negative elapsed durations (`now_utc < last_ts`, `R5-3`).
@@ -945,8 +978,9 @@ impl StalenessTracker {
         })
     }
 
-    /// Monotonic tick freshness check (`R5-3`, `R5-4`): uses `now_mono` for elapsed-time measurement
-    /// (immune to backward system-clock adjustments) and `now_utc` for IST market-hours lookup.
+    /// Dual-clock tick freshness check (`R5-3`, `R5-4`, `R6-1`): requires BOTH monotonic `Instant`
+    /// AND wall-clock UTC elapsed durations to agree within `0..=stale_threshold`.
+    /// Immune to macOS sleep (`Instant` pauses while UTC advances) AND backward system-clock steps.
     pub fn freshness_mono(
         &self,
         token: u64,
@@ -963,12 +997,20 @@ impl StalenessTracker {
             }
             MarketHoursStatus::Open => {}
         }
-        match entry.last_tick_mono {
-            None => TickFreshness::NoTickReceived,
-            Some(last) => match now_mono.checked_duration_since(last) {
-                Some(elapsed) if elapsed <= self.stale_threshold_std => TickFreshness::Fresh,
-                _ => TickFreshness::Stale,
-            },
+        match (entry.last_tick_mono, entry.last_tick_utc) {
+            (None, _) | (_, None) => TickFreshness::NoTickReceived,
+            (Some(last_mono), Some(last_utc)) => {
+                let mono_ok = now_mono
+                    .checked_duration_since(last_mono)
+                    .is_some_and(|elapsed| elapsed <= self.stale_threshold_std);
+                let utc_elapsed = now_utc - last_utc;
+                let utc_ok = utc_elapsed >= Duration::zero() && utc_elapsed <= self.stale_threshold;
+                if mono_ok && utc_ok {
+                    TickFreshness::Fresh
+                } else {
+                    TickFreshness::Stale
+                }
+            }
         }
     }
 

@@ -2472,13 +2472,16 @@ fn r4_2_r4_3_r4_4_stale_clock_missing_calendar_and_unconfirmed_muhurat_warnings(
 fn r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel() {
     // Runs dry-run (confirm=false) commands against the REAL installed `kite` executable
     // with an isolated non-existent `--config` path (zero credentials, zero network, zero writes).
-    if std::process::Command::new("kite")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        return;
-    }
+    let version_out = match std::process::Command::new("kite").arg("--version").output() {
+        Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
+        _ => {
+            eprintln!(
+                "SKIPPED r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel: `kite` binary not found in PATH"
+            );
+            return;
+        }
+    };
+    eprintln!("Running Kite CLI contract test against installed `{version_out}`");
 
     let runner = SystemCommandRunner::with_timeout(StdDuration::from_secs(5));
     let cli = KiteCliAdapter::new("puneet-main", TradingMode::Live, &runner)
@@ -2627,20 +2630,90 @@ fn r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_h
     assert!(tracker.is_stale(408065, rolled_back_utc));
     assert!(!tracker.is_feed_healthy(rolled_back_utc));
 
-    // Monotonic check at t0 + 2s stays Fresh even if UTC rolled back 60s (still within market hours),
-    // and goes Stale at t0 + 6s!
+    // Dual-clock check (R6-1): BOTH monotonic and wall-clock UTC must agree!
+    // 1a) Backward UTC rollback fails closed even when monotonic only moved +2s!
     let t_plus_2s = t0_mono + StdDuration::from_secs(2);
     let t_plus_6s = t0_mono + StdDuration::from_secs(6);
     assert_eq!(
         tracker.freshness_mono(408065, rolled_back_utc, t_plus_2s),
+        TickFreshness::Stale
+    );
+    assert!(!tracker.is_feed_healthy_mono(rolled_back_utc, t_plus_2s));
+
+    // 1b) Normal advance (+2s on both clocks) is Fresh & healthy; +6s is Stale!
+    assert_eq!(
+        tracker.freshness_mono(408065, market_open + Duration::seconds(2), t_plus_2s),
         TickFreshness::Fresh
     );
-    assert!(tracker.is_feed_healthy_mono(t_plus_2s));
+    assert!(tracker.is_feed_healthy_mono(market_open + Duration::seconds(2), t_plus_2s));
     assert_eq!(
         tracker.freshness_mono(408065, market_open + Duration::seconds(6), t_plus_6s),
         TickFreshness::Stale
     );
     assert!(tracker.is_stale_mono(408065, market_open + Duration::seconds(6), t_plus_6s));
+
+    // 1c) R6-1 macOS sleep simulation: wall clock jumped +1 hour while Instant only moved +1s!
+    //     MUST return Stale and feed unhealthy!
+    let after_1h_sleep_utc = market_open + Duration::hours(1);
+    let after_1h_sleep_mono = t0_mono + StdDuration::from_secs(1);
+    assert_eq!(
+        tracker.freshness_mono(408065, after_1h_sleep_utc, after_1h_sleep_mono),
+        TickFreshness::Stale
+    );
+    assert!(tracker.is_stale_mono(408065, after_1h_sleep_utc, after_1h_sleep_mono));
+    assert!(!tracker.is_feed_healthy_mono(after_1h_sleep_utc, after_1h_sleep_mono));
+
+    // 1d) R6-2: Live pre-market check on 2027-01-04 warns because MCX & CDS 2027 calendars are provisional!
+    let cfg_2027 = OmConfig::from_toml_str(include_str!("../../../config/defaults.toml")).unwrap();
+    let jan_4_2027_ts = DateTime::parse_from_rfc3339("2027-01-04T09:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    let jan_4_2027 = NaiveDate::from_ymd_opt(2027, 1, 4).unwrap();
+    let live_session_2027 = SessionInfo {
+        account_id: "puneet-main".into(),
+        mode: TradingMode::Live,
+        adapter: BrokerAdapterKind::KiteConnect,
+        state: SessionState::SignedIn,
+        user_id: Some("AB1234".into()),
+        login_utc: Some(jan_4_2027_ts),
+        expires_utc: Some(jan_4_2027_ts + Duration::hours(12)),
+        message: "Signed in".into(),
+    };
+    let fresh_margins_2027 = MarginsSnapshot {
+        equity: SegmentMargin {
+            enabled: true,
+            available_cash: Money::from_str_exact("500000").unwrap(),
+            collateral: Money::ZERO,
+            used_margin: Money::ZERO,
+            net_available: Money::from_str_exact("500000").unwrap(),
+        },
+        commodity: None,
+        fetched_utc: jan_4_2027_ts - Duration::seconds(5),
+    };
+    let rep_2027 = run_premarket_checks(&PreMarketInputs {
+        now_utc: jan_4_2027_ts,
+        mode: TradingMode::Live,
+        config: &cfg_2027,
+        session: &live_session_2027,
+        observed_egress_ip: Some("198.51.100.10"),
+        registered_static_ips: &["198.51.100.10".into()],
+        clock_measurement: Some(SntpMeasurement::from_offset_ms(0, 15, jan_4_2027_ts)),
+        instrument_master_valid_date: Some(jan_4_2027),
+        instrument_diff: None,
+        instrument_conflicting_duplicates: &[],
+        calendar: Some(&cal),
+        feed_healthy: true,
+        margins: Ok(&fresh_margins_2027),
+    });
+    assert_eq!(rep_2027.verdict, PreMarketVerdict::ReadyWithWarnings);
+    let cal_item_2027 = rep_2027
+        .checks
+        .iter()
+        .find(|c| c.id == "holiday_calendar")
+        .unwrap();
+    assert_eq!(cal_item_2027.status, CheckStatus::Warn);
+    assert!(cal_item_2027.detail.contains("CDS"));
+    assert!(cal_item_2027.detail.contains("MCX"));
 
     // 2) R5-4: Unconfirmed Diwali Muhurat date reports UncertainMarketHours (is_stale == true)
     //    and halts automation in Live pre-market checks!

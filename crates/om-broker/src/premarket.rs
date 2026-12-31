@@ -446,6 +446,7 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
                     today_ist,
                     UNCONFIRMED_SESSION_WARN_HORIZON_DAYS,
                 );
+                let provisional_exchanges = cal.provisional_exchanges_for_year(year);
                 let has_unconfirmed_today = upcoming.iter().any(|(_, d)| *d == today_ist);
                 if has_unconfirmed_today {
                     if inputs.mode == TradingMode::Live {
@@ -468,18 +469,35 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
                             ),
                         )
                     }
-                } else if !upcoming.is_empty() {
-                    let mut dates: Vec<NaiveDate> = upcoming.iter().map(|(_, d)| *d).collect();
-                    dates.dedup();
-                    let date_list: Vec<String> =
-                        dates.iter().map(|d| d.format("%Y-%m-%d").to_string()).collect();
+                } else if !upcoming.is_empty() || !provisional_exchanges.is_empty() {
+                    let mut notes = Vec::new();
+                    if !provisional_exchanges.is_empty() {
+                        let ex_list: Vec<String> = provisional_exchanges
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect();
+                        notes.push(format!(
+                            "provisional {year} calendar entries for [{}] pending official circular verification",
+                            ex_list.join(", ")
+                        ));
+                    }
+                    if !upcoming.is_empty() {
+                        let mut dates: Vec<NaiveDate> = upcoming.iter().map(|(_, d)| *d).collect();
+                        dates.dedup();
+                        let date_list: Vec<String> =
+                            dates.iter().map(|d| d.format("%Y-%m-%d").to_string()).collect();
+                        notes.push(format!(
+                            "upcoming special session(s) on {} have unconfirmed timings",
+                            date_list.join(", ")
+                        ));
+                    }
                     PreMarketCheckItem::new(
                         "holiday_calendar",
                         "Exchange Holiday Calendar",
                         CheckStatus::Warn,
                         format!(
-                            "Calendar loaded for {year}, but upcoming special session(s) on {} have unconfirmed timings — verify official exchange circular before trading",
-                            date_list.join(", ")
+                            "Calendar loaded for {year}, with warnings: {} — verify official exchange circulars before Live trading",
+                            notes.join("; ")
                         ),
                     )
                 } else {

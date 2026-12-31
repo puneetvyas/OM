@@ -11,6 +11,16 @@
 [meta]
 covered_years = [2026, 2027]
 
+# Exchanges whose holiday dates for a given year are still pending official circular confirmation (`R6-2`).
+# Pre-market checks warn whenever trading in a year with provisional exchange calendars.
+[[provisional_calendars]]
+exchange = "MCX"
+year = 2027
+
+[[provisional_calendars]]
+exchange = "CDS"
+year = 2027
+
 # ============================================================================
 # 2026 — Full-Day Weekday Holidays: NSE, NFO, BSE, BFO (15 closures)
 # ============================================================================

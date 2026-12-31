@@ -6,8 +6,9 @@
 - **Round 2 Commit:** `b0272cf` (`phase-1b: apply round 2 review fixes and self-review hardening`)
 - **Round 3 Commit:** `df47708` (`phase-1b: apply round 3 review fixes`)
 - **Round 4 Commit:** `ff99917` (`phase-1b: apply round 4 pre-live hardening fixes`)
+- **Round 5 Commit:** `be9850d` (`phase-1b: apply round 5 architecture and CLI compatibility fixes`)
 - **Date:** 2026-12-31
-- **Status:** Round 5 architecture & code review fixes applied & verified (uncommitted on top of `ff99917`)
+- **Status:** Phase 1B signed off for Phase 1C; Round 6 macOS-sleep & provisional-calendar fixes applied & verified (uncommitted on top of `be9850d`)
 
 ---
 
@@ -136,3 +137,13 @@
 | **R5-3** | **P1** | `StalenessTracker` Monotonic Freshness | Negative elapsed durations (`now_utc < last_tick_utc` on clock rollback) were treated as `Fresh` and feed-healthy. | Added monotonic `Instant` tracking (`record_tick_mono`, `record_heartbeat_mono`, `freshness_mono`, `is_feed_healthy_mono`, `is_stale_mono`, plus `last_tick_utc` for audit) and made UTC helpers reject negative elapsed durations fail-closed as `Stale` / unhealthy. | `kite_ws.rs` · `r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automation` |
 | **R5-4** | **P1** | Unconfirmed Market Sessions | `is_within_market_hours_ist` still treated unconfirmed provisional sessions (`confirmed = false`) as active market hours. | Added explicit `MarketHoursStatus::UncertainProvisional`, `TickFreshness::UncertainMarketHours` (`is_stale == true`), and Live pre-market `HaltAutomation` on any unconfirmed special session date so automation never relies on provisional timings. | `kite_ws.rs`, `premarket.rs` · `r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automation` |
 | **R5-5** | **P1** | Order Acknowledgement Integrity | Neither adapter validated returned ack `order_id` format or checked that `modify`/`cancel` ack IDs matched the requested `broker_order_id`. | Added shared `validate_ack_order_id` used across `place_order`, `modify_order`, and `cancel_order` in both `KiteConnectAdapter` and `KiteCliAdapter`, routing missing, malformed, or mismatched IDs to `BrokerError::AmbiguousNetwork` (exit 7 → reconciliation). | `kite_connect.rs`, `kite_cli.rs` · `r5_5_order_ack_validates_format_and_matching_id_on_both_adapters` |
+
+---
+
+## 8. Round 6 Pre-Live Hardening (3/3 Resolved)
+
+| # | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- |
+| **R6-1** | `StalenessTracker` macOS Sleep Guard | On macOS `std::time::Instant` pauses during sleep, so 1 hour of sleep with +1s monotonic elapsed looked `Fresh` and feed-healthy. | Required BOTH monotonic `Instant` AND wall-clock UTC elapsed durations to agree within `0..=threshold` in `freshness_mono` and `is_feed_healthy_mono(now_utc, now_mono)`. Simulated 1h sleep returns `Stale` & unhealthy. | `kite_ws.rs` · `r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automation` |
+| **R6-2** | Provisional 2027 Exchange Calendars | Unverified 2027 MCX and CDS dates were only noted in a comment, so Live pre-market on `2027-01-04` returned `Ready`. | Added `[[provisional_calendars]]` (`MCX` & `CDS` 2027) to `config/holidays.toml`, `MarketCalendar::provisional_exchanges_for_year(year)`, and a `holiday_calendar` pre-market warning naming provisional exchanges. | `config/holidays.toml`, `kite_ws.rs`, `premarket.rs` · `r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automation` |
+| **R6-M1** | Installed CLI Contract Test | Passed silently if `kite` binary was absent from `PATH`. | Printed an explicit `SKIPPED ...` diagnostic when absent and the verified `kite --version` when executed. | `phase_1b_review.rs` · `r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel` |
