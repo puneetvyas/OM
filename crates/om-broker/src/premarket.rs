@@ -446,7 +446,29 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
                     today_ist,
                     UNCONFIRMED_SESSION_WARN_HORIZON_DAYS,
                 );
-                if !upcoming.is_empty() {
+                let has_unconfirmed_today = upcoming.iter().any(|(_, d)| *d == today_ist);
+                if has_unconfirmed_today {
+                    if inputs.mode == TradingMode::Live {
+                        halt_automation = true;
+                        PreMarketCheckItem::new(
+                            "holiday_calendar",
+                            "Exchange Holiday Calendar",
+                            CheckStatus::Fail,
+                            format!(
+                                "Today ({today_ist}) has an unconfirmed provisional special session — automation HALTED until official exchange circular timings are confirmed"
+                            ),
+                        )
+                    } else {
+                        PreMarketCheckItem::new(
+                            "holiday_calendar",
+                            "Exchange Holiday Calendar",
+                            CheckStatus::Warn,
+                            format!(
+                                "Today ({today_ist}) has an unconfirmed provisional special session — confirm official exchange circular timings"
+                            ),
+                        )
+                    }
+                } else if !upcoming.is_empty() {
                     let mut dates: Vec<NaiveDate> = upcoming.iter().map(|(_, d)| *d).collect();
                     dates.dedup();
                     let date_list: Vec<String> =

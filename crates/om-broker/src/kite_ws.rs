@@ -5,6 +5,7 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Utc, 
 use om_domain::{BrokerOrderSnapshot, Exchange, KiteBrokerStatus, OrderType, Price, Side};
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::time::{Duration as StdDuration, Instant};
 
 /// Outcome of decoding a Kite Connect v3 binary WebSocket frame (SF-M1, R2-SF8).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -738,25 +739,48 @@ pub fn is_us_dst_date(date: NaiveDate) -> bool {
     date >= second_sunday_march && date < first_sunday_nov
 }
 
-/// Checks whether `now_utc` falls inside market hours for `exchange` in IST using `calendar` (SF-M3, SF-M4).
-pub fn is_within_market_hours_ist(
+/// Explicit exchange market-hours classification (`SF-M3`, `SF-M4`, `R5-4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarketHoursStatus {
+    /// Confirmed exchange trading session is currently open.
+    Open,
+    /// Confirmed holiday, weekend, or outside trading hours.
+    Closed,
+    /// Date carries an unconfirmed provisional special session (e.g. Diwali Muhurat before circular timing).
+    /// Automation MUST NOT treat provisional hours as authoritative (`R5-4`).
+    UncertainProvisional { in_provisional_window: bool },
+}
+
+/// Evaluates whether `now_utc` falls inside confirmed market hours, confirmed closed hours, or
+/// an unconfirmed provisional session for `exchange` in IST (`SF-M3`, `SF-M4`, `R5-4`).
+pub fn market_hours_status_ist(
     exchange: Exchange,
     now_utc: DateTime<Utc>,
     calendar: &MarketCalendar,
-) -> bool {
+) -> MarketHoursStatus {
     let ist_dt = now_utc.with_timezone(&ist_offset());
     let date = ist_dt.date_naive();
     let t = ist_dt.time();
 
-    // Special sessions (e.g., Budget Day Saturday or Muhurat Trading Sunday) take precedence!
+    // Special sessions (e.g., Budget Day, MCX partial sessions, Muhurat Trading) take precedence!
     if let Some(sess) = calendar.special_sessions.get(&(exchange, date)) {
-        return t >= sess.open_ist && t <= sess.close_ist;
+        let in_window = t >= sess.open_ist && t <= sess.close_ist;
+        if !sess.confirmed {
+            return MarketHoursStatus::UncertainProvisional {
+                in_provisional_window: in_window,
+            };
+        }
+        return if in_window {
+            MarketHoursStatus::Open
+        } else {
+            MarketHoursStatus::Closed
+        };
     }
     if calendar.holidays.contains(&(exchange, date)) {
-        return false;
+        return MarketHoursStatus::Closed;
     }
     if matches!(ist_dt.weekday(), Weekday::Sat | Weekday::Sun) {
-        return false;
+        return MarketHoursStatus::Closed;
     }
 
     let (open, close) = match exchange {
@@ -777,33 +801,61 @@ pub fn is_within_market_hours_ist(
             (NaiveTime::from_hms_opt(9, 0, 0).unwrap(), mcx_close)
         }
     };
-    t >= open && t <= close
+    if t >= open && t <= close {
+        MarketHoursStatus::Open
+    } else {
+        MarketHoursStatus::Closed
+    }
 }
 
-/// Explicit per-instrument tick freshness state (`MKT-5`, `RSK-10`, SF-M2).
+/// Returns `true` ONLY when `exchange` is confirmed open at `now_utc` (`MarketHoursStatus::Open`).
+/// Unconfirmed provisional sessions return `false` — inspect `market_hours_status_ist` directly
+/// to distinguish `Closed` from `UncertainProvisional` (`R5-4`).
+pub fn is_within_market_hours_ist(
+    exchange: Exchange,
+    now_utc: DateTime<Utc>,
+    calendar: &MarketCalendar,
+) -> bool {
+    matches!(
+        market_hours_status_ist(exchange, now_utc, calendar),
+        MarketHoursStatus::Open
+    )
+}
+
+/// Explicit per-instrument tick freshness state (`MKT-5`, `RSK-10`, SF-M2, R5-3, R5-4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TickFreshness {
-    /// Live tick received within `stale_threshold`.
+    /// Live tick received within `stale_threshold` (monotonic / non-negative elapsed time).
     Fresh,
-    /// Market is open, and last tick is older than `stale_threshold`.
+    /// Market is open, and last tick is older than `stale_threshold` (or clock rolled backwards).
     Stale,
     /// Market is open, and NO tick has ever arrived for this instrument (has no usable price!).
     NoTickReceived,
-    /// Exchange is currently closed (outside market hours / holiday).
+    /// Exchange is confirmed closed (outside market hours / holiday).
     MarketClosed,
+    /// Exchange has an unconfirmed provisional special session today; fail closed for automation (`R5-4`).
+    UncertainMarketHours,
 }
 
 #[derive(Debug, Clone)]
 struct TrackedToken {
     exchange: Exchange,
     last_tick_utc: Option<DateTime<Utc>>,
+    last_tick_mono: Option<Instant>,
 }
 
 /// Tracks per-instrument tick freshness during market hours (`MKT-5`, `RSK-10`) and feed heartbeat health (`ACC-3`).
+///
+/// Uses monotonic `Instant` elapsed time via `*_mono` methods so NTP/system clock rollbacks can never
+/// make stale ticks look fresh, while retaining UTC timestamps for audit and reporting (`R5-3`).
+/// UTC-only helpers also fail closed whenever `now_utc < last_tick_utc` (negative elapsed duration).
 pub struct StalenessTracker {
     stale_threshold: Duration,
+    stale_threshold_std: StdDuration,
     feed_heartbeat_timeout: Duration,
+    feed_heartbeat_timeout_std: StdDuration,
     last_feed_activity_utc: Option<DateTime<Utc>>,
+    last_feed_activity_mono: Option<Instant>,
     calendar: MarketCalendar,
     tokens: HashMap<u64, TrackedToken>,
 }
@@ -816,8 +868,11 @@ impl StalenessTracker {
     pub fn with_calendar(stale_price_threshold_secs: u64, calendar: MarketCalendar) -> Self {
         Self {
             stale_threshold: Duration::seconds(stale_price_threshold_secs as i64),
+            stale_threshold_std: StdDuration::from_secs(stale_price_threshold_secs),
             feed_heartbeat_timeout: Duration::seconds(15),
+            feed_heartbeat_timeout_std: StdDuration::from_secs(15),
             last_feed_activity_utc: None,
+            last_feed_activity_mono: None,
             calendar,
             tokens: HashMap::new(),
         }
@@ -827,51 +882,139 @@ impl StalenessTracker {
         self.tokens.entry(token).or_insert(TrackedToken {
             exchange,
             last_tick_utc: None,
+            last_tick_mono: None,
         });
     }
 
-    pub fn record_heartbeat(&mut self, now_utc: DateTime<Utc>) {
+    /// Records a WebSocket heartbeat with both audit UTC timestamp and monotonic `Instant` (`R5-3`).
+    pub fn record_heartbeat_mono(&mut self, now_utc: DateTime<Utc>, now_mono: Instant) {
         self.last_feed_activity_utc = Some(now_utc);
+        self.last_feed_activity_mono = Some(now_mono);
     }
 
-    pub fn record_tick(&mut self, token: u64, exchange: Exchange, received_utc: DateTime<Utc>) {
+    pub fn record_heartbeat(&mut self, now_utc: DateTime<Utc>) {
+        self.record_heartbeat_mono(now_utc, Instant::now());
+    }
+
+    /// Records a live tick with both audit UTC timestamp and monotonic `Instant` (`R5-3`).
+    pub fn record_tick_mono(
+        &mut self,
+        token: u64,
+        exchange: Exchange,
+        received_utc: DateTime<Utc>,
+        received_mono: Instant,
+    ) {
         self.last_feed_activity_utc = Some(received_utc);
+        self.last_feed_activity_mono = Some(received_mono);
         self.tokens
             .entry(token)
-            .and_modify(|e| e.last_tick_utc = Some(received_utc))
+            .and_modify(|e| {
+                e.last_tick_utc = Some(received_utc);
+                e.last_tick_mono = Some(received_mono);
+            })
             .or_insert(TrackedToken {
                 exchange,
                 last_tick_utc: Some(received_utc),
+                last_tick_mono: Some(received_mono),
             });
     }
 
-    /// True if a WS heartbeat or tick was observed within `feed_heartbeat_timeout`.
-    pub fn is_feed_healthy(&self, now_utc: DateTime<Utc>) -> bool {
-        self.last_feed_activity_utc
-            .is_some_and(|ts| now_utc - ts <= self.feed_heartbeat_timeout)
+    pub fn record_tick(&mut self, token: u64, exchange: Exchange, received_utc: DateTime<Utc>) {
+        self.record_tick_mono(token, exchange, received_utc, Instant::now());
     }
 
-    /// Returns detailed freshness status. An instrument that has never ticked during market hours
-    /// reports `NoTickReceived` immediately (never treated as fresh for 5 seconds, SF-M2).
+    /// Returns the last recorded UTC tick timestamp for audit & reporting (`R5-3`).
+    pub fn last_tick_utc(&self, token: u64) -> Option<DateTime<Utc>> {
+        self.tokens.get(&token).and_then(|t| t.last_tick_utc)
+    }
+
+    /// Monotonic heartbeat health check immune to wall-clock adjustments (`R5-3`).
+    pub fn is_feed_healthy_mono(&self, now_mono: Instant) -> bool {
+        self.last_feed_activity_mono.is_some_and(|last| {
+            now_mono
+                .checked_duration_since(last)
+                .is_some_and(|elapsed| elapsed <= self.feed_heartbeat_timeout_std)
+        })
+    }
+
+    /// Wall-clock heartbeat health check; rejects negative elapsed durations (`now_utc < last_ts`, `R5-3`).
+    pub fn is_feed_healthy(&self, now_utc: DateTime<Utc>) -> bool {
+        self.last_feed_activity_utc.is_some_and(|ts| {
+            let elapsed = now_utc - ts;
+            elapsed >= Duration::zero() && elapsed <= self.feed_heartbeat_timeout
+        })
+    }
+
+    /// Monotonic tick freshness check (`R5-3`, `R5-4`): uses `now_mono` for elapsed-time measurement
+    /// (immune to backward system-clock adjustments) and `now_utc` for IST market-hours lookup.
+    pub fn freshness_mono(
+        &self,
+        token: u64,
+        now_utc: DateTime<Utc>,
+        now_mono: Instant,
+    ) -> TickFreshness {
+        let Some(entry) = self.tokens.get(&token) else {
+            return TickFreshness::NoTickReceived;
+        };
+        match market_hours_status_ist(entry.exchange, now_utc, &self.calendar) {
+            MarketHoursStatus::Closed => return TickFreshness::MarketClosed,
+            MarketHoursStatus::UncertainProvisional { .. } => {
+                return TickFreshness::UncertainMarketHours;
+            }
+            MarketHoursStatus::Open => {}
+        }
+        match entry.last_tick_mono {
+            None => TickFreshness::NoTickReceived,
+            Some(last) => match now_mono.checked_duration_since(last) {
+                Some(elapsed) if elapsed <= self.stale_threshold_std => TickFreshness::Fresh,
+                _ => TickFreshness::Stale,
+            },
+        }
+    }
+
+    /// Wall-clock tick freshness check; fails closed (`Stale`) on negative elapsed durations
+    /// (`now_utc < last_tick_utc`, `R5-3`) and `UncertainMarketHours` on unconfirmed sessions (`R5-4`).
     pub fn freshness(&self, token: u64, now_utc: DateTime<Utc>) -> TickFreshness {
         let Some(entry) = self.tokens.get(&token) else {
             return TickFreshness::NoTickReceived;
         };
-        if !is_within_market_hours_ist(entry.exchange, now_utc, &self.calendar) {
-            return TickFreshness::MarketClosed;
+        match market_hours_status_ist(entry.exchange, now_utc, &self.calendar) {
+            MarketHoursStatus::Closed => return TickFreshness::MarketClosed,
+            MarketHoursStatus::UncertainProvisional { .. } => {
+                return TickFreshness::UncertainMarketHours;
+            }
+            MarketHoursStatus::Open => {}
         }
         match entry.last_tick_utc {
             None => TickFreshness::NoTickReceived,
-            Some(last) if now_utc - last > self.stale_threshold => TickFreshness::Stale,
-            Some(_) => TickFreshness::Fresh,
+            Some(last) => {
+                let elapsed = now_utc - last;
+                if elapsed < Duration::zero() || elapsed > self.stale_threshold {
+                    TickFreshness::Stale
+                } else {
+                    TickFreshness::Fresh
+                }
+            }
         }
+    }
+
+    /// Monotonic stale check (blocks automation on `Stale`, `NoTickReceived`, or `UncertainMarketHours`).
+    pub fn is_stale_mono(&self, token: u64, now_utc: DateTime<Utc>, now_mono: Instant) -> bool {
+        matches!(
+            self.freshness_mono(token, now_utc, now_mono),
+            TickFreshness::Stale
+                | TickFreshness::NoTickReceived
+                | TickFreshness::UncertainMarketHours
+        )
     }
 
     /// True whenever an instrument cannot be trusted as having a fresh live price during market hours.
     pub fn is_stale(&self, token: u64, now_utc: DateTime<Utc>) -> bool {
         matches!(
             self.freshness(token, now_utc),
-            TickFreshness::Stale | TickFreshness::NoTickReceived
+            TickFreshness::Stale
+                | TickFreshness::NoTickReceived
+                | TickFreshness::UncertainMarketHours
         )
     }
 

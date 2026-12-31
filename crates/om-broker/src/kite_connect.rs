@@ -44,6 +44,32 @@ pub(crate) fn validate_broker_order_id(broker_order_id: &str) -> Result<&str, Br
     Ok(broker_order_id)
 }
 
+/// Validates a broker acknowledgement `order_id` returned by `place`, `modify`, or `cancel` (R5-5).
+/// Any missing, malformed, or mismatched ID is routed to `BrokerError::AmbiguousNetwork` (exit 7)
+/// so reconciliation resolves it against `GET /orders` rather than silently binding a wrong ID.
+pub(crate) fn validate_ack_order_id(
+    raw_order_id: Option<&str>,
+    expected_order_id: Option<&str>,
+    context: &str,
+) -> Result<String, BrokerError> {
+    let id = raw_order_id
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| BrokerError::AmbiguousNetwork(format!("{context}: missing order_id")))?;
+    if validate_broker_order_id(id).is_err() {
+        return Err(BrokerError::AmbiguousNetwork(format!(
+            "{context}: malformed broker order_id '{id}' — routing to reconciliation"
+        )));
+    }
+    if let Some(expected) = expected_order_id {
+        if id != expected {
+            return Err(BrokerError::AmbiguousNetwork(format!(
+                "{context}: acknowledged order_id '{id}' does not match requested '{expected}' — routing to reconciliation"
+            )));
+        }
+    }
+    Ok(id.to_string())
+}
+
 /// Validates and formats `market_protection` for `Market` and `StopLossMarket` (`SL-M`) orders (MF-5).
 /// Never sends `"0"`; returns `Ok(Some("-1"))` for `Auto` or `Ok(Some(pct))` for positive `%`.
 pub(crate) fn validate_market_protection_param(
@@ -456,15 +482,13 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
 
         let now = (self.clock)();
         let data = self.execute_json(HttpMethod::Post, "/orders/regular", form, true, now)?;
-        let order_id = data
-            .get("order_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                BrokerError::AmbiguousNetwork("POST /orders/regular missing data.order_id".into())
-            })?;
+        let order_id = validate_ack_order_id(
+            data.get("order_id").and_then(|v| v.as_str()),
+            None,
+            "POST /orders/regular",
+        )?;
         Ok(PlaceOrderAck {
-            broker_order_id: order_id.to_string(),
+            broker_order_id: order_id,
             dry_run: false,
         })
     }
@@ -517,15 +541,13 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
         let now = (self.clock)();
         let path = format!("/orders/regular/{broker_order_id}");
         let data = self.execute_json(HttpMethod::Put, &path, form, true, now)?;
-        let order_id = data
-            .get("order_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                BrokerError::AmbiguousNetwork("PUT /orders/regular missing data.order_id".into())
-            })?;
+        let order_id = validate_ack_order_id(
+            data.get("order_id").and_then(|v| v.as_str()),
+            Some(broker_order_id),
+            "PUT /orders/regular",
+        )?;
         Ok(OrderMutationAck {
-            broker_order_id: order_id.to_string(),
+            broker_order_id: order_id,
             dry_run: false,
         })
     }
@@ -541,15 +563,13 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
         let now = (self.clock)();
         let path = format!("/orders/regular/{broker_order_id}");
         let data = self.execute_json(HttpMethod::Delete, &path, Vec::new(), true, now)?;
-        let order_id = data
-            .get("order_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                BrokerError::AmbiguousNetwork("DELETE /orders/regular missing data.order_id".into())
-            })?;
+        let order_id = validate_ack_order_id(
+            data.get("order_id").and_then(|v| v.as_str()),
+            Some(broker_order_id),
+            "DELETE /orders/regular",
+        )?;
         Ok(OrderMutationAck {
-            broker_order_id: order_id.to_string(),
+            broker_order_id: order_id,
             dry_run: false,
         })
     }

@@ -7,7 +7,7 @@ use crate::kite_connect::{
     explain_kite_rejection, is_definite_kite_rejection, order_type_to_kite,
     parse_kite_holdings_array, parse_kite_margins_data, parse_kite_orders_array,
     parse_kite_positions_data, parse_kite_trades_array, product_to_kite, side_to_kite,
-    validate_broker_order_id, validate_market_protection_param,
+    validate_ack_order_id, validate_broker_order_id, validate_market_protection_param,
 };
 use crate::net::kill_process_group;
 use chrono::{DateTime, Utc};
@@ -239,10 +239,15 @@ pub struct KiteCliDoctorReport {
 }
 
 /// Optional secondary broker adapter wrapping Zerodha's `kite` CLI (`ADR-02`, `ACT-12`).
+///
+/// Live order mutations (`confirm: true`) require `with_expected_user_id(...)` and verify the
+/// authenticated Kite CLI profile via `kite --json user profile` before issuing any write (R5-2).
 pub struct KiteCliAdapter<'a> {
     account_id: String,
     mode: TradingMode,
     binary: String,
+    config_path: Option<String>,
+    expected_user_id: Option<String>,
     runner: &'a dyn CommandRunner,
     policy_recorder: Option<&'a dyn PolicyBlockRecorder>,
     clock: fn() -> DateTime<Utc>,
@@ -258,6 +263,8 @@ impl<'a> KiteCliAdapter<'a> {
             account_id: account_id.into(),
             mode,
             binary: "kite".to_string(),
+            config_path: None,
+            expected_user_id: None,
             runner,
             policy_recorder: None,
             clock: Utc::now,
@@ -269,6 +276,20 @@ impl<'a> KiteCliAdapter<'a> {
         self
     }
 
+    /// Passes `--config <path>` to every `kite` CLI invocation (useful for isolated configs / contract tests).
+    pub fn with_config_path(mut self, config_path: impl Into<String>) -> Self {
+        let p = config_path.into().trim().to_string();
+        self.config_path = (!p.is_empty()).then_some(p);
+        self
+    }
+
+    /// Pins this CLI adapter to an expected Zerodha `user_id` (required before any live mutation, R5-2).
+    pub fn with_expected_user_id(mut self, user_id: impl Into<String>) -> Self {
+        let uid = user_id.into().trim().to_string();
+        self.expected_user_id = (!uid.is_empty()).then_some(uid);
+        self
+    }
+
     pub fn with_policy_recorder(mut self, recorder: &'a dyn PolicyBlockRecorder) -> Self {
         self.policy_recorder = Some(recorder);
         self
@@ -277,6 +298,42 @@ impl<'a> KiteCliAdapter<'a> {
     pub fn with_clock(mut self, clock: fn() -> DateTime<Utc>) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Queries `kite --json user profile` and returns the authenticated Zerodha `user_id` (R5-2).
+    pub fn fetch_authenticated_user_id(&self) -> Result<String, BrokerError> {
+        let data = self.exec_json(&["user".into(), "profile".into()], false)?;
+        let uid = data
+            .get("user_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                BrokerError::SessionExpired(
+                    "kite user profile response missing non-empty user_id".into(),
+                )
+            })?;
+        Ok(uid.to_string())
+    }
+
+    /// Verifies before any live CLI order mutation (`confirm: true`) that:
+    /// 1. `expected_user_id` is explicitly pinned on this adapter, AND
+    /// 2. `kite --json user profile` reports the exact same authenticated `user_id` (R5-2).
+    fn ensure_verified_live_identity(&self) -> Result<String, BrokerError> {
+        let expected = self.expected_user_id.as_deref().ok_or_else(|| {
+            BrokerError::SessionExpired(format!(
+                "KiteCliAdapter for account '{}' requires expected_user_id before live mutations",
+                self.account_id
+            ))
+        })?;
+        let actual = self.fetch_authenticated_user_id()?;
+        if actual != expected {
+            return Err(BrokerError::SessionExpired(format!(
+                "Kite CLI account identity mismatch for '{}': authenticated as '{actual}', expected '{expected}'",
+                self.account_id
+            )));
+        }
+        Ok(actual)
     }
 
     /// Hard policy guard (`ACT-12`): automated sources may NEVER route through `kite` CLI!
@@ -314,7 +371,11 @@ impl<'a> KiteCliAdapter<'a> {
         sub_args: &[String],
         is_order_mutation: bool,
     ) -> Result<serde_json::Value, BrokerError> {
-        let mut args = Vec::with_capacity(sub_args.len() + 1);
+        let mut args = Vec::with_capacity(sub_args.len() + 3);
+        if let Some(ref cfg) = self.config_path {
+            args.push("--config".to_string());
+            args.push(cfg.clone());
+        }
         args.push("--json".to_string());
         args.extend(sub_args.iter().cloned());
 
@@ -434,15 +495,54 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
 
     fn session_info(&self, _now_utc: DateTime<Utc>) -> SessionInfo {
         match self.doctor() {
-            Ok(doc) if doc.ok => SessionInfo {
-                account_id: self.account_id.clone(),
-                mode: self.mode,
-                adapter: BrokerAdapterKind::KiteCli,
-                state: SessionState::SignedIn,
-                user_id: None,
-                login_utc: None,
-                expires_utc: None,
-                message: "Kite CLI doctor passed (read/manual-fallback ready)".into(),
+            Ok(doc) if doc.ok => match self.fetch_authenticated_user_id() {
+                Ok(uid) => match self.expected_user_id.as_deref() {
+                    Some(expected) if expected != uid => SessionInfo {
+                        account_id: self.account_id.clone(),
+                        mode: self.mode,
+                        adapter: BrokerAdapterKind::KiteCli,
+                        state: SessionState::Unauthenticated,
+                        user_id: Some(uid.clone()),
+                        login_utc: None,
+                        expires_utc: None,
+                        message: format!(
+                            "Kite CLI account identity mismatch: signed in as '{uid}', expected '{expected}'"
+                        ),
+                    },
+                    None if self.mode == TradingMode::Live => SessionInfo {
+                        account_id: self.account_id.clone(),
+                        mode: self.mode,
+                        adapter: BrokerAdapterKind::KiteCli,
+                        state: SessionState::Unauthenticated,
+                        user_id: Some(uid),
+                        login_utc: None,
+                        expires_utc: None,
+                        message: "Kite CLI Live mode requires expected_user_id to be pinned"
+                            .into(),
+                    },
+                    _ => SessionInfo {
+                        account_id: self.account_id.clone(),
+                        mode: self.mode,
+                        adapter: BrokerAdapterKind::KiteCli,
+                        state: SessionState::SignedIn,
+                        user_id: Some(uid.clone()),
+                        login_utc: None,
+                        expires_utc: None,
+                        message: format!(
+                            "Kite CLI authenticated as {uid} (read/manual-fallback ready)"
+                        ),
+                    },
+                },
+                Err(e) => SessionInfo {
+                    account_id: self.account_id.clone(),
+                    mode: self.mode,
+                    adapter: BrokerAdapterKind::KiteCli,
+                    state: SessionState::Unauthenticated,
+                    user_id: None,
+                    login_utc: None,
+                    expires_utc: None,
+                    message: format!("Kite CLI user identity unverified: {e}"),
+                },
             },
             Ok(_) => SessionInfo {
                 account_id: self.account_id.clone(),
@@ -548,6 +648,8 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
             args.push(mp);
         }
         if req.confirm {
+            // R5-2: Verify authenticated CLI account identity before sending any live order!
+            self.ensure_verified_live_identity()?;
             args.push("--confirm".into());
         }
 
@@ -563,15 +665,13 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
                 "kite orders place returned dry_run=true despite --confirm".into(),
             ));
         }
-        let order_id = data
-            .get("order_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                BrokerError::AmbiguousNetwork("kite orders place missing order_id".into())
-            })?;
+        let order_id = validate_ack_order_id(
+            data.get("order_id").and_then(|v| v.as_str()),
+            None,
+            "kite orders place",
+        )?;
         Ok(PlaceOrderAck {
-            broker_order_id: order_id.to_string(),
+            broker_order_id: order_id,
             dry_run: false,
         })
     }
@@ -587,9 +687,11 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
         }
         let mp_param = validate_market_protection_param(req.order_type, req.market_protection)?;
 
+        // R5-1: Installed `kite` CLI requires `--order-id <ORDER_ID>` (not a positional arg)!
         let mut args = vec![
             "orders".into(),
             "modify".into(),
+            "--order-id".into(),
             broker_order_id.to_string(),
             "--order-type".into(),
             order_type_to_kite(req.order_type).into(),
@@ -611,6 +713,8 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
             args.push(mp);
         }
         if req.confirm {
+            // R5-2: Verify authenticated CLI account identity before sending any live modify!
+            self.ensure_verified_live_identity()?;
             args.push("--confirm".into());
         }
         let data = self.exec_json(&args, req.confirm)?;
@@ -625,15 +729,13 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
                 "kite orders modify returned dry_run=true despite --confirm".into(),
             ));
         }
-        let order_id = data
-            .get("order_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                BrokerError::AmbiguousNetwork("kite orders modify missing order_id".into())
-            })?;
+        let order_id = validate_ack_order_id(
+            data.get("order_id").and_then(|v| v.as_str()),
+            Some(broker_order_id),
+            "kite orders modify",
+        )?;
         Ok(OrderMutationAck {
-            broker_order_id: order_id.to_string(),
+            broker_order_id: order_id,
             dry_run: false,
         })
     }
@@ -642,12 +744,16 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
         self.enforce_source_policy(req.internal_id, &req.source, "cancel_order")?;
         self.ensure_live_mode()?;
         let broker_order_id = validate_broker_order_id(&req.broker_order_id)?;
+        // R5-1: Installed `kite` CLI requires `--order-id <ORDER_ID>` (not a positional arg)!
         let mut args = vec![
             "orders".into(),
             "cancel".into(),
+            "--order-id".into(),
             broker_order_id.to_string(),
         ];
         if req.confirm {
+            // R5-2: Verify authenticated CLI account identity before sending any live cancel!
+            self.ensure_verified_live_identity()?;
             args.push("--confirm".into());
         }
         let data = self.exec_json(&args, req.confirm)?;
@@ -662,15 +768,13 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
                 "kite orders cancel returned dry_run=true despite --confirm".into(),
             ));
         }
-        let order_id = data
-            .get("order_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                BrokerError::AmbiguousNetwork("kite orders cancel missing order_id".into())
-            })?;
+        let order_id = validate_ack_order_id(
+            data.get("order_id").and_then(|v| v.as_str()),
+            Some(broker_order_id),
+            "kite orders cancel",
+        )?;
         Ok(OrderMutationAck {
-            broker_order_id: order_id.to_string(),
+            broker_order_id: order_id,
             dry_run: false,
         })
     }

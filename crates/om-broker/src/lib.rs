@@ -26,10 +26,10 @@ pub use kite_cli::{
 };
 pub use kite_connect::{explain_kite_rejection, KiteConnectAdapter};
 pub use kite_ws::{
-    is_us_dst_date, is_within_market_hours_ist, parse_kite_binary_frame,
-    parse_kite_ws_text_postback, BinaryFrameResult, MarketCalendar, SpecialSession,
-    StalenessTracker, SubscriptionAllocation, SubscriptionAllocator, SubscriptionPriority,
-    TickFreshness, WsPostbackBuffer, WsTextPostback,
+    is_us_dst_date, is_within_market_hours_ist, market_hours_status_ist, parse_kite_binary_frame,
+    parse_kite_ws_text_postback, BinaryFrameResult, MarketCalendar, MarketHoursStatus,
+    SpecialSession, StalenessTracker, SubscriptionAllocation, SubscriptionAllocator,
+    SubscriptionPriority, TickFreshness, WsPostbackBuffer, WsTextPostback,
 };
 pub use net::{
     decode_sntp_measurement, decode_sntp_transmit_utc, encode_sntp_server_reply,

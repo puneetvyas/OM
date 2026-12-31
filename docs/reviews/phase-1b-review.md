@@ -5,8 +5,9 @@
 - **Round 1 Commit:** `4af8489` (`phase-1b: apply round 1 review fixes`)
 - **Round 2 Commit:** `b0272cf` (`phase-1b: apply round 2 review fixes and self-review hardening`)
 - **Round 3 Commit:** `df47708` (`phase-1b: apply round 3 review fixes`)
+- **Round 4 Commit:** `ff99917` (`phase-1b: apply round 4 pre-live hardening fixes`)
 - **Date:** 2026-12-31
-- **Status:** Phase 1B signed off for Phase 1C; Round 4 pre-Live hardening applied & verified (uncommitted on top of `df47708`)
+- **Status:** Round 5 architecture & code review fixes applied & verified (uncommitted on top of `ff99917`)
 
 ---
 
@@ -123,3 +124,15 @@
 | **R4-2** | Clock Measurement Freshness | A 2-day-old SNTP measurement still returned `Ready` in Live mode. | Stored `measured_utc` (`T4`) on `SntpMeasurement` and added `MAX_CLOCK_MEASUREMENT_AGE_SECS` (`300s`) in `run_premarket_checks`, halting Live automation (and warning in Paper) on stale measurements. | `net.rs`, `premarket.rs` · `r4_2_r4_3_r4_4_stale_clock_missing_calendar_and_unconfirmed_muhurat_warnings` |
 | **R4-3** | Missing Calendar Warning | `calendar: None` in Live mode returned `Ready` with no warning. | Emitted a `holiday_calendar` `CheckStatus::Warn` whenever `inputs.calendar` is `None`. | `premarket.rs` · `r4_2_r4_3_r4_4_stale_clock_missing_calendar_and_unconfirmed_muhurat_warnings` |
 | **R4-4** | Unconfirmed Muhurat Timings | 2026 & 2027 Diwali Muhurat timings (`18:00–19:00`) are provisional until official exchange circulars publish exact hours. | Added `confirmed` flag to `SpecialSession` & `config/holidays.toml` (`confirmed = false` on 2026-11-08 & 2027-10-29 Muhurat entries), `MarketCalendar::upcoming_unconfirmed_sessions`, and a 14-day advance pre-market warning. | `config/holidays.toml`, `kite_ws.rs`, `premarket.rs` · `r4_2_r4_3_r4_4_stale_clock_missing_calendar_and_unconfirmed_muhurat_warnings` |
+
+---
+
+## 7. Round 5 Architecture & Code Review Fixes (5/5 Resolved)
+
+| # | Priority | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- | --- |
+| **R5-1** | **P0** | `KiteCliAdapter` Order Syntax | `modify_order` and `cancel_order` passed the order ID positionally, whereas installed `kite 0.2.8` requires `--order-id <ORDER_ID>`. | Updated both argument builders to pass `--order-id <ORDER_ID>`, added `with_config_path`, and added an always-on CLI contract test invoking the real installed `kite` executable in offline dry-run mode for place, modify, and cancel. | `kite_cli.rs` · `r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel` |
+| **R5-2** | **P0** | `KiteCliAdapter` Account Identity | `session_info()` returned `user_id: None` on `doctor` success and never verified the authenticated Kite account before live mutations. | Added `with_expected_user_id`, `fetch_authenticated_user_id` (`kite --json user profile`), and `ensure_verified_live_identity` — populating `user_id` in `session_info()` and refusing live `place`/`modify`/`cancel` whenever `expected_user_id` is unset, missing, or mismatched. | `kite_cli.rs` · `r5_2_cli_account_identity_blocks_missing_unpinned_or_mismatched_user` |
+| **R5-3** | **P1** | `StalenessTracker` Monotonic Freshness | Negative elapsed durations (`now_utc < last_tick_utc` on clock rollback) were treated as `Fresh` and feed-healthy. | Added monotonic `Instant` tracking (`record_tick_mono`, `record_heartbeat_mono`, `freshness_mono`, `is_feed_healthy_mono`, `is_stale_mono`, plus `last_tick_utc` for audit) and made UTC helpers reject negative elapsed durations fail-closed as `Stale` / unhealthy. | `kite_ws.rs` · `r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automation` |
+| **R5-4** | **P1** | Unconfirmed Market Sessions | `is_within_market_hours_ist` still treated unconfirmed provisional sessions (`confirmed = false`) as active market hours. | Added explicit `MarketHoursStatus::UncertainProvisional`, `TickFreshness::UncertainMarketHours` (`is_stale == true`), and Live pre-market `HaltAutomation` on any unconfirmed special session date so automation never relies on provisional timings. | `kite_ws.rs`, `premarket.rs` · `r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automation` |
+| **R5-5** | **P1** | Order Acknowledgement Integrity | Neither adapter validated returned ack `order_id` format or checked that `modify`/`cancel` ack IDs matched the requested `broker_order_id`. | Added shared `validate_ack_order_id` used across `place_order`, `modify_order`, and `cancel_order` in both `KiteConnectAdapter` and `KiteCliAdapter`, routing missing, malformed, or mismatched IDs to `BrokerError::AmbiguousNetwork` (exit 7 → reconciliation). | `kite_connect.rs`, `kite_cli.rs` · `r5_5_order_ack_validates_format_and_matching_id_on_both_adapters` |

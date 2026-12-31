@@ -2,14 +2,15 @@ use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use om_broker::{
     decode_sntp_measurement, encode_sntp_server_reply, encode_sntp_server_reply_for_request,
     fetch_egress_ip, generate_oauth_state, is_us_dst_date, is_within_market_hours_ist,
-    load_instruments_from_sqlite, parse_kite_binary_frame, parse_kite_instruments_csv,
-    parse_kite_ws_text_postback, parse_oauth_callback_target_with_state, run_premarket_checks,
-    search_instruments, validate_and_save_instruments_to_sqlite, BrokerAdapter, BrokerAdapterKind,
-    BrokerError, CancelOrderRequest, CheckStatus, CommandOutput, CommandRunner, CurlHttpTransport,
-    HttpMethod, HttpRequest, HttpResponse, HttpTransport, HttpTransportError,
-    InstrumentParseReport, InstrumentRefreshGuard, InstrumentSearchQuery, KiteCliAdapter,
-    KiteConnectAdapter, KiteSessionManager, LedgerPolicyBlockRecorder, MarginsSnapshot,
-    MarketCalendar, ModifyOrderRequest, OAuthCallbackListener, PlaceOrderRequest,
+    load_instruments_from_sqlite, market_hours_status_ist, parse_kite_binary_frame,
+    parse_kite_instruments_csv, parse_kite_ws_text_postback,
+    parse_oauth_callback_target_with_state, run_premarket_checks, search_instruments,
+    validate_and_save_instruments_to_sqlite, BrokerAdapter, BrokerAdapterKind, BrokerError,
+    CancelOrderRequest, CheckStatus, CommandOutput, CommandRunner, CurlHttpTransport, HttpMethod,
+    HttpRequest, HttpResponse, HttpTransport, HttpTransportError, InstrumentParseReport,
+    InstrumentRefreshGuard, InstrumentSearchQuery, KiteCliAdapter, KiteConnectAdapter,
+    KiteSessionManager, LedgerPolicyBlockRecorder, MarginsSnapshot, MarketCalendar,
+    MarketHoursStatus, ModifyOrderRequest, OAuthCallbackListener, PlaceOrderRequest,
     PolicyBlockRecorder, PreMarketInputs, PreMarketVerdict, SegmentMargin, SessionInfo,
     SessionState, SntpClockClient, SntpMeasurement, StalenessTracker, SubscriptionAllocator,
     SubscriptionPriority, SystemCommandRunner, TickFreshness, TickMode, WsPostbackBuffer,
@@ -331,7 +332,7 @@ fn mf2_exhaustive_reply_matrix_for_kite_connect_place_modify_cancel() {
             "200 success with order_id",
             Ok(HttpResponse {
                 status: 200,
-                body: br#"{"status":"success","data":{"order_id":"B-OK"}}"#.to_vec(),
+                body: br#"{"status":"success","data":{"order_id":"261231000100"}}"#.to_vec(),
             }),
             Expect::Ok,
         ),
@@ -527,7 +528,7 @@ fn mf2_exhaustive_reply_matrix_for_kite_cli_place_modify_cancel() {
             "exit 0 valid JSON order_id",
             Ok(CommandOutput {
                 exit_code: 0,
-                stdout: r#"{"order_id":"CLI-1"}"#.into(),
+                stdout: r#"{"order_id":"261231000100"}"#.into(),
                 stderr: String::new(),
             }),
             Expect::Ok,
@@ -622,8 +623,14 @@ fn mf2_exhaustive_reply_matrix_for_kite_cli_place_modify_cancel() {
 
     for (label, out, expected) in cases {
         for op in ["place", "modify", "cancel"] {
-            let runner = QueuedCli::new(vec![out.clone()]);
-            let cli = KiteCliAdapter::new("puneet-main", TradingMode::Live, &runner);
+            let profile_ok = Ok(CommandOutput {
+                exit_code: 0,
+                stdout: r#"{"user_id":"AB1234"}"#.into(),
+                stderr: String::new(),
+            });
+            let runner = QueuedCli::new(vec![profile_ok, out.clone()]);
+            let cli = KiteCliAdapter::new("puneet-main", TradingMode::Live, &runner)
+                .with_expected_user_id("AB1234");
 
             let res: Result<(), BrokerError> = match op {
                 "place" => cli
@@ -739,7 +746,7 @@ fn mf5_market_protection_required_on_market_and_slm_for_place_and_modify() {
     let ok_http = || {
         Ok(HttpResponse {
             status: 200,
-            body: br#"{"status":"success","data":{"order_id":"B-MP"}}"#.to_vec(),
+            body: br#"{"status":"success","data":{"order_id":"261231000100"}}"#.to_vec(),
         })
     };
     let http = QueuedHttp::new(vec![ok_http(), ok_http()]);
@@ -783,12 +790,20 @@ fn mf5_market_protection_required_on_market_and_slm_for_place_and_modify() {
         .contains(&("market_protection".into(), "2".into())));
 
     // Same guard on KiteCliAdapter!
-    let cli_runner = QueuedCli::new(vec![Ok(CommandOutput {
-        exit_code: 0,
-        stdout: r#"{"order_id":"CLI-MP"}"#.into(),
-        stderr: String::new(),
-    })]);
-    let cli = KiteCliAdapter::new("puneet-main", TradingMode::Live, &cli_runner);
+    let cli_runner = QueuedCli::new(vec![
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"user_id":"AB1234"}"#.into(),
+            stderr: String::new(),
+        }),
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"order_id":"261231000100"}"#.into(),
+            stderr: String::new(),
+        }),
+    ]);
+    let cli = KiteCliAdapter::new("puneet-main", TradingMode::Live, &cli_runner)
+        .with_expected_user_id("AB1234");
     assert!(matches!(
         cli.place_order(&sample_place_req(OrderType::StopLossMarket, None)),
         Err(BrokerError::InvalidInput(_))
@@ -803,7 +818,7 @@ fn mf5_market_protection_required_on_market_and_slm_for_place_and_modify() {
         Some(MarketProtection::Auto),
     ))
     .unwrap();
-    let cli_args = cli_runner.calls.lock().unwrap()[0].clone();
+    let cli_args = cli_runner.calls.lock().unwrap()[1].clone();
     assert!(cli_args.contains(&"--market-protection".to_string()));
 }
 
@@ -1715,28 +1730,49 @@ fn r2_inc3_inc4_sf6_act12_without_order_grandchild_timeout_and_cli_modify_validi
     ));
 
     // Contradictory dry_run=true when confirm=true MUST fail safely as AmbiguousNetwork!
-    let bad_dry_runner = QueuedCli::new(vec![Ok(CommandOutput {
-        exit_code: 0,
-        stdout: r#"{"dry_run":true}"#.into(),
-        stderr: String::new(),
-    })]);
-    let cli_bad_dry = KiteCliAdapter::new("puneet-main", TradingMode::Live, &bad_dry_runner);
+    let bad_dry_runner = QueuedCli::new(vec![
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"user_id":"AB1234"}"#.into(),
+            stderr: String::new(),
+        }),
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"dry_run":true}"#.into(),
+            stderr: String::new(),
+        }),
+    ]);
+    let cli_bad_dry = KiteCliAdapter::new("puneet-main", TradingMode::Live, &bad_dry_runner)
+        .with_expected_user_id("AB1234");
     assert!(matches!(
         cli_bad_dry.place_order(&sample_place_req(OrderType::Limit, None)),
         Err(BrokerError::AmbiguousNetwork(_))
     ));
 
-    // 2) R2-SF6: CLI modify_order forwards --validity IOC!
-    let mod_runner = QueuedCli::new(vec![Ok(CommandOutput {
-        exit_code: 0,
-        stdout: r#"{"order_id":"261231000100"}"#.into(),
-        stderr: String::new(),
-    })]);
-    let cli_mod = KiteCliAdapter::new("puneet-main", TradingMode::Live, &mod_runner);
+    // 2) R2-SF6 & R5-1: CLI modify_order forwards `--order-id <ID>` and `--validity IOC`!
+    let mod_runner = QueuedCli::new(vec![
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"user_id":"AB1234"}"#.into(),
+            stderr: String::new(),
+        }),
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"order_id":"261231000100"}"#.into(),
+            stderr: String::new(),
+        }),
+    ]);
+    let cli_mod = KiteCliAdapter::new("puneet-main", TradingMode::Live, &mod_runner)
+        .with_expected_user_id("AB1234");
     let mut ioc_mod = sample_modify_req(OrderType::Limit, None);
     ioc_mod.validity = Validity::Ioc;
     cli_mod.modify_order(&ioc_mod).unwrap();
-    let sent_args = mod_runner.calls.lock().unwrap()[0].clone();
+    let sent_args = mod_runner.calls.lock().unwrap()[1].clone();
+    let id_idx = sent_args
+        .iter()
+        .position(|a| a == "--order-id")
+        .expect("--order-id flag must be passed on modify_order");
+    assert_eq!(sent_args[id_idx + 1], "261231000100");
     let val_idx = sent_args
         .iter()
         .position(|a| a == "--validity")
@@ -2088,25 +2124,20 @@ fn r3_3_r3_4_r3_5_holidays_2026_2027_first_download_guards_and_quarantined_dupli
         );
     }
 
-    // 2026-11-08 Sunday Diwali Muhurat Trading must be OPEN during 18:00-19:00 IST (so stale prices ARE flagged!)
+    // 2026-11-08 Sunday Diwali Muhurat Trading is provisional (`confirmed = false`), so
+    // `market_hours_status_ist` reports `UncertainProvisional` (never blindly `Open`, R5-4)!
     let muhurat_2026 = DateTime::parse_from_rfc3339("2026-11-08T18:30:00+05:30")
         .unwrap()
         .with_timezone(&Utc);
-    assert!(is_within_market_hours_ist(
-        Exchange::NSE,
-        muhurat_2026,
-        &cal
-    ));
-    assert!(is_within_market_hours_ist(
-        Exchange::MCX,
-        muhurat_2026,
-        &cal
-    ));
-    assert!(is_within_market_hours_ist(
-        Exchange::BFO,
-        muhurat_2026,
-        &cal
-    ));
+    for ex in [Exchange::NSE, Exchange::MCX, Exchange::BFO] {
+        assert_eq!(
+            market_hours_status_ist(ex, muhurat_2026, &cal),
+            MarketHoursStatus::UncertainProvisional {
+                in_provisional_window: true
+            }
+        );
+        assert!(!is_within_market_hours_ist(ex, muhurat_2026, &cal));
+    }
 
     // 2026-03-03 Holi: NSE closed, MCX morning closed (11:00 IST), MCX evening open (19:00 IST)
     let holi_am = DateTime::parse_from_rfc3339("2026-03-03T11:00:00+05:30")
@@ -2431,6 +2462,380 @@ fn r4_2_r4_3_r4_4_stale_clock_missing_calendar_and_unconfirmed_muhurat_warnings(
             cal_item.detail
         );
     }
+}
+
+// ===========================================================================
+// ROUND 5 ARCHITECTURE & CODE REVIEW REGRESSION TESTS
+// ===========================================================================
+
+#[test]
+fn r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel() {
+    // Runs dry-run (confirm=false) commands against the REAL installed `kite` executable
+    // with an isolated non-existent `--config` path (zero credentials, zero network, zero writes).
+    if std::process::Command::new("kite")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+
+    let runner = SystemCommandRunner::with_timeout(StdDuration::from_secs(5));
+    let cli = KiteCliAdapter::new("puneet-main", TradingMode::Live, &runner)
+        .with_config_path("/tmp/om_nonexistent_kite_contract_test.json");
+
+    let mut place_req = sample_place_req(OrderType::Limit, None);
+    place_req.confirm = false;
+    let place_ack = cli.place_order(&place_req).unwrap();
+    assert!(place_ack.dry_run);
+
+    let mut slm_place_req =
+        sample_place_req(OrderType::StopLossMarket, Some(MarketProtection::Auto));
+    slm_place_req.confirm = false;
+    slm_place_req.validity = Validity::TtlMinutes(5);
+    assert!(cli.place_order(&slm_place_req).unwrap().dry_run);
+
+    let mut modify_req = sample_modify_req(OrderType::Limit, None);
+    modify_req.confirm = false;
+    modify_req.validity = Validity::Ioc;
+    let modify_ack = cli.modify_order(&modify_req).unwrap();
+    assert!(modify_ack.dry_run);
+    assert_eq!(modify_ack.broker_order_id, "261231000100");
+
+    let mut slm_modify_req =
+        sample_modify_req(OrderType::StopLossMarket, Some(MarketProtection::Auto));
+    slm_modify_req.confirm = false;
+    assert!(cli.modify_order(&slm_modify_req).unwrap().dry_run);
+
+    let mut cancel_req = sample_cancel_req();
+    cancel_req.confirm = false;
+    let cancel_ack = cli.cancel_order(&cancel_req).unwrap();
+    assert!(cancel_ack.dry_run);
+    assert_eq!(cancel_ack.broker_order_id, "261231000100");
+}
+
+#[test]
+fn r5_2_cli_account_identity_blocks_missing_unpinned_or_mismatched_user() {
+    // 1) session_info() populates user_id from `kite --json user profile` and flags mismatches!
+    let ok_runner = QueuedCli::new(vec![
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"ok":true}"#.into(),
+            stderr: String::new(),
+        }),
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"user_id":"AB1234"}"#.into(),
+            stderr: String::new(),
+        }),
+    ]);
+    let cli_ok = KiteCliAdapter::new("puneet-main", TradingMode::Live, &ok_runner)
+        .with_expected_user_id("AB1234");
+    let info = cli_ok.session_info(fixed_now());
+    assert_eq!(info.state, SessionState::SignedIn);
+    assert_eq!(info.user_id.as_deref(), Some("AB1234"));
+
+    // Mismatched profile in session_info() reports Unauthenticated!
+    let mismatch_runner = QueuedCli::new(vec![
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"ok":true}"#.into(),
+            stderr: String::new(),
+        }),
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"user_id":"OTHER99"}"#.into(),
+            stderr: String::new(),
+        }),
+    ]);
+    let cli_mismatch = KiteCliAdapter::new("puneet-main", TradingMode::Live, &mismatch_runner)
+        .with_expected_user_id("AB1234");
+    assert_eq!(
+        cli_mismatch.session_info(fixed_now()).state,
+        SessionState::Unauthenticated
+    );
+
+    // 2) Live mutations without expected_user_id pinned are refused with ZERO CLI calls!
+    let unpinned_runner = QueuedCli::new(vec![]);
+    let cli_unpinned = KiteCliAdapter::new("puneet-main", TradingMode::Live, &unpinned_runner);
+    assert!(matches!(
+        cli_unpinned.place_order(&sample_place_req(OrderType::Limit, None)),
+        Err(BrokerError::SessionExpired(_))
+    ));
+    assert!(matches!(
+        cli_unpinned.modify_order(&sample_modify_req(OrderType::Limit, None)),
+        Err(BrokerError::SessionExpired(_))
+    ));
+    assert!(matches!(
+        cli_unpinned.cancel_order(&sample_cancel_req()),
+        Err(BrokerError::SessionExpired(_))
+    ));
+    assert_eq!(unpinned_runner.call_count(), 0);
+
+    // 3) Live mutations when `user profile` returns wrong user OR missing user_id NEVER run order command!
+    for bad_profile in [r#"{"user_id":"OTHER99"}"#, r#"{}"#] {
+        for op in ["place", "modify", "cancel"] {
+            let runner = QueuedCli::new(vec![Ok(CommandOutput {
+                exit_code: 0,
+                stdout: bad_profile.into(),
+                stderr: String::new(),
+            })]);
+            let cli = KiteCliAdapter::new("puneet-main", TradingMode::Live, &runner)
+                .with_expected_user_id("AB1234");
+            let res = match op {
+                "place" => cli
+                    .place_order(&sample_place_req(OrderType::Limit, None))
+                    .map(|_| ()),
+                "modify" => cli
+                    .modify_order(&sample_modify_req(OrderType::Limit, None))
+                    .map(|_| ()),
+                "cancel" => cli.cancel_order(&sample_cancel_req()).map(|_| ()),
+                _ => unreachable!(),
+            };
+            assert!(
+                matches!(res, Err(BrokerError::SessionExpired(_))),
+                "bad_profile={bad_profile} op={op} must fail SessionExpired, got {res:?}"
+            );
+            // Only the 1 `user profile` check ran; the order command NEVER ran!
+            assert_eq!(runner.call_count(), 1);
+            assert_eq!(
+                runner.calls.lock().unwrap()[0],
+                vec!["--json", "user", "profile"]
+            );
+        }
+    }
+}
+
+#[test]
+fn r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automation() {
+    let cal = MarketCalendar::from_toml_str(include_str!("../../../config/holidays.toml")).unwrap();
+    let market_open = DateTime::parse_from_rfc3339("2026-12-31T10:30:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    let mut tracker = StalenessTracker::with_calendar(5, cal.clone());
+
+    // 1) R5-3: Future-dated tick (clock rolled backwards by 60s) MUST NOT be Fresh or feed-healthy!
+    let t0_mono = std::time::Instant::now();
+    tracker.record_tick_mono(408065, Exchange::NSE, market_open, t0_mono);
+    assert_eq!(tracker.last_tick_utc(408065), Some(market_open));
+
+    let rolled_back_utc = market_open - Duration::seconds(60);
+    assert_eq!(
+        tracker.freshness(408065, rolled_back_utc),
+        TickFreshness::Stale
+    );
+    assert!(tracker.is_stale(408065, rolled_back_utc));
+    assert!(!tracker.is_feed_healthy(rolled_back_utc));
+
+    // Monotonic check at t0 + 2s stays Fresh even if UTC rolled back 60s (still within market hours),
+    // and goes Stale at t0 + 6s!
+    let t_plus_2s = t0_mono + StdDuration::from_secs(2);
+    let t_plus_6s = t0_mono + StdDuration::from_secs(6);
+    assert_eq!(
+        tracker.freshness_mono(408065, rolled_back_utc, t_plus_2s),
+        TickFreshness::Fresh
+    );
+    assert!(tracker.is_feed_healthy_mono(t_plus_2s));
+    assert_eq!(
+        tracker.freshness_mono(408065, market_open + Duration::seconds(6), t_plus_6s),
+        TickFreshness::Stale
+    );
+    assert!(tracker.is_stale_mono(408065, market_open + Duration::seconds(6), t_plus_6s));
+
+    // 2) R5-4: Unconfirmed Diwali Muhurat date reports UncertainMarketHours (is_stale == true)
+    //    and halts automation in Live pre-market checks!
+    let muhurat_ts = DateTime::parse_from_rfc3339("2026-11-08T18:30:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    tracker.record_tick_mono(408065, Exchange::NSE, muhurat_ts, t0_mono);
+    assert_eq!(
+        tracker.freshness_mono(408065, muhurat_ts, t0_mono),
+        TickFreshness::UncertainMarketHours
+    );
+    assert!(tracker.is_stale_mono(408065, muhurat_ts, t0_mono));
+    assert_eq!(
+        tracker.freshness(408065, muhurat_ts),
+        TickFreshness::UncertainMarketHours
+    );
+
+    let cfg = OmConfig::from_toml_str(include_str!("../../../config/defaults.toml")).unwrap();
+    let muhurat_date = NaiveDate::from_ymd_opt(2026, 11, 8).unwrap();
+    let live_session = SessionInfo {
+        account_id: "puneet-main".into(),
+        mode: TradingMode::Live,
+        adapter: BrokerAdapterKind::KiteConnect,
+        state: SessionState::SignedIn,
+        user_id: Some("AB1234".into()),
+        login_utc: Some(muhurat_ts),
+        expires_utc: Some(muhurat_ts + Duration::hours(12)),
+        message: "Signed in".into(),
+    };
+    let fresh_margins = MarginsSnapshot {
+        equity: SegmentMargin {
+            enabled: true,
+            available_cash: Money::from_str_exact("500000").unwrap(),
+            collateral: Money::ZERO,
+            used_margin: Money::ZERO,
+            net_available: Money::from_str_exact("500000").unwrap(),
+        },
+        commodity: None,
+        fetched_utc: muhurat_ts - Duration::seconds(5),
+    };
+    let rep = run_premarket_checks(&PreMarketInputs {
+        now_utc: muhurat_ts,
+        mode: TradingMode::Live,
+        config: &cfg,
+        session: &live_session,
+        observed_egress_ip: Some("198.51.100.10"),
+        registered_static_ips: &["198.51.100.10".into()],
+        clock_measurement: Some(SntpMeasurement::from_offset_ms(0, 15, muhurat_ts)),
+        instrument_master_valid_date: Some(muhurat_date),
+        instrument_diff: None,
+        instrument_conflicting_duplicates: &[],
+        calendar: Some(&cal),
+        feed_healthy: true,
+        margins: Ok(&fresh_margins),
+    });
+    assert_eq!(rep.verdict, PreMarketVerdict::HaltAutomation);
+    assert!(rep.halt_automation);
+}
+
+#[test]
+fn r5_5_order_ack_validates_format_and_matching_id_on_both_adapters() {
+    let store = InMemorySecretStore::default();
+    let session = signed_in_session(&store, TradingMode::Live);
+
+    // 1) Malformed ack IDs on place/modify/cancel MUST route to AmbiguousNetwork (exit 7)!
+    for bad_ack_id in ["../evil", "[1001-1003]", "B-100", "123 456"] {
+        let http = QueuedHttp::new(vec![
+            Ok(HttpResponse {
+                status: 200,
+                body: format!(r#"{{"status":"success","data":{{"order_id":"{bad_ack_id}"}}}}"#)
+                    .into_bytes(),
+            }),
+            Ok(HttpResponse {
+                status: 200,
+                body: format!(r#"{{"status":"success","data":{{"order_id":"{bad_ack_id}"}}}}"#)
+                    .into_bytes(),
+            }),
+            Ok(HttpResponse {
+                status: 200,
+                body: format!(r#"{{"status":"success","data":{{"order_id":"{bad_ack_id}"}}}}"#)
+                    .into_bytes(),
+            }),
+        ]);
+        let rest = KiteConnectAdapter::new(&http, session_copy(&store)).with_clock(fixed_now);
+        assert!(matches!(
+            rest.place_order(&sample_place_req(OrderType::Limit, None)),
+            Err(BrokerError::AmbiguousNetwork(_))
+        ));
+        assert!(matches!(
+            rest.modify_order(&sample_modify_req(OrderType::Limit, None)),
+            Err(BrokerError::AmbiguousNetwork(_))
+        ));
+        assert!(matches!(
+            rest.cancel_order(&sample_cancel_req()),
+            Err(BrokerError::AmbiguousNetwork(_))
+        ));
+
+        let profile_ok = || {
+            Ok(CommandOutput {
+                exit_code: 0,
+                stdout: r#"{"user_id":"AB1234"}"#.into(),
+                stderr: String::new(),
+            })
+        };
+        let bad_cli_out = || {
+            Ok(CommandOutput {
+                exit_code: 0,
+                stdout: format!(r#"{{"order_id":"{bad_ack_id}"}}"#),
+                stderr: String::new(),
+            })
+        };
+        let cli_runner = QueuedCli::new(vec![
+            profile_ok(),
+            bad_cli_out(),
+            profile_ok(),
+            bad_cli_out(),
+            profile_ok(),
+            bad_cli_out(),
+        ]);
+        let cli = KiteCliAdapter::new("puneet-main", TradingMode::Live, &cli_runner)
+            .with_expected_user_id("AB1234");
+        assert!(matches!(
+            cli.place_order(&sample_place_req(OrderType::Limit, None)),
+            Err(BrokerError::AmbiguousNetwork(_))
+        ));
+        assert!(matches!(
+            cli.modify_order(&sample_modify_req(OrderType::Limit, None)),
+            Err(BrokerError::AmbiguousNetwork(_))
+        ));
+        assert!(matches!(
+            cli.cancel_order(&sample_cancel_req()),
+            Err(BrokerError::AmbiguousNetwork(_))
+        ));
+    }
+
+    // 2) Mismatched ack ID on modify/cancel (requested 261231000100, got 261231999999)
+    //    MUST route to AmbiguousNetwork on BOTH adapters!
+    let http_mismatch = QueuedHttp::new(vec![
+        Ok(HttpResponse {
+            status: 200,
+            body: br#"{"status":"success","data":{"order_id":"261231999999"}}"#.to_vec(),
+        }),
+        Ok(HttpResponse {
+            status: 200,
+            body: br#"{"status":"success","data":{"order_id":"261231999999"}}"#.to_vec(),
+        }),
+    ]);
+    let rest_mm = KiteConnectAdapter::new(&http_mismatch, session).with_clock(fixed_now);
+    assert!(matches!(
+        rest_mm.modify_order(&sample_modify_req(OrderType::Limit, None)),
+        Err(BrokerError::AmbiguousNetwork(ref msg)) if msg.contains("does not match")
+    ));
+    assert!(matches!(
+        rest_mm.cancel_order(&sample_cancel_req()),
+        Err(BrokerError::AmbiguousNetwork(ref msg)) if msg.contains("does not match")
+    ));
+
+    let cli_mm_runner = QueuedCli::new(vec![
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"user_id":"AB1234"}"#.into(),
+            stderr: String::new(),
+        }),
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"order_id":"261231999999"}"#.into(),
+            stderr: String::new(),
+        }),
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"user_id":"AB1234"}"#.into(),
+            stderr: String::new(),
+        }),
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"order_id":"261231999999"}"#.into(),
+            stderr: String::new(),
+        }),
+    ]);
+    let cli_mm = KiteCliAdapter::new("puneet-main", TradingMode::Live, &cli_mm_runner)
+        .with_expected_user_id("AB1234");
+    assert!(matches!(
+        cli_mm.modify_order(&sample_modify_req(OrderType::Limit, None)),
+        Err(BrokerError::AmbiguousNetwork(ref msg)) if msg.contains("does not match")
+    ));
+    assert!(matches!(
+        cli_mm.cancel_order(&sample_cancel_req()),
+        Err(BrokerError::AmbiguousNetwork(ref msg)) if msg.contains("does not match")
+    ));
+}
+
+fn session_copy<'a>(store: &'a InMemorySecretStore) -> KiteSessionManager<'a> {
+    KiteSessionManager::new("puneet-main", TradingMode::Live, "06:00", store)
+        .unwrap()
+        .with_expected_user_id("AB1234")
 }
 
 #[test]
