@@ -13,29 +13,49 @@ pub struct InstrumentParseReport {
     pub instruments: Vec<Instrument>,
     pub skipped_unsupported_exchange: usize,
     pub skipped_malformed: usize,
+    /// Exact duplicate rows (e.g., duplicate `INDICES` entries in Kite CSV) cleanly collapsed (R2-SF5).
+    pub deduplicated_identical: usize,
+    /// Instrument tokens that appeared multiple times with conflicting attributes (kept first, flagged).
+    pub conflicting_duplicates: Vec<u64>,
 }
 
 /// Guard rails preventing a corrupt, empty, or truncated `/instruments` download from wiping
-/// the cached SQLite instrument master (MF-6).
+/// the cached SQLite instrument master (MF-6, R2-SF4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstrumentRefreshGuard {
-    /// Minimum parsed instruments required before replacing the table (must be >= 1).
+    /// Minimum parsed instruments required before replacing the table (production default: 100).
     pub min_instruments: usize,
     /// Maximum tolerated fraction of malformed rows (e.g. `0.05` = 5%).
     pub max_malformed_ratio: Decimal,
-    /// Maximum tolerated fractional drop vs existing SQLite row count (e.g. `0.50` = 50% drop).
+    /// Maximum tolerated fractional drop vs existing total SQLite row count (e.g. `0.50` = 50% drop).
     pub max_drop_ratio: Decimal,
     /// Apply `max_drop_ratio` only when existing cached count is at least this threshold.
     pub min_existing_for_drop_check: usize,
+    /// Maximum tolerated fractional drop for any single exchange (e.g. losing all MCX rows, R2-SF4).
+    pub per_exchange_max_drop_ratio: Decimal,
+    /// Apply `per_exchange_max_drop_ratio` to any exchange with at least this many existing rows.
+    pub min_existing_per_exchange_for_drop_check: usize,
 }
 
 impl Default for InstrumentRefreshGuard {
     fn default() -> Self {
         Self {
-            min_instruments: 1,
+            min_instruments: 100,
             max_malformed_ratio: Decimal::new(5, 2), // 5%
             max_drop_ratio: Decimal::new(50, 2),     // 50%
             min_existing_for_drop_check: 10,
+            per_exchange_max_drop_ratio: Decimal::new(50, 2), // 50% per exchange
+            min_existing_per_exchange_for_drop_check: 5,
+        }
+    }
+}
+
+impl InstrumentRefreshGuard {
+    /// Guard preset with a smaller minimum row threshold for unit tests with small fixture CSVs.
+    pub fn with_min_instruments(min_instruments: usize) -> Self {
+        Self {
+            min_instruments,
+            ..Self::default()
         }
     }
 }
@@ -145,9 +165,12 @@ pub fn parse_kite_instruments_csv(
     let idx_segment = col("segment")?;
     let idx_exchange = col("exchange")?;
 
-    let mut instruments = Vec::new();
+    let mut instruments: Vec<Instrument> = Vec::new();
+    let mut seen_tokens: HashMap<u64, usize> = HashMap::new();
     let mut skipped_unsupported_exchange = 0usize;
     let mut skipped_malformed = 0usize;
+    let mut deduplicated_identical = 0usize;
+    let mut conflicting_duplicates: Vec<u64> = Vec::new();
 
     for raw_line in lines {
         let line = raw_line.trim_end_matches('\r');
@@ -224,7 +247,7 @@ pub fn parse_kite_instruments_csv(
         let name_raw = get(idx_name);
         let name = (!name_raw.is_empty()).then(|| name_raw.to_string());
 
-        instruments.push(Instrument {
+        let inst = Instrument {
             instrument_token,
             exchange,
             tradingsymbol: tradingsymbol.to_string(),
@@ -236,13 +259,29 @@ pub fn parse_kite_instruments_csv(
             lot_size,
             tick_size,
             valid_date,
-        });
+        };
+
+        // R2-SF5: Collapse identical duplicate tokens (e.g. INDICES appearing twice in Kite CSV)
+        // and report conflicting duplicates without crashing SQLite PRIMARY KEY insert.
+        if let Some(&existing_idx) = seen_tokens.get(&instrument_token) {
+            if instruments[existing_idx] == inst {
+                deduplicated_identical += 1;
+            } else if !conflicting_duplicates.contains(&instrument_token) {
+                conflicting_duplicates.push(instrument_token);
+            }
+            continue;
+        }
+        seen_tokens.insert(instrument_token, instruments.len());
+        instruments.push(inst);
     }
 
+    conflicting_duplicates.sort_unstable();
     Ok(InstrumentParseReport {
         instruments,
         skipped_unsupported_exchange,
         skipped_malformed,
+        deduplicated_identical,
+        conflicting_duplicates,
     })
 }
 
@@ -336,6 +375,42 @@ pub fn validate_and_save_instruments_to_sqlite(
         }
     }
 
+    // R2-SF4: Per-exchange drop guard (e.g. losing all MCX rows while overall drop is < 50%).
+    let mut new_counts_by_exchange: HashMap<String, usize> = HashMap::new();
+    for inst in &report.instruments {
+        *new_counts_by_exchange
+            .entry(inst.exchange.to_string())
+            .or_insert(0) += 1;
+    }
+    let existing_by_exchange: Vec<(String, usize)> = {
+        let mut stmt = conn
+            .prepare("SELECT exchange, COUNT(*) FROM instruments GROUP BY exchange")
+            .map_err(|e| BrokerError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(|e| BrokerError::Storage(e.to_string()))?;
+        let mut v = Vec::new();
+        for row in rows {
+            let (ex, cnt) = row.map_err(|e| BrokerError::Storage(e.to_string()))?;
+            v.push((ex, cnt.max(0) as usize));
+        }
+        v
+    };
+    for (ex, old_cnt) in existing_by_exchange {
+        if old_cnt >= guard.min_existing_per_exchange_for_drop_check {
+            let new_cnt = new_counts_by_exchange.get(&ex).copied().unwrap_or(0);
+            if new_cnt < old_cnt {
+                let ex_drop = Decimal::from(old_cnt - new_cnt) / Decimal::from(old_cnt);
+                if ex_drop > guard.per_exchange_max_drop_ratio {
+                    return Err(BrokerError::Parse(format!(
+                        "refusing to replace instrument master: exchange {ex} dropped from {old_cnt} to {new_cnt} rows (drop ratio {ex_drop} > limit {})",
+                        guard.per_exchange_max_drop_ratio
+                    )));
+                }
+            }
+        }
+    }
+
     let tx = conn
         .transaction()
         .map_err(|e| BrokerError::Storage(e.to_string()))?;
@@ -373,7 +448,7 @@ pub fn validate_and_save_instruments_to_sqlite(
     Ok(report.instruments.len())
 }
 
-/// Convenience wrapper saving a slice of `Instrument`s using the default `InstrumentRefreshGuard`.
+/// Convenience wrapper saving a slice of `Instrument`s using the default production `InstrumentRefreshGuard`.
 pub fn save_instruments_to_sqlite(
     conn: &mut Connection,
     instruments: &[Instrument],
@@ -382,6 +457,8 @@ pub fn save_instruments_to_sqlite(
         instruments: instruments.to_vec(),
         skipped_unsupported_exchange: 0,
         skipped_malformed: 0,
+        deduplicated_identical: 0,
+        conflicting_duplicates: Vec::new(),
     };
     validate_and_save_instruments_to_sqlite(conn, &report, &InstrumentRefreshGuard::default())
 }

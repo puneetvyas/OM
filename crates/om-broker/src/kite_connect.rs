@@ -19,8 +19,8 @@ use rust_decimal::Decimal;
 use std::sync::RwLock;
 
 /// Definite Kite Connect error types that guarantee an order was rejected (never accepted).
-/// Any other error type (e.g. `GeneralException`, `NetworkException`, `TimeoutError`, unknown)
-/// during an order mutation MUST be treated as `AmbiguousNetwork` -> `Unknown` state (MF-2).
+/// Note: `DataException` means Kite's API failed to understand its own OMS reply (so the order
+/// may already be live!) and is intentionally EXCLUDED so it maps to `AmbiguousNetwork` (R2-MF1).
 pub(crate) fn is_definite_kite_rejection(error_type: &str) -> bool {
     matches!(
         error_type,
@@ -28,7 +28,6 @@ pub(crate) fn is_definite_kite_rejection(error_type: &str) -> bool {
             | "OrderException"
             | "MarginException"
             | "PermissionException"
-            | "DataException"
             | "HoldingException"
     )
 }
@@ -114,13 +113,16 @@ impl<'a> KiteConnectAdapter<'a> {
         Ok(())
     }
 
-    fn auth_headers(&self, now_utc: DateTime<Utc>) -> Result<Vec<(String, String)>, BrokerError> {
+    fn auth_headers(
+        &self,
+        now_utc: DateTime<Utc>,
+    ) -> Result<(Vec<(String, String)>, om_storage::SecretString), BrokerError> {
         let guard = self
             .session
             .read()
             .map_err(|_| BrokerError::Storage("session lock poisoned".into()))?;
         let (api_key, access_token) = guard.load_active_auth(now_utc)?;
-        Ok(vec![
+        let headers = vec![
             ("X-Kite-Version".into(), "3".into()),
             (
                 "Authorization".into(),
@@ -130,7 +132,8 @@ impl<'a> KiteConnectAdapter<'a> {
                     access_token.expose_secret()
                 ),
             ),
-        ])
+        ];
+        Ok((headers, access_token))
     }
 
     fn execute_json(
@@ -141,7 +144,7 @@ impl<'a> KiteConnectAdapter<'a> {
         is_order_mutation: bool,
         now_utc: DateTime<Utc>,
     ) -> Result<serde_json::Value, BrokerError> {
-        let headers = self.auth_headers(now_utc)?;
+        let (headers, used_token) = self.auth_headers(now_utc)?;
         let req = HttpRequest {
             method,
             url: format!("{}{path}", self.api_base_url),
@@ -158,13 +161,14 @@ impl<'a> KiteConnectAdapter<'a> {
                 };
             }
         };
-        self.parse_kite_json_response(resp, is_order_mutation)
+        self.parse_kite_json_response(resp, is_order_mutation, used_token.expose_secret())
     }
 
     fn parse_kite_json_response(
         &self,
         resp: HttpResponse,
         is_order_mutation: bool,
+        used_access_token: &str,
     ) -> Result<serde_json::Value, BrokerError> {
         // 3xx redirects, 408 timeout, and 5xx server errors are NEVER definite order rejections (MF-2).
         if resp.status >= 500 || resp.status == 408 || (300..400).contains(&resp.status) {
@@ -243,11 +247,11 @@ impl<'a> KiteConnectAdapter<'a> {
             .unwrap_or("unknown broker error")
             .to_string();
 
-        // MF-4: ONLY `TokenException` invalidates the session & marks SignedOutElsewhere!
-        // A 403 `PermissionException` (e.g. static IP mismatch) is a Rejection, NOT a logout.
+        // MF-4 & R2-SF2: ONLY `TokenException` invalidates the session, and ONLY if the failed
+        // token still matches the active session (so a late 403 never kills a fresh re-login).
         if error_type == Some("TokenException") {
             if let Ok(mut guard) = self.session.write() {
-                let _ = guard.mark_signed_out_elsewhere();
+                let _ = guard.mark_signed_out_elsewhere_for_token(used_access_token);
             }
             return Err(BrokerError::SessionExpired(format!(
                 "TokenException: {raw_message}"
@@ -286,7 +290,7 @@ impl<'a> KiteConnectAdapter<'a> {
         valid_date: NaiveDate,
         now_utc: DateTime<Utc>,
     ) -> Result<InstrumentParseReport, BrokerError> {
-        let headers = self.auth_headers(now_utc)?;
+        let (headers, used_token) = self.auth_headers(now_utc)?;
         let req = HttpRequest {
             method: HttpMethod::Get,
             url: format!("{}/instruments", self.api_base_url),
@@ -301,7 +305,8 @@ impl<'a> KiteConnectAdapter<'a> {
             if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&resp.body) {
                 if body.get("error_type").and_then(|v| v.as_str()) == Some("TokenException") {
                     if let Ok(mut guard) = self.session.write() {
-                        let _ = guard.mark_signed_out_elsewhere();
+                        let _ =
+                            guard.mark_signed_out_elsewhere_for_token(used_token.expose_secret());
                     }
                     let msg = body
                         .get("message")

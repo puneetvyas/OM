@@ -65,8 +65,12 @@ pub enum BrokerError {
     #[error("live broker order mutation blocked because session is in Paper mode")]
     PaperModeBlocksLiveOrder,
     /// Exit code 3: Hard policy block — automated sources are forbidden on `KiteCliAdapter` (`ACT-12`).
-    #[error("automated order source ({order_source:?}) is blocked on Kite CLI adapter (ACT-12)")]
-    AutomatedOrderBlockedOnKiteCli { order_source: OrderSource },
+    /// If persisting the `ACT-12` audit record fails, `audit_error` surfaces that failure explicitly (R2-INC3).
+    #[error("automated order source ({order_source:?}) is blocked on Kite CLI adapter (ACT-12){}", audit_error.as_deref().map(|e| format!(" [audit error: {e}]")).unwrap_or_default())]
+    AutomatedOrderBlockedOnKiteCli {
+        order_source: OrderSource,
+        audit_error: Option<String>,
+    },
     /// Exit code 2: Invalid order or request parameter.
     #[error("invalid broker request: {0}")]
     InvalidInput(String),

@@ -169,8 +169,8 @@ impl Ledger {
         audit_hmac_key: SecretString,
         audit_anchor: Box<dyn AuditAnchorStore>,
     ) -> Result<Self, StorageError> {
-        let conn = Connection::open(path)?;
-        migrations::run_migrations(&conn)?;
+        let mut conn = Connection::open(path)?;
+        migrations::run_migrations(&mut conn)?;
         let (verification, anchor_present) = validate_audit_integrity(AuditValidationRequest {
             conn: &conn,
             hmac_key: audit_hmac_key.expose_secret().as_bytes(),
@@ -213,7 +213,7 @@ impl Ledger {
             ));
         }
         let mut conn = Connection::open(path)?;
-        migrations::run_migrations(&conn)?;
+        migrations::run_migrations(&mut conn)?;
         let malformed_err = match audit_anchor.load_anchor() {
             Ok(Some(_)) => {
                 return Err(StorageError::AuditIntegrity(
@@ -296,8 +296,8 @@ impl Ledger {
         audit_hmac_key: SecretString,
         audit_anchor: Option<Box<dyn AuditAnchorStore>>,
     ) -> Result<Self, StorageError> {
-        let conn = Connection::open_in_memory()?;
-        migrations::run_migrations(&conn)?;
+        let mut conn = Connection::open_in_memory()?;
+        migrations::run_migrations(&mut conn)?;
         Ok(Self {
             conn,
             audit_hmac_key,
@@ -919,6 +919,41 @@ impl Ledger {
                 "RISK_DECISION",
                 &payload,
                 dec.decided_utc,
+            )?;
+            tx.commit()?;
+            Ok(entry)
+        })();
+        let entry = self.mark_integrity_failed_if_audit_err(res)?;
+        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
+        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+    }
+
+    /// Records a standalone policy block (such as `ACT-12` on `KiteCliAdapter`) directly in the
+    /// HMAC-chained `audit_log` without requiring an existing row in `orders` (R2-INC3).
+    pub fn record_policy_block(
+        &mut self,
+        rule_id: &str,
+        detail_json: &str,
+        now_utc: DateTime<Utc>,
+    ) -> Result<WriteOutcome, StorageError> {
+        let anchor_policy = self.ensure_writable_integrity()?;
+        let key = self.audit_hmac_key.clone();
+        let expected = self.expected_head.clone();
+        let payload = serde_json::json!({
+            "rule_id": rule_id,
+            "detail": serde_json::from_str::<serde_json::Value>(detail_json)
+                .unwrap_or_else(|_| serde_json::Value::String(detail_json.to_string())),
+        })
+        .to_string();
+        let res = (|| -> Result<audit::AuditEntry, StorageError> {
+            let tx = self.conn.transaction()?;
+            let entry = audit::append_entry_checked(
+                &tx,
+                key.expose_secret().as_bytes(),
+                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
+                "POLICY_BLOCK",
+                &payload,
+                now_utc,
             )?;
             tx.commit()?;
             Ok(entry)

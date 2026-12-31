@@ -389,8 +389,8 @@ R1 exit criterion: **10 trading days of live monitoring and paper trading with z
 | Phase | Milestone | Key Spec IDs | Deliverable |
 | --- | --- | --- | --- |
 | **1A** | Workspace & Ledger Foundation | `INT-1..2`, `SEC-1`, `SEC-7` | Rust workspace, SQLite migrations, hash-chained audit log, configurable limits (`defaults.toml`), Keychain wrapper |
-| **1B** | Broker Adapters & Pre-Market Checks | `ACC-1..3`, `ACC-6`, `MKT-1`, `MKT-5` | Kite Connect OAuth/session manager, daily instrument master diffing, WebSocket feed + staleness tracker, optional `kite` CLI read/doctor adapter |
+| **1B** | Broker Adapters & Pre-Market Checks | `ACC-1..3`, `ACC-6`, `MKT-1`, `MKT-5` | Kite Connect OAuth/session manager, REST & HTTPS transport, daily instrument master diffing, binary WS codec + postback buffer + subscription allocator + staleness/holiday calendar, optional `kite` CLI read/doctor adapter, pre-market checks (SNTP + IP) |
 | **1C** | Risk Gate & Paper Engine | `RSK-1..11`, `STP-1..6`, `ORD-1..3`, `STR-1` | Synchronous risk gate, rate limiter, Halt/Flatten state machine, realistic Paper Engine (slippage, charges, partial fills, rejections) |
-| **1D** | Core Daemon & `tt` CLI | `CLI-1..8`, `POS-1`, `POS-5..6` | `om-core` IPC daemon + `tt` CLI (`session`, `quote`, `order`, `positions`, `risk`, `doctor`), idempotent `--request-id`, `--json`, exit codes |
+| **1D** | Core Daemon, Live WS & `tt` CLI | `CLI-1..8`, `POS-1`, `POS-5..6` | `om-core` async IPC daemon + live Kite WebSocket connection driver + `tt` CLI (`session`, `quote`, `order`, `positions`, `risk`, `doctor`), idempotent `--request-id`, `--json`, exit codes |
 | **1E** | Desktop Terminal (Tauri + TS) | `WSP-1..6`, `MKT-2..4`, `CHT-1..3`, `ALT-1..2`, `ALT-4` | Dockable multi-monitor layout, colour-linked panels, command palette, watchlists, 5-level depth, charts + 40 indicators, paper order ticket, alerts, health screen |
 | **1F** | R1 Acceptance & Soak Test | `ACT-1..5`, `ACT-8..12`, `NFR-1..9` | Simulated failure drills (lost replies, crashes, stale feeds, rate bursts, Kite CLI strategy block) + 10-day soak validation |

@@ -149,32 +149,45 @@ pub fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
+pub fn run_migrations(conn: &mut Connection) -> rusqlite::Result<()> {
     configure_connection(conn)?;
-    conn.execute_batch(MIGRATION_001_INIT)?;
-    let v1_applied: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM schema_migrations WHERE version = 1",
-        [],
-        |r| r.get(0),
-    )?;
-    if v1_applied == 0 {
-        conn.execute(
-            "INSERT INTO schema_migrations (version, applied_utc) VALUES (1, ?1)",
-            [chrono::Utc::now().to_rfc3339()],
+
+    // Migration 001: atomic schema initialization + version record.
+    {
+        let tx = conn.transaction()?;
+        tx.execute_batch(MIGRATION_001_INIT)?;
+        let v1_applied: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 1",
+            [],
+            |r| r.get(0),
         )?;
+        if v1_applied == 0 {
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_utc) VALUES (1, ?1)",
+                [chrono::Utc::now().to_rfc3339()],
+            )?;
+        }
+        tx.commit()?;
     }
 
-    let v2_applied: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM schema_migrations WHERE version = 2",
-        [],
-        |r| r.get(0),
-    )?;
-    if v2_applied == 0 {
-        conn.execute_batch(MIGRATION_002_INSTRUMENT_METADATA)?;
-        conn.execute(
-            "INSERT INTO schema_migrations (version, applied_utc) VALUES (2, ?1)",
-            [chrono::Utc::now().to_rfc3339()],
+    // Migration 002: atomic ALTER TABLE + version record in ONE SQLite transaction so a crash
+    // mid-migration rolls back cleanly and can never lock out future opens with duplicate columns.
+    {
+        let tx = conn.transaction()?;
+        let v2_applied: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 2",
+            [],
+            |r| r.get(0),
         )?;
+        if v2_applied == 0 {
+            tx.execute_batch(MIGRATION_002_INSTRUMENT_METADATA)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_utc) VALUES (2, ?1)",
+                [chrono::Utc::now().to_rfc3339()],
+            )?;
+        }
+        tx.commit()?;
     }
+
     Ok(())
 }

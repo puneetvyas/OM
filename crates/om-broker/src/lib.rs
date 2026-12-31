@@ -32,8 +32,9 @@ pub use kite_ws::{
     WsPostbackBuffer, WsTextPostback,
 };
 pub use net::{
-    decode_sntp_transmit_utc, encode_sntp_server_reply, fetch_egress_ip,
-    parse_oauth_callback_target, CurlHttpTransport, OAuthCallbackListener, SntpClockClient,
+    decode_sntp_measurement, decode_sntp_transmit_utc, encode_sntp_server_reply,
+    encode_sntp_server_reply_for_request, fetch_egress_ip, parse_oauth_callback_target,
+    CurlHttpTransport, OAuthCallbackListener, SntpClockClient, SntpMeasurement,
 };
 pub use premarket::{
     run_premarket_checks, CheckStatus, PreMarketCheckItem, PreMarketInputs, PreMarketReport,

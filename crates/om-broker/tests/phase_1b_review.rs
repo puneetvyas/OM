@@ -1,23 +1,26 @@
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use om_broker::{
-    encode_sntp_server_reply, fetch_egress_ip, is_us_dst_date, is_within_market_hours_ist,
-    load_instruments_from_sqlite, parse_kite_binary_frame, parse_kite_instruments_csv,
-    parse_kite_ws_text_postback, run_premarket_checks, save_instruments_to_sqlite,
-    search_instruments, validate_and_save_instruments_to_sqlite, BrokerAdapter, BrokerAdapterKind,
-    BrokerError, CancelOrderRequest, CheckStatus, CommandOutput, CommandRunner, CurlHttpTransport,
-    HttpMethod, HttpRequest, HttpResponse, HttpTransport, HttpTransportError,
-    InstrumentRefreshGuard, InstrumentSearchQuery, KiteCliAdapter, KiteConnectAdapter,
-    KiteSessionManager, LedgerPolicyBlockRecorder, MarginsSnapshot, MarketCalendar,
-    ModifyOrderRequest, OAuthCallbackListener, PlaceOrderRequest, PreMarketInputs,
-    PreMarketVerdict, SegmentMargin, SessionInfo, SessionState, SntpClockClient, StalenessTracker,
-    SubscriptionAllocator, SubscriptionPriority, SystemCommandRunner, TickFreshness, TickMode,
-    WsPostbackBuffer, WsTextPostback,
+    decode_sntp_measurement, encode_sntp_server_reply, encode_sntp_server_reply_for_request,
+    fetch_egress_ip, is_us_dst_date, is_within_market_hours_ist, load_instruments_from_sqlite,
+    parse_kite_binary_frame, parse_kite_instruments_csv, parse_kite_ws_text_postback,
+    run_premarket_checks, search_instruments, validate_and_save_instruments_to_sqlite,
+    BrokerAdapter, BrokerAdapterKind, BrokerError, CancelOrderRequest, CheckStatus, CommandOutput,
+    CommandRunner, CurlHttpTransport, HttpMethod, HttpRequest, HttpResponse, HttpTransport,
+    HttpTransportError, InstrumentParseReport, InstrumentRefreshGuard, InstrumentSearchQuery,
+    KiteCliAdapter, KiteConnectAdapter, KiteSessionManager, LedgerPolicyBlockRecorder,
+    MarginsSnapshot, MarketCalendar, ModifyOrderRequest, OAuthCallbackListener, PlaceOrderRequest,
+    PolicyBlockRecorder, PreMarketInputs, PreMarketVerdict, SegmentMargin, SessionInfo,
+    SessionState, SntpClockClient, StalenessTracker, SubscriptionAllocator, SubscriptionPriority,
+    SystemCommandRunner, TickFreshness, TickMode, WsPostbackBuffer, WsTextPostback,
 };
 use om_domain::{
     ClientTag, Exchange, KiteBrokerStatus, MarketProtection, Money, OmConfig, Order, OrderRole,
     OrderSource, OrderType, Price, Product, Side, TradingMode, Validity,
 };
-use om_storage::{AccountRecord, InMemoryAuditAnchor, InMemorySecretStore, Ledger, SecretString};
+use om_storage::{
+    AccountRecord, InMemoryAuditAnchor, InMemorySecretStore, KeychainError, Ledger, SecretStore,
+    SecretString,
+};
 use rusqlite::Connection;
 use rust_decimal::Decimal;
 use std::collections::VecDeque;
@@ -395,6 +398,14 @@ fn mf2_exhaustive_reply_matrix_for_kite_connect_place_modify_cancel() {
             Expect::SessionExpired,
         ),
         (
+            "400 DataException unclear (OMS reply unreadable, R2-MF1)",
+            Ok(HttpResponse {
+                status: 400,
+                body: br#"{"status":"error","error_type":"DataException","message":"Invalid OMS response"}"#.to_vec(),
+            }),
+            Expect::Ambiguous,
+        ),
+        (
             "400 GeneralException unclear",
             Ok(HttpResponse {
                 status: 400,
@@ -533,6 +544,15 @@ fn mf2_exhaustive_reply_matrix_for_kite_cli_place_modify_cancel() {
             Ok(CommandOutput {
                 exit_code: 1,
                 stdout: r#"{"ok":false,"error":{"type":"TimeoutError","message":"deadline"}}"#.into(),
+                stderr: String::new(),
+            }),
+            Expect::Ambiguous,
+        ),
+        (
+            "exit 1 DataException unclear (R2-MF1)",
+            Ok(CommandOutput {
+                exit_code: 1,
+                stdout: r#"{"ok":false,"error":{"type":"DataException","message":"bad oms reply"}}"#.into(),
                 stderr: String::new(),
             }),
             Expect::Ambiguous,
@@ -862,7 +882,7 @@ instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick
 
     // Save 10 instruments to SQLite to test MF-6 guards.
     let mut conn = Connection::open_in_memory().unwrap();
-    om_storage::migrations::run_migrations(&conn).unwrap();
+    om_storage::migrations::run_migrations(&mut conn).unwrap();
     let mut ten = parsed.instruments.clone();
     for i in 0..5u64 {
         let mut extra = parsed.instruments[1].clone();
@@ -870,7 +890,19 @@ instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick
         extra.tradingsymbol = format!("STOCK{i}");
         ten.push(extra);
     }
-    save_instruments_to_sqlite(&mut conn, &ten).unwrap();
+    let test_guard = InstrumentRefreshGuard::with_min_instruments(1);
+    validate_and_save_instruments_to_sqlite(
+        &mut conn,
+        &InstrumentParseReport {
+            instruments: ten,
+            skipped_unsupported_exchange: 0,
+            skipped_malformed: 0,
+            deduplicated_identical: 0,
+            conflicting_duplicates: Vec::new(),
+        },
+        &test_guard,
+    )
+    .unwrap();
     assert_eq!(load_instruments_from_sqlite(&conn).unwrap().len(), 10);
 
     // 1) Header-only CSV MUST NOT wipe existing rows!
@@ -879,12 +911,7 @@ instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick
         today,
     )
     .unwrap();
-    assert!(validate_and_save_instruments_to_sqlite(
-        &mut conn,
-        &header_only,
-        &InstrumentRefreshGuard::default(),
-    )
-    .is_err());
+    assert!(validate_and_save_instruments_to_sqlite(&mut conn, &header_only, &test_guard).is_err());
     assert_eq!(load_instruments_from_sqlite(&conn).unwrap().len(), 10);
 
     // 2) >50% row-count drop (10 -> 2) MUST NOT wipe existing rows!
@@ -895,12 +922,7 @@ instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick
         today,
     )
     .unwrap();
-    assert!(validate_and_save_instruments_to_sqlite(
-        &mut conn,
-        &shrunk,
-        &InstrumentRefreshGuard::default(),
-    )
-    .is_err());
+    assert!(validate_and_save_instruments_to_sqlite(&mut conn, &shrunk, &test_guard).is_err());
     assert_eq!(load_instruments_from_sqlite(&conn).unwrap().len(), 10);
 
     // 3) High malformed ratio (>5%) MUST NOT wipe existing rows!
@@ -911,12 +933,7 @@ instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick
         today,
     )
     .unwrap();
-    assert!(validate_and_save_instruments_to_sqlite(
-        &mut conn,
-        &high_bad,
-        &InstrumentRefreshGuard::default(),
-    )
-    .is_err());
+    assert!(validate_and_save_instruments_to_sqlite(&mut conn, &high_bad, &test_guard).is_err());
     assert_eq!(load_instruments_from_sqlite(&conn).unwrap().len(), 10);
 }
 
@@ -1340,8 +1357,13 @@ instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick
     );
 
     let mut conn = Connection::open_in_memory().unwrap();
-    om_storage::migrations::run_migrations(&conn).unwrap();
-    save_instruments_to_sqlite(&mut conn, &r2.instruments).unwrap();
+    om_storage::migrations::run_migrations(&mut conn).unwrap();
+    validate_and_save_instruments_to_sqlite(
+        &mut conn,
+        &r2,
+        &InstrumentRefreshGuard::with_min_instruments(1),
+    )
+    .unwrap();
     assert!(om_broker::is_instrument_master_fresh(&conn, fixed_now()).unwrap());
     assert!(
         !om_broker::is_instrument_master_fresh(&conn, fixed_now() + Duration::days(1)).unwrap()
@@ -1393,8 +1415,11 @@ fn net_oauth_parser_sntp_codec_egress_ip_and_curl_stdin_config() {
         Err(BrokerError::Parse(_))
     ));
 
-    // 4) CurlHttpTransport passes Authorization & form fields cleanly via stdin config (never argv)
+    // 4) CurlHttpTransport passes -q first, uses /usr/bin/curl on Unix, disables retries, enables gzip!
     let curl = CurlHttpTransport::default();
+    assert_eq!(CurlHttpTransport::cli_args()[0], "-q");
+    #[cfg(unix)]
+    assert_eq!(curl.binary, "/usr/bin/curl");
     let cfg = curl.build_curl_stdin_config(&HttpRequest {
         method: HttpMethod::Post,
         url: "https://api.kite.trade/orders/regular".into(),
@@ -1404,18 +1429,480 @@ fn net_oauth_parser_sntp_codec_egress_ip_and_curl_stdin_config() {
             ("quantity".into(), "10".into()),
         ],
     });
+    assert!(cfg.contains("retry = 0"));
+    assert!(cfg.contains("compressed"));
     assert!(cfg.contains("request = POST"));
     assert!(cfg.contains("tradingsymbol=NIFTY%2050&quantity=10"));
     assert!(cfg.contains("header = \"Authorization: token key:secret\""));
 }
 
+// ---------------------------------------------------------------------------
+// Round 2 regression tests: Migrations, Session, CLI, Instruments, WS, SNTP
+// ---------------------------------------------------------------------------
+
+#[test]
+fn r2_migration_002_is_atomic_and_reopen_safe() {
+    let mut conn = Connection::open_in_memory().unwrap();
+    om_storage::migrations::run_migrations(&mut conn).unwrap();
+    om_storage::migrations::run_migrations(&mut conn).unwrap();
+    let max_v: i64 = conn
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(max_v, 2);
+
+    // Simulate an interrupted Migration 002 transaction rolling back before commit:
+    // the DB remains cleanly at v1 and a subsequent run_migrations succeeds without duplicate-column error!
+    let mut conn2 = Connection::open_in_memory().unwrap();
+    {
+        let tx = conn2.transaction().unwrap();
+        tx.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_utc TEXT NOT NULL);
+             CREATE TABLE instruments (instrument_token INTEGER, valid_date TEXT, exchange TEXT, tradingsymbol TEXT, name TEXT, expiry TEXT, strike_dec TEXT, lot_size INTEGER, tick_size_dec TEXT);
+             INSERT INTO schema_migrations VALUES (1, '2026-12-31T00:00:00Z');",
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+    {
+        let tx = conn2.transaction().unwrap();
+        tx.execute(
+            "ALTER TABLE instruments ADD COLUMN instrument_type TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .unwrap();
+        drop(tx); // simulated crash rolls back partial ALTER!
+    }
+    om_storage::migrations::run_migrations(&mut conn2).unwrap();
+    let v: i64 = conn2
+        .query_row("SELECT MAX(version) FROM schema_migrations", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(v, 2);
+}
+
+#[test]
+fn r2_inc1_inc2_sf2_session_pinning_after_clear_keychain_error_and_late_403() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct ControllableSecretStore {
+        inner: InMemorySecretStore,
+        fail_read_pinned: AtomicBool,
+        fail_write_session: AtomicBool,
+        fail_delete_session: AtomicBool,
+    }
+    impl SecretStore for ControllableSecretStore {
+        fn set_secret(&self, key: &str, value: &SecretString) -> Result<(), KeychainError> {
+            if self.fail_write_session.load(Ordering::SeqCst) && key.ends_with(":kite_session") {
+                return Err(KeychainError::Backend(
+                    "simulated keychain write fail".into(),
+                ));
+            }
+            self.inner.set_secret(key, value)
+        }
+        fn get_secret(&self, key: &str) -> Result<SecretString, KeychainError> {
+            if self.fail_read_pinned.load(Ordering::SeqCst) && key.ends_with(":kite_pinned_user_id")
+            {
+                return Err(KeychainError::Backend(
+                    "simulated keychain read fail".into(),
+                ));
+            }
+            self.inner.get_secret(key)
+        }
+        fn delete_secret(&self, key: &str) -> Result<(), KeychainError> {
+            if self.fail_delete_session.load(Ordering::SeqCst) && key.ends_with(":kite_session") {
+                return Err(KeychainError::Backend(
+                    "simulated keychain delete fail".into(),
+                ));
+            }
+            self.inner.delete_secret(key)
+        }
+    }
+
+    let store = ControllableSecretStore {
+        inner: InMemorySecretStore::default(),
+        fail_read_pinned: AtomicBool::new(false),
+        fail_write_session: AtomicBool::new(false),
+        fail_delete_session: AtomicBool::new(false),
+    };
+    let mut mgr =
+        KiteSessionManager::new("puneet-main", TradingMode::Paper, "06:00", &store).unwrap();
+    mgr.store_app_credentials(&SecretString::new("k1"), &SecretString::new("s1"))
+        .unwrap();
+
+    // 1) Initial login as AB1234 pins dedicated key `kite_pinned_user_id`.
+    let t_ab = QueuedHttp::new(vec![Ok(HttpResponse {
+        status: 200,
+        body: br#"{"status":"success","data":{"user_id":"AB1234","access_token":"tok_v1"}}"#
+            .to_vec(),
+    })]);
+    mgr.exchange_request_token(&t_ab, "r1", fixed_now())
+        .unwrap();
+
+    // 2) R2-INC1: clear_session() MUST NOT erase pinned user_id! A new manager (restart) still blocks OTHER99!
+    mgr.clear_session().unwrap();
+    let mut restarted =
+        KiteSessionManager::new("puneet-main", TradingMode::Paper, "06:00", &store).unwrap();
+    let t_other = QueuedHttp::new(vec![Ok(HttpResponse {
+        status: 200,
+        body: br#"{"status":"success","data":{"user_id":"OTHER99","access_token":"tok_other"}}"#
+            .to_vec(),
+    })]);
+    assert!(matches!(
+        restarted.exchange_request_token(&t_other, "r_other", fixed_now()),
+        Err(BrokerError::SessionExpired(msg)) if msg.contains("pinned 'AB1234'")
+    ));
+
+    // 3) R2-INC1: Keychain read error on pinned user_id MUST refuse login fail-closed!
+    store.fail_read_pinned.store(true, Ordering::SeqCst);
+    let t_never = QueuedHttp::new(vec![]);
+    assert!(matches!(
+        restarted.exchange_request_token(&t_never, "r2", fixed_now()),
+        Err(BrokerError::Storage(_))
+    ));
+    assert_eq!(t_never.call_count(), 0);
+    store.fail_read_pinned.store(false, Ordering::SeqCst);
+
+    // 4) Re-login cleanly as AB1234 with tok_v2.
+    let t_v2 = QueuedHttp::new(vec![Ok(HttpResponse {
+        status: 200,
+        body: br#"{"status":"success","data":{"user_id":"AB1234","access_token":"tok_v2"}}"#
+            .to_vec(),
+    })]);
+    restarted
+        .exchange_request_token(&t_v2, "r_v2", fixed_now())
+        .unwrap();
+
+    // 5) R2-SF2: Late 403 for OLD token ("tok_v1") MUST NOT kill the new tok_v2 login!
+    restarted
+        .mark_signed_out_elsewhere_for_token("tok_v1")
+        .unwrap();
+    assert_eq!(
+        restarted.session_info(fixed_now()).state,
+        SessionState::SignedIn
+    );
+
+    // 6) R2-INC2: 403 for ACTIVE token ("tok_v2") when Keychain write FAILS still marks SignedOutElsewhere in memory!
+    store.fail_write_session.store(true, Ordering::SeqCst);
+    assert!(restarted
+        .mark_signed_out_elsewhere_for_token("tok_v2")
+        .is_err());
+    assert_eq!(
+        restarted.session_info(fixed_now()).state,
+        SessionState::SignedOutElsewhere
+    );
+    assert!(matches!(
+        restarted.load_active_auth(fixed_now()),
+        Err(BrokerError::SessionExpired(_))
+    ));
+
+    // Self-review guard: a failed clear_session() MUST NOT clear signed_out_in_memory and unmask
+    // the stale Keychain bundle as SignedIn!
+    store.fail_delete_session.store(true, Ordering::SeqCst);
+    assert!(restarted.clear_session().is_err());
+    assert_eq!(
+        restarted.session_info(fixed_now()).state,
+        SessionState::SignedOutElsewhere
+    );
+    store.fail_delete_session.store(false, Ordering::SeqCst);
+}
+
+#[test]
+fn r2_inc3_inc4_sf6_act12_without_order_grandchild_timeout_and_cli_modify_validity() {
+    // 1) R2-INC3: ACT-12 block on cancel (internal_id=None) AND place with unknown internal_id
+    // MUST still persist POLICY_BLOCK rows into audit_log (no orders FK required)!
+    let ledger = Ledger::open_in_memory(
+        SecretString::new("audit-key"),
+        Some(Box::new(InMemoryAuditAnchor::default())),
+    )
+    .unwrap();
+    let shared_ledger = Mutex::new(ledger);
+    let recorder = LedgerPolicyBlockRecorder::new(&shared_ledger);
+    let empty_runner = QueuedCli::new(vec![]);
+    let cli = KiteCliAdapter::new("puneet-main", TradingMode::Live, &empty_runner)
+        .with_policy_recorder(&recorder)
+        .with_clock(fixed_now);
+
+    let err1 = cli
+        .cancel_order(&CancelOrderRequest {
+            internal_id: None,
+            broker_order_id: "B-1".into(),
+            source: OrderSource::Schedule {
+                schedule_id: "sched-9".into(),
+            },
+            confirm: true,
+        })
+        .unwrap_err();
+    assert!(matches!(
+        err1,
+        BrokerError::AutomatedOrderBlockedOnKiteCli {
+            audit_error: None,
+            ..
+        }
+    ));
+
+    let mut unknown_order_req = sample_place_req(OrderType::Limit, None);
+    unknown_order_req.source = OrderSource::AlertRule {
+        alert_id: "alt-9".into(),
+    };
+    let err2 = cli.place_order(&unknown_order_req).unwrap_err();
+    assert!(matches!(
+        err2,
+        BrokerError::AutomatedOrderBlockedOnKiteCli {
+            audit_error: None,
+            ..
+        }
+    ));
+
+    {
+        let mut guard = shared_ledger.lock().unwrap();
+        let count: i64 = guard
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM audit_log WHERE event_type = 'POLICY_BLOCK'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 2);
+        assert!(guard.verify_audit_chain().is_ok());
+    }
+
+    // Failing PolicyBlockRecorder surfaces its error via audit_error: Some(...)!
+    struct FailingRecorder;
+    impl PolicyBlockRecorder for FailingRecorder {
+        fn record_act12_block(
+            &self,
+            _internal_id: Option<Uuid>,
+            _order_source: &OrderSource,
+            _action: &str,
+            _now_utc: DateTime<Utc>,
+        ) -> Result<(), String> {
+            Err("audit disk full".into())
+        }
+    }
+    let cli_fail_rec = KiteCliAdapter::new("puneet-main", TradingMode::Live, &empty_runner)
+        .with_policy_recorder(&FailingRecorder)
+        .with_clock(fixed_now);
+    let err3 = cli_fail_rec.place_order(&unknown_order_req).unwrap_err();
+    assert!(matches!(
+        err3,
+        BrokerError::AutomatedOrderBlockedOnKiteCli {
+            audit_error: Some(ref e),
+            ..
+        } if e.contains("audit disk full")
+    ));
+
+    // Missing PolicyBlockRecorder also surfaces audit_error: Some(...) so unwired auditing is never silent!
+    let cli_no_rec = KiteCliAdapter::new("puneet-main", TradingMode::Live, &empty_runner);
+    let err4 = cli_no_rec.place_order(&unknown_order_req).unwrap_err();
+    assert!(matches!(
+        err4,
+        BrokerError::AutomatedOrderBlockedOnKiteCli {
+            audit_error: Some(ref e),
+            ..
+        } if e.contains("no PolicyBlockRecorder")
+    ));
+
+    // Contradictory dry_run=true when confirm=true MUST fail safely as AmbiguousNetwork!
+    let bad_dry_runner = QueuedCli::new(vec![Ok(CommandOutput {
+        exit_code: 0,
+        stdout: r#"{"dry_run":true}"#.into(),
+        stderr: String::new(),
+    })]);
+    let cli_bad_dry = KiteCliAdapter::new("puneet-main", TradingMode::Live, &bad_dry_runner);
+    assert!(matches!(
+        cli_bad_dry.place_order(&sample_place_req(OrderType::Limit, None)),
+        Err(BrokerError::AmbiguousNetwork(_))
+    ));
+
+    // 2) R2-SF6: CLI modify_order forwards --validity IOC!
+    let mod_runner = QueuedCli::new(vec![Ok(CommandOutput {
+        exit_code: 0,
+        stdout: r#"{"order_id":"B-100"}"#.into(),
+        stderr: String::new(),
+    })]);
+    let cli_mod = KiteCliAdapter::new("puneet-main", TradingMode::Live, &mod_runner);
+    let mut ioc_mod = sample_modify_req(OrderType::Limit, None);
+    ioc_mod.validity = Validity::Ioc;
+    cli_mod.modify_order(&ioc_mod).unwrap();
+    let sent_args = mod_runner.calls.lock().unwrap()[0].clone();
+    let val_idx = sent_args
+        .iter()
+        .position(|a| a == "--validity")
+        .expect("--validity flag must be passed on modify_order");
+    assert_eq!(sent_args[val_idx + 1], "IOC");
+
+    // 3) R2-INC4: Grandchild holding stdout pipe is killed with its process group promptly!
+    let start = std::time::Instant::now();
+    let runner = SystemCommandRunner::with_timeout(StdDuration::from_millis(250));
+    let timeout_err = runner
+        .run("/bin/sh", &["-c".into(), "sleep 6 & wait".into()])
+        .unwrap_err();
+    let elapsed = start.elapsed();
+    assert!(timeout_err.contains("timed out"), "got: {timeout_err}");
+    assert!(
+        elapsed < StdDuration::from_secs(2),
+        "grandchild held pipe open too long: {elapsed:?}"
+    );
+}
+
+#[test]
+fn r2_sf4_sf5_sf8_per_exchange_drop_duplicates_negative_tick_and_holidays_toml() {
+    let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+
+    // 1) R2-SF4: Default guard rejects a 1-row first download!
+    let one_row = parse_kite_instruments_csv(
+        "instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n\
+         408065,1594,INFY,INFOSYS,1500,,0,0.05,1,EQ,NSE,NSE\n",
+        today,
+    )
+    .unwrap();
+    let mut conn = Connection::open_in_memory().unwrap();
+    om_storage::migrations::run_migrations(&mut conn).unwrap();
+    assert!(validate_and_save_instruments_to_sqlite(
+        &mut conn,
+        &one_row,
+        &InstrumentRefreshGuard::default(),
+    )
+    .is_err());
+
+    // 2) R2-SF4: Losing every MCX row (40% overall drop: 20 -> 12) MUST be rejected by per-exchange guard!
+    let mut csv_20 = String::from(
+        "instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n",
+    );
+    for i in 1..=10u64 {
+        csv_20.push_str(&format!("{i},{i},NSE{i},NSE{i},100,,0,0.05,1,EQ,NSE,NSE\n"));
+    }
+    for i in 101..=110u64 {
+        csv_20.push_str(&format!(
+            "{i},{i},MCX{i},MCX{i},100,2027-01-29,0,1.0,1,FUT,MCX-FUT,MCX\n"
+        ));
+    }
+    let r20 = parse_kite_instruments_csv(&csv_20, today).unwrap();
+    let guard_small = InstrumentRefreshGuard::with_min_instruments(5);
+    validate_and_save_instruments_to_sqlite(&mut conn, &r20, &guard_small).unwrap();
+    assert_eq!(load_instruments_from_sqlite(&conn).unwrap().len(), 20);
+
+    let mut csv_no_mcx = String::from(
+        "instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n",
+    );
+    for i in 1..=12u64 {
+        csv_no_mcx.push_str(&format!("{i},{i},NSE{i},NSE{i},100,,0,0.05,1,EQ,NSE,NSE\n"));
+    }
+    let r_no_mcx = parse_kite_instruments_csv(&csv_no_mcx, today).unwrap();
+    let err =
+        validate_and_save_instruments_to_sqlite(&mut conn, &r_no_mcx, &guard_small).unwrap_err();
+    assert!(err.to_string().contains("MCX"), "got: {err}");
+    assert_eq!(load_instruments_from_sqlite(&conn).unwrap().len(), 20);
+
+    // 3) R2-SF5: Identical duplicate collapsed cleanly; conflicting duplicate flagged without SQLite failure!
+    let dup_csv = "\
+instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n\
+256265,1001,NIFTY 50,NIFTY 50,24500,,0,0,0,EQ,INDICES,NSE\n\
+256265,1001,NIFTY 50,NIFTY 50,24500,,0,0,0,EQ,INDICES,NSE\n\
+408065,1594,INFY,INFOSYS,1500,,0,0.05,1,EQ,NSE,NSE\n\
+408065,1594,INFY_ALT,INFOSYS,1500,,0,0.10,1,EQ,NSE,NSE\n";
+    let dup_rep = parse_kite_instruments_csv(dup_csv, today).unwrap();
+    assert_eq!(dup_rep.instruments.len(), 2);
+    assert_eq!(dup_rep.deduplicated_identical, 1);
+    assert_eq!(dup_rep.conflicting_duplicates, vec![408065]);
+
+    // 4) R2-SF8: Negative-price packet skipped & counted without discarding good ticks in frame!
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&3u16.to_be_bytes());
+    frame.extend_from_slice(&8u16.to_be_bytes());
+    frame.extend_from_slice(&408065u32.to_be_bytes());
+    frame.extend_from_slice(&150_000i32.to_be_bytes());
+    frame.extend_from_slice(&8u16.to_be_bytes());
+    frame.extend_from_slice(&999u32.to_be_bytes());
+    frame.extend_from_slice(&(-500i32).to_be_bytes());
+    frame.extend_from_slice(&8u16.to_be_bytes());
+    frame.extend_from_slice(&738561u32.to_be_bytes());
+    frame.extend_from_slice(&250_000i32.to_be_bytes());
+
+    let decoded = parse_kite_binary_frame(&frame, fixed_now()).unwrap();
+    assert_eq!(decoded.ticks.len(), 2);
+    assert_eq!(decoded.skipped_invalid_packets, 1);
+    assert_eq!(decoded.ticks[0].instrument_token, 408065);
+    assert_eq!(decoded.ticks[1].instrument_token, 738561);
+
+    // 5) R2-SC2: Load real config/holidays.toml cleanly!
+    let cal = MarketCalendar::from_toml_str(include_str!("../../../config/holidays.toml")).unwrap();
+    let rep_day = DateTime::parse_from_rfc3339("2026-01-26T11:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    let budget_day = DateTime::parse_from_rfc3339("2026-02-01T11:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert!(!is_within_market_hours_ist(Exchange::NSE, rep_day, &cal));
+    assert!(is_within_market_hours_ist(Exchange::NSE, budget_day, &cal));
+}
+
+#[test]
+fn r2_sf7_sntp_rejects_li3_stratum16_originate_mismatch_and_computes_offset() {
+    let t1 = fixed_now();
+    let t2 = t1 + Duration::milliseconds(1020);
+    let t3 = t2 + Duration::milliseconds(2);
+    let t4 = t1 + Duration::milliseconds(42);
+
+    let mut req = [0u8; 48];
+    req[0] = 0x23;
+    let t1_wire: [u8; 8] = {
+        let reply = encode_sntp_server_reply(t1);
+        reply[40..48].try_into().unwrap()
+    };
+    req[40..48].copy_from_slice(&t1_wire);
+
+    let good = encode_sntp_server_reply_for_request(&req, t2, t3);
+    let meas = decode_sntp_measurement(&good, &t1_wire, t1, t4).unwrap();
+    assert_eq!(meas.offset_ms, 1000);
+    assert_eq!(meas.round_trip_delay_ms, 40);
+    assert_eq!(meas.stratum, 2);
+
+    // Reject LI=3 (unsynchronized alarm)
+    let mut bad_li = good;
+    bad_li[0] = (3 << 6) | (4 << 3) | 4;
+    assert!(decode_sntp_measurement(&bad_li, &t1_wire, t1, t4).is_err());
+
+    // Reject stratum=16 (unsynchronized)
+    let mut bad_stratum = good;
+    bad_stratum[1] = 16;
+    assert!(decode_sntp_measurement(&bad_stratum, &t1_wire, t1, t4).is_err());
+
+    // Reject mismatched originate timestamp
+    let bad_origin = [0xAAu8; 8];
+    assert!(decode_sntp_measurement(&good, &bad_origin, t1, t4).is_err());
+
+    // Reject backwards server timestamps (t3 < t2)
+    let bad_t3_lt_t2 = encode_sntp_server_reply_for_request(&req, t3, t2);
+    assert!(decode_sntp_measurement(&bad_t3_lt_t2, &t1_wire, t1, t4).is_err());
+
+    // R2-SF3: parse_oauth_callback_target rejects wrong path and missing status=success
+    assert!(
+        om_broker::parse_oauth_callback_target("/other?request_token=x&status=success").is_err()
+    );
+    assert!(om_broker::parse_oauth_callback_target("/callback?request_token=x").is_err());
+}
+
 #[test]
 #[ignore = "requires loopback TCP/UDP sockets outside sandbox"]
 fn real_loopback_oauth_callback_and_sntp_udp_round_trip() {
-    // 1) Real loopback OAuthCallbackListener (ignores /favicon.ico, captures request_token)
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    // 1) Real loopback OAuthCallbackListener survives speculative empty connect, stray path,
+    //    and missing status=success before capturing the real redirect (R2-SF3)!
     let listener = OAuthCallbackListener::bind(0).unwrap();
     let addr = listener.local_addr();
     let client_thread = std::thread::spawn(move || {
+        // Speculative preconnect: open & immediately close (0 bytes)
+        let s0 = TcpStream::connect(addr).unwrap();
+        drop(s0);
+
+        // Stray non-/callback path
         let mut s1 = TcpStream::connect(addr).unwrap();
         s1.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
             .unwrap();
@@ -1423,34 +1910,108 @@ fn real_loopback_oauth_callback_and_sntp_udp_round_trip() {
         let _ = s1.read(&mut sink);
         drop(s1);
 
+        // Stray /callback missing status=success
         let mut s2 = TcpStream::connect(addr).unwrap();
-        s2.write_all(
-            b"GET /callback?request_token=tok_from_browser_99&status=success HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        s2.write_all(b"GET /callback?request_token=incomplete HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .unwrap();
+        let _ = s2.read(&mut sink);
+        drop(s2);
+
+        // Non-GET method gets 405 and keeps waiting
+        let mut s2b = TcpStream::connect(addr).unwrap();
+        s2b.write_all(
+            b"POST /callback?request_token=bad&status=success HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        )
+        .unwrap();
+        let _ = s2b.read(&mut sink);
+        drop(s2b);
+
+        // Real Zerodha OAuth redirect split across two TCP writes
+        let mut s3 = TcpStream::connect(addr).unwrap();
+        s3.write_all(b"GET /call").unwrap();
+        s3.flush().unwrap();
+        std::thread::sleep(StdDuration::from_millis(15));
+        s3.write_all(
+            b"back?request_token=tok_from_browser_99&status=success HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         )
         .unwrap();
         let mut resp = String::new();
-        let _ = s2.read_to_string(&mut resp);
+        let _ = s3.read_to_string(&mut resp);
         assert!(resp.contains("200 OK"));
     });
     let tok = listener
-        .wait_for_request_token(StdDuration::from_secs(2))
+        .wait_for_request_token(StdDuration::from_secs(3))
         .unwrap();
     client_thread.join().unwrap();
     assert_eq!(tok, "tok_from_browser_99");
 
-    // 2) Real loopback UDP SNTP client & RFC 4330 decode
+    // 2) Real loopback UDP SNTP client & RFC 4330 measurement
     let server_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
     let server_addr = server_sock.local_addr().unwrap();
-    let expected_utc = fixed_now();
     let ntp_server = std::thread::spawn(move || {
         let mut req = [0u8; 48];
         let (_, peer) = server_sock.recv_from(&mut req).unwrap();
         assert_eq!(req[0], 0x23);
-        let reply = encode_sntp_server_reply(expected_utc);
+        let now = Utc::now();
+        let reply = encode_sntp_server_reply_for_request(&req, now, now);
         server_sock.send_to(&reply, peer).unwrap();
     });
     let sntp = SntpClockClient::new(server_addr.to_string(), StdDuration::from_secs(2));
-    let queried = sntp.query_utc().unwrap();
+    let meas = sntp.query_measurement().unwrap();
     ntp_server.join().unwrap();
-    assert_eq!(queried.timestamp(), expected_utc.timestamp());
+    assert_eq!(meas.stratum, 2);
+    assert!(meas.offset_ms.abs() < 2000);
+
+    // 3) R2-MF2: Hostile ~/.curlrc with `retry = 2` MUST still send EXACTLY ONE POST!
+    let fake_home = std::env::temp_dir().join(format!("om_curlrc_test_{}", Uuid::now_v7()));
+    std::fs::create_dir_all(&fake_home).unwrap();
+    std::fs::write(
+        fake_home.join(".curlrc"),
+        "retry = 2\nretry-delay = 0\nretry-all-errors\n",
+    )
+    .unwrap();
+
+    let post_count = Arc::new(AtomicUsize::new(0));
+    let http_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let http_addr = http_listener.local_addr().unwrap();
+    let pc = Arc::clone(&post_count);
+    let server_t = std::thread::spawn(move || {
+        let _ = http_listener.set_nonblocking(true);
+        let deadline = std::time::Instant::now() + StdDuration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if let Ok((mut stream, _)) = http_listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                pc.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 5\r\nConnection: close\r\n\r\nerror",
+                );
+            } else {
+                std::thread::sleep(StdDuration::from_millis(10));
+            }
+        }
+    });
+
+    let prev_home = std::env::var_os("HOME");
+    std::env::set_var("HOME", &fake_home);
+    let curl = CurlHttpTransport::default();
+    let resp = curl
+        .execute(&HttpRequest {
+            method: HttpMethod::Post,
+            url: format!("http://{http_addr}/orders/regular"),
+            headers: Vec::new(),
+            form_body: vec![("quantity".into(), "1".into())],
+        })
+        .unwrap();
+    if let Some(h) = prev_home {
+        std::env::set_var("HOME", h);
+    }
+    server_t.join().unwrap();
+    let _ = std::fs::remove_dir_all(&fake_home);
+    assert_eq!(resp.status, 500);
+    assert_eq!(
+        post_count.load(Ordering::SeqCst),
+        1,
+        "hostile .curlrc retry=2 must never resend a POST order!"
+    );
 }

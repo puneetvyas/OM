@@ -6,19 +6,22 @@ use om_domain::{BrokerOrderSnapshot, Exchange, KiteBrokerStatus, OrderType, Pric
 use rust_decimal::Decimal;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-/// Outcome of decoding a Kite Connect v3 binary WebSocket frame (SF-M1).
+/// Outcome of decoding a Kite Connect v3 binary WebSocket frame (SF-M1, R2-SF8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BinaryFrameResult {
     pub ticks: Vec<MarketTick>,
     /// Number of packets with unsupported/unknown lengths skipped without discarding good ticks.
     pub skipped_unknown_packets: usize,
+    /// Number of packets with corrupted/invalid field values (e.g. negative prices) skipped without discarding good ticks (R2-SF8).
+    pub skipped_invalid_packets: usize,
 }
 
 /// Parses a single Kite Connect v3 binary WebSocket frame (`MKT-4`).
 ///
 /// Supports 1B heartbeats, 8B LTP, 28B/32B Index Quote/Full, 44B Quote, and 184B Full (5-level depth).
-/// An unsupported packet length inside a structurally valid frame is skipped & counted rather than
-/// discarding good ticks in the same frame (SF-M1). Truncated frames still return `Err(BrokerError::Parse)`.
+/// Unsupported packet lengths AND individual invalid-price packets inside a structurally valid frame
+/// are skipped & counted rather than discarding good ticks (SF-M1, R2-SF8).
+/// Truncated frames still return `Err(BrokerError::Parse)`.
 pub fn parse_kite_binary_frame(
     frame: &[u8],
     received_utc: DateTime<Utc>,
@@ -27,12 +30,14 @@ pub fn parse_kite_binary_frame(
         return Ok(BinaryFrameResult {
             ticks: Vec::new(),
             skipped_unknown_packets: 0,
+            skipped_invalid_packets: 0,
         });
     }
     let packet_count = u16::from_be_bytes([frame[0], frame[1]]) as usize;
     let mut offset = 2usize;
     let mut ticks = Vec::with_capacity(packet_count);
     let mut skipped_unknown_packets = 0usize;
+    let mut skipped_invalid_packets = 0usize;
 
     for idx in 0..packet_count {
         if offset + 2 > frame.len() {
@@ -50,15 +55,17 @@ pub fn parse_kite_binary_frame(
         }
         let pkt = &frame[offset..offset + pkt_len];
         offset += pkt_len;
-        match parse_single_packet(pkt, received_utc)? {
-            Some(tick) => ticks.push(tick),
-            None => skipped_unknown_packets += 1,
+        match parse_single_packet(pkt, received_utc) {
+            Ok(Some(tick)) => ticks.push(tick),
+            Ok(None) => skipped_unknown_packets += 1,
+            Err(_) => skipped_invalid_packets += 1,
         }
     }
 
     Ok(BinaryFrameResult {
         ticks,
         skipped_unknown_packets,
+        skipped_invalid_packets,
     })
 }
 
@@ -580,6 +587,60 @@ impl MarketCalendar {
     ) {
         self.special_sessions
             .insert((exchange, date), (open_ist, close_ist));
+    }
+
+    /// Loads exchange holidays and special weekend sessions from a TOML file (`config/holidays.toml`, R2-SC2).
+    pub fn from_toml_str(raw: &str) -> Result<Self, BrokerError> {
+        #[derive(serde::Deserialize)]
+        struct HolidayEntry {
+            exchange: String,
+            date: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct SpecialSessionEntry {
+            exchange: String,
+            date: String,
+            open_ist: String,
+            close_ist: String,
+        }
+        #[derive(serde::Deserialize)]
+        struct HolidayFile {
+            #[serde(default)]
+            holidays: Vec<HolidayEntry>,
+            #[serde(default)]
+            special_sessions: Vec<SpecialSessionEntry>,
+        }
+
+        let parsed: HolidayFile = toml::from_str(raw)
+            .map_err(|e| BrokerError::Parse(format!("invalid holidays TOML: {e}")))?;
+        let mut cal = Self::default();
+
+        for h in parsed.holidays {
+            let ex = parse_exchange_str(&h.exchange)?;
+            let date = NaiveDate::parse_from_str(h.date.trim(), "%Y-%m-%d").map_err(|e| {
+                BrokerError::Parse(format!("invalid holiday date '{}': {e}", h.date))
+            })?;
+            cal.add_holiday(ex, date);
+        }
+        for s in parsed.special_sessions {
+            let ex = parse_exchange_str(&s.exchange)?;
+            let date = NaiveDate::parse_from_str(s.date.trim(), "%Y-%m-%d").map_err(|e| {
+                BrokerError::Parse(format!("invalid special session date '{}': {e}", s.date))
+            })?;
+            let open = NaiveTime::parse_from_str(s.open_ist.trim(), "%H:%M").map_err(|e| {
+                BrokerError::Parse(format!("invalid open_ist '{}': {e}", s.open_ist))
+            })?;
+            let close = NaiveTime::parse_from_str(s.close_ist.trim(), "%H:%M").map_err(|e| {
+                BrokerError::Parse(format!("invalid close_ist '{}': {e}", s.close_ist))
+            })?;
+            if close <= open {
+                return Err(BrokerError::InvalidInput(format!(
+                    "special session close_ist ({close}) must be after open_ist ({open})"
+                )));
+            }
+            cal.add_special_session(ex, date, open, close);
+        }
+        Ok(cal)
     }
 }
 

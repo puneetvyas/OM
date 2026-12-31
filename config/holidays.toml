@@ -1,0 +1,60 @@
+# OM — Indian Exchange Holiday & Special Session Calendar (2026)
+# Loaded by `MarketCalendar::from_toml_str` for accurate MKT-5 / RSK-10 staleness checks.
+# Refresh annually from NSE / BSE / MCX official holiday circulars.
+
+[[holidays]]
+exchange = "NSE"
+date = "2026-01-26" # Republic Day
+
+[[holidays]]
+exchange = "NFO"
+date = "2026-01-26"
+
+[[holidays]]
+exchange = "BSE"
+date = "2026-01-26"
+
+[[holidays]]
+exchange = "MCX"
+date = "2026-01-26"
+
+[[holidays]]
+exchange = "NSE"
+date = "2026-08-15" # Independence Day
+
+[[holidays]]
+exchange = "NSE"
+date = "2026-10-02" # Mahatma Gandhi Jayanti
+
+[[holidays]]
+exchange = "NFO"
+date = "2026-10-02"
+
+[[holidays]]
+exchange = "MCX"
+date = "2026-10-02"
+
+[[holidays]]
+exchange = "NSE"
+date = "2026-12-25" # Christmas
+
+[[holidays]]
+exchange = "NFO"
+date = "2026-12-25"
+
+[[holidays]]
+exchange = "MCX"
+date = "2026-12-25"
+
+# Special weekend trading sessions (e.g. Union Budget Day / Diwali Muhurat Trading)
+[[special_sessions]]
+exchange = "NSE"
+date = "2026-02-01"
+open_ist = "09:15"
+close_ist = "15:30"
+
+[[special_sessions]]
+exchange = "NFO"
+date = "2026-02-01"
+open_ist = "09:15"
+close_ist = "15:30"
