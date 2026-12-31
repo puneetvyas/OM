@@ -240,8 +240,11 @@ pub struct KiteCliDoctorReport {
 
 /// Optional secondary broker adapter wrapping Zerodha's `kite` CLI (`ADR-02`, `ACT-12`).
 ///
-/// Live order mutations (`confirm: true`) require `with_expected_user_id(...)` and verify the
-/// authenticated Kite CLI profile via `kite --json user profile` before issuing any write (R5-2).
+/// All account-scoped reads (`fetch_margins`, `fetch_orders`, `fetch_trades`, `fetch_positions`,
+/// `fetch_holdings` — in both Paper and Live modes) and live order mutations (`confirm: true`)
+/// require `with_expected_user_id(...)` and verify the authenticated Kite CLI profile via
+/// `kite --json user profile` before executing (`R5-2`, `R7-2`). Market-data reads (`fetch_quote_raw`)
+/// remain lightweight without extra profile checks.
 pub struct KiteCliAdapter<'a> {
     account_id: String,
     mode: TradingMode,
@@ -283,7 +286,9 @@ impl<'a> KiteCliAdapter<'a> {
         self
     }
 
-    /// Pins this CLI adapter to an expected Zerodha `user_id` (required before any live mutation, R5-2).
+    /// Pins this CLI adapter to an expected Zerodha `user_id` — required for all account-scoped
+    /// reads (`fetch_margins`/`fetch_orders`/`fetch_trades`/`fetch_positions`/`fetch_holdings` in
+    /// both Paper and Live modes) as well as live order mutations (`R5-2`, `R7-2`).
     pub fn with_expected_user_id(mut self, user_id: impl Into<String>) -> Self {
         let uid = user_id.into().trim().to_string();
         self.expected_user_id = (!uid.is_empty()).then_some(uid);

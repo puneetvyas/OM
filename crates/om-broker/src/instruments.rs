@@ -13,9 +13,10 @@ pub struct InstrumentParseReport {
     pub instruments: Vec<Instrument>,
     pub skipped_unsupported_exchange: usize,
     pub skipped_malformed: usize,
-    /// Exact duplicate rows (e.g., duplicate `INDICES` entries in Kite CSV) cleanly collapsed (R2-SF5).
+    /// Exact or metadata-only duplicate rows (e.g., `NIFTY 50` under `INDICES` & `NSE-INDICES`) cleanly collapsed (R2-SF5, R4-1).
     pub deduplicated_identical: usize,
-    /// Instrument tokens that appeared multiple times with conflicting attributes (kept first, flagged).
+    /// Instrument tokens whose duplicate rows conflicted on trading-critical fields (`exchange`, `tradingsymbol`,
+    /// `instrument_type`, `lot_size`, `tick_size`, `expiry`, or `strike`) — quarantined out of `instruments` and flagged (R3-5, R4-1).
     pub conflicting_duplicates: Vec<u64>,
 }
 

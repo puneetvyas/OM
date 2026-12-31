@@ -2,6 +2,8 @@
 
 Dec 25, 2026 · @Puneet Vyas
 
+> **Baseline Requirements Notice (`DOC-12`):** This document is preserved unchanged as the original Dec 25, 2026 business and functional requirements baseline (including its conceptual 8-state order lifecycle sketch). Where technical architecture evolved during Phase 1A–1B engineering—such as the hardened **10-state order FSM with in-flight overlays**, **HMAC-SHA256 audit log + signed external anchor**, **dual-clock freshness**, and **provisional calendar semantics**—the authoritative technical specification lives in [DESIGN.md](../DESIGN.md), [DECISIONS.md](../DECISIONS.md) (`ADR-07`–`ADR-18`), and [IMPLEMENTATION-STATUS.md](../IMPLEMENTATION-STATUS.md).
+
 ## Summary
 
 The terminal is a keyboard-first desktop application, with its own command line, for trading a Zerodha account across equity, derivatives, currency and commodities. It covers the full trading day: analysis, order entry, automated strategies, risk control, reconciliation and reporting.

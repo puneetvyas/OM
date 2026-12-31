@@ -1,11 +1,11 @@
-# OM — Default Configuration (Phase 1A)
+# OM — Default Configuration
 # All broker/regulatory limits are stored here because Zerodha/SEBI rules evolve.
 # Tightening any risk limit applies immediately; loosening queues for next trading day.
 
 [general]
 default_mode = "paper"              # CLI-2: Paper mode is default on new installs
 display_timezone = "Asia/Kolkata"   # UTC persisted internally, IST displayed
-ledger_retention_years = 8          # OD-5: Proposed 8-year ledger/audit retention
+ledger_retention_years = 8          # OD-5: Approved 8-year ledger/audit retention (confirm with accountant before R2 live)
 tick_retention_days = 30            # Default rolling retention for raw ticks
 # Security best practice (R3-M2): pin your Zerodha user_id (e.g. "AB1234") via
 # `KiteSessionManager::with_expected_user_id` / account config BEFORE your very first OAuth login.

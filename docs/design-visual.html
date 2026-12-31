@@ -762,7 +762,7 @@
   <main class="container">
     <!-- HERO -->
     <div class="hero">
-      <div class="hero-eyebrow">Draft Architecture · Pre-Commit Review · Dec 2026</div>
+      <div class="hero-eyebrow">Active Blueprint · Phase 1A (v0.02) &amp; Phase 1B (v0.3) Complete · Dec 31, 2026</div>
       <h1>OM: Keyboard-First Zerodha Order Management Terminal</h1>
       <p>
         Visual architectural blueprint derived from <code>docs/DESIGN.md</code> and the Business &amp; Functional Specification.
@@ -878,7 +878,7 @@
             <g class="node-box" data-node="ledger">
               <rect x="30" y="274" width="320" height="70" rx="10" fill="#111827" stroke="#34d399" stroke-width="1.4"/>
               <text x="46" y="299" fill="#f1f5f9" font-size="13" font-weight="700">SQLite Ledger + Hash-Chained Audit Log</text>
-              <text x="46" y="318" fill="#94a3b8" font-size="11.5">WAL · Write-before-send · 8-yr retention · SHA-256</text>
+              <text x="46" y="318" fill="#94a3b8" font-size="11.5">WAL · Write-before-send · 8-yr · HMAC-SHA256</text>
               <text x="46" y="334" fill="#34d399" font-size="11">Orders · Fills · Positions · Risk Decisions</text>
             </g>
 
@@ -1117,7 +1117,7 @@
               <rect x="344" y="134" width="126" height="70" rx="11" fill="#161f31" stroke="#38bdf8" stroke-width="1.8"/>
               <text x="407" y="158" text-anchor="middle" fill="#f1f5f9" font-size="12.5" font-weight="700">3. Submitting</text>
               <text x="407" y="175" text-anchor="middle" fill="#94a3b8" font-size="10">Persist pre-HTTP</text>
-              <text x="407" y="191" text-anchor="middle" fill="#38bdf8" font-size="9.5" font-family="ui-monospace, monospace">OM&lt;role&gt;ULID</text>
+              <text x="407" y="191" text-anchor="middle" fill="#38bdf8" font-size="9.5" font-family="ui-monospace, monospace">OM&lt;role&gt;B32</text>
             </g>
 
             <g class="fsm-state-box" id="s-ack" data-state="Acknowledged">
@@ -1216,20 +1216,20 @@
         <div style="margin-top:20px; padding:16px 18px; border-radius:12px; background:var(--bg-elev); border:1px solid var(--border);">
           <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
             <h3 style="margin:0; font-size:15px;">Broker Correlation Key &amp; 3-Tier Kite Reconciliation Ladder (ADR-10)</h3>
-            <span class="tag tag-blue">20-char Alphanumeric: <code>OM</code> + <code>E|X|F|B</code> + 17-char ULID (distinct per split child)</span>
+            <span class="tag tag-blue">20-char Alphanumeric: <code>OM</code> + <code>E|X|F|B</code> + 17-char 85-bit Crockford Base32 (42b ms + 16b seq + 27b rand)</span>
           </div>
           <div class="cli-flow" style="margin-bottom:0;">
             <div class="cli-step" style="border-top:2px solid var(--green);">
               <code>Tier 1 · Exact Tag (count == 1)</code>
-              <span>Auto-bind <code>broker_order_id</code>, advance state monotonically, clear symbol hold, fire any latched cancel.</span>
+              <span>Matcher returns <code>Tier1Exact</code>. Planned Phase 1D orchestration binds <code>broker_order_id</code>, advances state monotonically, clears symbol hold &amp; fires latched cancel.</span>
             </div>
             <div class="cli-step" style="border-top:2px solid var(--amber);">
               <code>Tier 2 · Multi-Match (count &gt; 1)</code>
-              <span>Link via <code>parent_order_id</code> if expected (CO/Iceberg); otherwise <strong>do not guess</strong>—hold symbol &amp; alert.</span>
+              <span>Matcher returns <code>Tier2MultiMatch</code> (no auto-resolution). Planned Phase 1D orchestration inspects <code>parent_order_id</code> or holds symbol &amp; alerts.</span>
             </div>
             <div class="cli-step" style="border-top:2px solid var(--red);">
               <code>Tier 3 · Missing Tag Candidate</code>
-              <span>Scan <code>[submit-5s, now]</code> tuple matches. <strong>Never auto-bind</strong>—surface candidates for manual operator confirm while symbol stays held.</span>
+              <span>Matcher scans unclaimed tuple matches with lower bound <code>&gt;= anchor_utc - 5s</code> (<code>submitted_utc</code> fallback <code>created_utc</code>; upper-bound policy in Phase 1D). <strong>Never auto-binds</strong>.</span>
             </div>
           </div>
         </div>
@@ -1306,7 +1306,7 @@
                 <td><span class="st-pill">RiskCheck</span> → <span class="st-pill term-err">Blocked</span></td>
                 <td><code>RSK-1..11</code> breach, Halted, <code>ACT-12</code>, or dequeue TTL fail</td>
                 <td>Fail-closed; <code>Halt</code> also purges queued non-exit orders here</td>
-                <td>Write <code>RISK_DECISIONS</code> + SHA-256 <code>AUDIT_LOG</code>; 0 net I/O</td>
+                <td>Write <code>RISK_DECISIONS</code> + HMAC-SHA256 <code>AUDIT_LOG</code>; 0 net I/O</td>
                 <td><code>RSK-1..11</code> · Exit <code>3</code></td>
               </tr>
               <tr data-edge="e-risk-sub" data-from="RiskCheck" data-to="Submitting">
@@ -1378,6 +1378,13 @@
                 <td>Crash/outage completed 100% of quantity</td>
                 <td>Bind <code>broker_order_id</code>; import deduplicated fills &amp; positions</td>
                 <td><code>ACT-5</code> · <code>INT-5</code></td>
+              </tr>
+              <tr data-edge="e-unk-fill" data-from="Unknown" data-to="PartiallyCancelled">
+                <td><span class="st-pill unk">Unknown</span> → <span class="st-pill warn">PartiallyCancelled</span></td>
+                <td>Tier-1 exact <code>client_tag</code> match partial fill + remainder closed</td>
+                <td>Crash/outage ended with <code>0 &lt; filled &lt; qty</code> and remainder cancelled/expired</td>
+                <td>Bind <code>broker_order_id</code>; import deduplicated fills; release remaining margin</td>
+                <td><code>ADR-07</code> · <code>INT-5</code></td>
               </tr>
               <tr data-edge="e-unk-not" data-from="Unknown" data-to="NotFilled">
                 <td><span class="st-pill unk">Unknown</span> → <span class="st-pill warn">NotFilled</span></td>
@@ -1547,7 +1554,7 @@
         <div>
           <div class="sec-kicker">04 · Storage &amp; Auditability</div>
           <h2 class="sec-title">SQLite Ledger Schema &amp; Tamper-Evident Audit Chain</h2>
-          <p class="sec-sub">Transactional WAL SQLite for orders &amp; risk decisions (8-year retention) + Parquet/DuckDB for ticks &amp; candles.</p>
+          <p class="sec-sub">Conceptual ER overview of WAL SQLite (authoritative physical DDL in <code>crates/om-storage/src/migrations.rs</code>, Migrations 001–002) + planned Parquet/DuckDB for ticks &amp; candles.</p>
         </div>
       </div>
 
@@ -1559,38 +1566,38 @@
             <rect x="16" y="18" width="175" height="28" rx="10" fill="rgba(56,189,248,0.16)"/>
             <text x="28" y="37" fill="#38bdf8" font-size="12" font-weight="700" font-family="ui-monospace, monospace">ACCOUNTS</text>
             <text x="28" y="62" fill="#f1f5f9" font-size="11" font-family="ui-monospace, monospace">PK account_id</text>
-            <text x="28" y="79" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   label · color_hex</text>
-            <text x="28" y="96" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   mode_default</text>
-            <text x="28" y="113" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   bod_capital · is_halted</text>
+            <text x="28" y="79" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   label · mode_default</text>
+            <text x="28" y="96" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   bod_capital · is_halted</text>
+            <text x="28" y="113" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   halt_reason · updated</text>
 
             <!-- INSTRUMENTS -->
             <rect x="16" y="152" width="175" height="106" rx="10" fill="#111827" stroke="#a78bfa" stroke-width="1.5"/>
             <rect x="16" y="152" width="175" height="28" rx="10" fill="rgba(167,139,250,0.16)"/>
-            <text x="28" y="171" fill="#a78bfa" font-size="12" font-weight="700" font-family="ui-monospace, monospace">INSTRUMENTS</text>
-            <text x="28" y="196" fill="#f1f5f9" font-size="11" font-family="ui-monospace, monospace">PK instrument_token</text>
-            <text x="28" y="213" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   exchange · symbol</text>
-            <text x="28" y="230" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   lot_size · tick_size</text>
-            <text x="28" y="247" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   expiry · valid_date</text>
+            <text x="28" y="171" fill="#a78bfa" font-size="12" font-weight="700" font-family="ui-monospace, monospace">INSTRUMENTS (Mig 002)</text>
+            <text x="28" y="196" fill="#f1f5f9" font-size="11" font-family="ui-monospace, monospace">PK (token, valid_date)</text>
+            <text x="28" y="213" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   exchange · symbol · type</text>
+            <text x="28" y="230" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   segment · lot · tick</text>
+            <text x="28" y="247" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   name · expiry · strike</text>
 
             <!-- ORDERS (Center Hub) -->
             <rect x="260" y="54" width="235" height="168" rx="10" fill="#111827" stroke="#34d399" stroke-width="2"/>
             <rect x="260" y="54" width="235" height="30" rx="10" fill="rgba(52,211,153,0.16)"/>
             <text x="272" y="74" fill="#34d399" font-size="12.5" font-weight="700" font-family="ui-monospace, monospace">ORDERS (Write-Ahead Hub)</text>
-            <text x="272" y="100" fill="#f1f5f9" font-size="11" font-family="ui-monospace, monospace">PK internal_id</text>
-            <text x="272" y="117" fill="#38bdf8" font-size="11" font-family="ui-monospace, monospace">UK request_id · client_tag</text>
-            <text x="272" y="134" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   broker_order_id</text>
-            <text x="272" y="151" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">FK account_id · token</text>
-            <text x="272" y="168" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   mode (paper/live) · source</text>
-            <text x="272" y="185" fill="#fbbf24" font-size="11" font-family="ui-monospace, monospace">   state (10 FSM) · mod_count</text>
-            <text x="272" y="202" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   created_utc</text>
+            <text x="272" y="100" fill="#f1f5f9" font-size="11" font-family="ui-monospace, monospace">PK internal_id · parent_id</text>
+            <text x="272" y="117" fill="#38bdf8" font-size="11" font-family="ui-monospace, monospace">UK (acct,req_id) · client_tag</text>
+            <text x="272" y="134" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   broker_order_id · mkt_prot</text>
+            <text x="272" y="151" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   source_json · qty · filled</text>
+            <text x="272" y="168" fill="#fbbf24" font-size="11" font-family="ui-monospace, monospace">   state (10 FSM) · version</text>
+            <text x="272" y="185" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   pending_op_json · cancel_req</text>
+            <text x="272" y="202" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   submitted_utc · updated_utc</text>
 
             <!-- FILLS -->
             <rect x="572" y="18" width="270" height="106" rx="10" fill="#111827" stroke="#34d399" stroke-width="1.5"/>
             <rect x="572" y="18" width="270" height="28" rx="10" fill="rgba(52,211,153,0.14)"/>
-            <text x="584" y="37" fill="#34d399" font-size="12" font-weight="700" font-family="ui-monospace, monospace">FILLS (Deduplicated by trade_id)</text>
+            <text x="584" y="37" fill="#34d399" font-size="12" font-weight="700" font-family="ui-monospace, monospace">FILLS · UK(broker_ord, trade_id)</text>
             <text x="584" y="62" fill="#f1f5f9" font-size="11" font-family="ui-monospace, monospace">PK fill_id · FK internal_id</text>
-            <text x="584" y="79" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   broker_trade_id · qty · price_dec</text>
-            <text x="584" y="96" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   est_charges_dec · actual_charges_dec</text>
+            <text x="584" y="79" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   broker_order_id · trade_id</text>
+            <text x="584" y="96" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   qty · price_dec · charges</text>
             <text x="584" y="113" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   filled_utc</text>
 
             <!-- RISK_DECISIONS -->
@@ -1600,7 +1607,7 @@
             <text x="584" y="192" fill="#f1f5f9" font-size="11" font-family="ui-monospace, monospace">PK decision_id · FK internal_id</text>
             <text x="584" y="209" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   result (PASS / WARN / BLOCK)</text>
             <text x="584" y="226" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   rules_json · snapshot_json</text>
-            <text x="584" y="243" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   decided_utc</text>
+            <text x="584" y="243" fill="#94a3b8" font-size="11" font-family="ui-monospace, monospace">   override_note · decided_utc</text>
 
             <!-- Relations -->
             <path d="M 191 80 L 260 110" stroke="#38bdf8" stroke-width="1.5" fill="none"/>
@@ -1610,7 +1617,7 @@
           </svg>
         </div>
 
-        <h4 style="margin: 18px 0 6px; font-size: 14px;">Append-Only SHA-256 Audit Chain (SEC-7 · Verified by <code>tt doctor</code>)</h4>
+        <h4 style="margin: 18px 0 6px; font-size: 14px;">Append-Only HMAC-SHA256 Audit Chain + Signed External Anchor (SEC-7 · <code>Ledger::verify_audit_chain</code>, surfaced via Phase 1D <code>tt doctor</code>)</h4>
         <div class="chain">
           <div class="block">
             <div class="b-head">SEQ #1041 · ORDER_DRAFT</div>
@@ -1628,7 +1635,7 @@
           <span class="chain-arrow">→</span>
           <div class="block">
             <div class="b-head">SEQ #1043 · BROKER_ACK</div>
-            <div>tag: OM-7f9c · id: 2612…</div>
+            <div>tag: OME01J9X4K8M2P7Q3R9V</div>
             <div class="b-prev">prev: 0x7c04…d19b</div>
             <div class="b-hash">hash: 0xe519…88fa</div>
           </div>
@@ -1655,24 +1662,22 @@
 
       <div class="two-col">
         <div class="card">
-          <h3 style="margin: 0 0 12px; font-size: 16px;">Proposed Repository Tree</h3>
+          <h3 style="margin: 0 0 12px; font-size: 16px;">Current &amp; Planned Repository Tree</h3>
           <div class="tree"><span class="dir">OM/</span>
 ├── Cargo.toml                 <span class="cmt"># Rust workspace root</span>
-├── <span class="dir">docs/</span>                      <span class="cmt"># Spec, DESIGN.md, DECISIONS.md</span>
+├── <span class="dir">docs/</span>                      <span class="cmt"># DESIGN.md, DECISIONS.md, reviews/</span>
 ├── <span class="dir">config/</span>
-│   └── defaults.toml          <span class="cmt"># Zerodha limits &amp; risk defaults</span>
+│   ├── defaults.toml          <span class="cmt"># Zerodha limits &amp; risk defaults</span>
+│   └── holidays.toml          <span class="cmt"># 2026–2027 exchange holidays &amp; Muhurat</span>
 ├── <span class="dir">crates/</span>
-│   ├── <span class="dir">om-domain/</span>             <span class="cmt"># Decimal Money, Orders, Risk types</span>
-│   ├── <span class="dir">om-storage/</span>            <span class="cmt"># SQLite WAL, Audit Log, DuckDB/Parquet</span>
-│   ├── <span class="dir">om-risk/</span>               <span class="cmt"># RSK-1..11, Rate Limiter, Halt/Flatten</span>
-│   ├── <span class="dir">om-adapters/</span>
-│   │   ├── <span class="dir">paper/</span>             <span class="cmt"># R1 realistic paper simulator</span>
-│   │   ├── <span class="dir">kite-connect/</span>      <span class="cmt"># REST + WS binary ticks + postbacks</span>
-│   │   └── <span class="dir">kite-cli/</span>          <span class="cmt"># Optional reads &amp; manual fallback</span>
-│   ├── <span class="dir">om-core/</span>               <span class="cmt"># Headless daemon &amp; IPC server</span>
-│   └── <span class="dir">tt/</span>                    <span class="cmt"># Companion CLI client</span>
-├── <span class="dir">desktop/</span>                   <span class="cmt"># Tauri v2 + React/TypeScript UI</span>
-└── <span class="dir">strategies/</span>                <span class="cmt"># R3 Python strategy SDK &amp; backtests</span></div>
+│   ├── <span class="dir">om-domain/</span>             <span class="cmt"># [1A ✅] Money, 10-state FSM, Risk config</span>
+│   ├── <span class="dir">om-storage/</span>            <span class="cmt"># [1A ✅] SQLite WAL, HMAC Audit, Keychain</span>
+│   ├── <span class="dir">om-broker/</span>             <span class="cmt"># [1B ✅] Kite REST/CLI, WS codecs, SNTP, Pre-market</span>
+│   ├── <span class="dir">om-risk/</span>               <span class="cmt"># [1C] RSK-1..11, Rate Limiter, Halt/Flatten, Paper</span>
+│   ├── <span class="dir">om-core/</span>               <span class="cmt"># [1D] Headless daemon, Live WS &amp; IPC server</span>
+│   └── <span class="dir">tt/</span>                    <span class="cmt"># [1D] Companion CLI client</span>
+├── <span class="dir">desktop/</span>                   <span class="cmt"># [1E] Tauri v2 + React/TypeScript UI</span>
+└── <span class="dir">strategies/</span>                <span class="cmt"># [R3] Python strategy SDK &amp; backtests</span></div>
         </div>
 
         <div class="card">
@@ -1745,27 +1750,27 @@
 
       <div class="phase-grid">
         <div class="phase-card">
-          <div class="phase-head"><span class="phase-code">PHASE 1A</span><span class="chip">Foundation</span></div>
+          <div class="phase-head"><span class="phase-code">PHASE 1A · ✅ v0.02</span><span class="chip">Foundation</span></div>
           <div class="phase-title">Workspace, Ledger &amp; Keychain</div>
-          <div class="phase-desc">Rust Cargo workspace, SQLite migrations, SHA-256 audit log, <code>defaults.toml</code>, OS secure store wrapper.</div>
+          <div class="phase-desc">Rust workspace (<code>om-domain</code>, <code>om-storage</code>), atomic SQLite migrations, HMAC-SHA256 audit log + signed anchor, <code>defaults.toml</code>, native macOS Keychain.</div>
           <div class="chip-row"><span class="chip">INT-1..2</span><span class="chip">SEC-1</span><span class="chip">SEC-7</span></div>
         </div>
         <div class="phase-card">
-          <div class="phase-head"><span class="phase-code">PHASE 1B</span><span class="chip">Connectivity</span></div>
+          <div class="phase-head"><span class="phase-code">PHASE 1B · ✅ v0.3</span><span class="chip">Connectivity</span></div>
           <div class="phase-title">Kite Adapters &amp; Pre-Market Checks</div>
-          <div class="phase-desc">Kite Connect OAuth/WS feed, daily instrument diffing, staleness monitor, NTP clock check, optional <code>kite-cli</code> reader.</div>
+          <div class="phase-desc"><code>om-broker</code>: OAuth (<code>state</code>-bound), REST &amp; <code>curl</code> transport, instrument guards &amp; diffs, binary WS codecs, dual-clock staleness, 2026–2027 holiday calendar, 7-point SNTP/IP pre-market, account-verified <code>kite</code> CLI.</div>
           <div class="chip-row"><span class="chip">ACC-1..3</span><span class="chip">MKT-1</span><span class="chip">MKT-5</span></div>
         </div>
         <div class="phase-card">
-          <div class="phase-head"><span class="phase-code">PHASE 1C</span><span class="chip">Safety Core</span></div>
+          <div class="phase-head"><span class="phase-code">PHASE 1C · UP NEXT</span><span class="chip">Safety Core</span></div>
           <div class="phase-title">Risk Gate &amp; Paper Engine</div>
           <div class="phase-desc">Synchronous <code>RSK-1..11</code> evaluator, 8/s rate queue, persistent Halt/Flatten, realistic paper fills with slippage &amp; charges.</div>
           <div class="chip-row"><span class="chip">RSK-1..11</span><span class="chip">STP-1..6</span><span class="chip">STR-1</span></div>
         </div>
         <div class="phase-card">
           <div class="phase-head"><span class="phase-code">PHASE 1D</span><span class="chip">Daemon + CLI</span></div>
-          <div class="phase-title"><code>om-core</code> IPC &amp; <code>tt</code> CLI</div>
-          <div class="phase-desc">Local Unix socket API + full R1 CLI commands (<code>session</code>, <code>quote</code>, <code>order</code>, <code>positions</code>, <code>risk</code>, <code>doctor</code>).</div>
+          <div class="phase-title"><code>om-core</code> IPC, Live WS &amp; <code>tt</code> CLI</div>
+          <div class="phase-desc">Local Unix socket API, live Kite WebSocket driver (dual-clock staleness + state-bound OAuth), and R1 CLI commands (<code>session</code>, <code>quote</code>, <code>order</code>, <code>positions</code>, <code>risk</code>, <code>doctor</code>).</div>
           <div class="chip-row"><span class="chip">CLI-1..8</span><span class="chip">POS-1</span><span class="chip">POS-5..6</span></div>
         </div>
         <div class="phase-card">
@@ -1787,36 +1792,36 @@
     <section id="decisions">
       <div class="sec-head">
         <div>
-          <div class="sec-kicker">07 · Sign-Off Checklist</div>
-          <h2 class="sec-title">Pending Owner Decisions (from <code>docs/DECISIONS.md</code>)</h2>
-          <p class="sec-sub">Quick decisions to confirm before committing and starting Phase 1A.</p>
+          <div class="sec-kicker">07 · Sign-Off Record</div>
+          <h2 class="sec-title">Signed-Off Owner Decisions (from <code>docs/DECISIONS.md</code>)</h2>
+          <p class="sec-sub">All 6 owner decisions approved on Dec 27, 2026; <code>ADR-01..18</code> settled across Phase 1A &amp; 1B.</p>
         </div>
       </div>
 
       <div class="dec-grid">
         <div class="dec-card">
-          <strong>OD-1 · Static IP Hosting</strong>
-          <span>Local machine with home/office static IP (R1–R2) or private server from day one? *(R1 paper runs locally either way.)*</span>
+          <strong>✅ OD-1 · Static IP Hosting</strong>
+          <span>Local machine for R1–R2 (paper mode needs no static IP); private server planned for R3 unattended strategies.</span>
         </div>
         <div class="dec-card">
-          <strong>OD-2 · Account Scope</strong>
-          <span>Confirm v1 stays strictly personal &amp; immediate family (avoids broker empanelment &amp; SEBI RA licensing).</span>
+          <strong>✅ OD-2 · Account Scope</strong>
+          <span>Strictly personal &amp; immediate family for v1 (avoids broker empanelment &amp; SEBI RA licensing).</span>
         </div>
         <div class="dec-card">
-          <strong>OD-3 · Initial Markets</strong>
-          <span>Equity only first, NSE index options, MCX commodities, or all segments enabled in R1?</span>
+          <strong>✅ OD-3 · Initial Markets</strong>
+          <span>All Zerodha segments modeled cleanly from R1 (NSE, BSE, NFO, BFO, CDS, MCX), starting with paper trading &amp; monitoring.</span>
         </div>
         <div class="dec-card">
-          <strong>OD-4 · Opening Risk Limits</strong>
-          <span>Approve defaults (10% order, 1% stop risk, 3% daily loss, 80% margin, 8/s rate) or adjust any?</span>
+          <strong>✅ OD-4 · Opening Risk Limits</strong>
+          <span>Approved defaults in <code>config/defaults.toml</code> (10% order, 1% stop risk, 3% daily loss, 80% margin, 8/s rate, 5s stale).</span>
         </div>
         <div class="dec-card">
-          <strong>OD-5 · Data Retention</strong>
-          <span>Confirm 8-year ledger/audit retention with accountant (30 days default for raw ticks).</span>
+          <strong>✅ OD-5 · Data Retention</strong>
+          <span>8-year ledger/audit retention (confirm with accountant before R2 live); 30 days default for raw ticks.</span>
         </div>
         <div class="dec-card">
-          <strong>OD-6 · Tech Stack</strong>
-          <span>Confirm Rust (`om-core`, `tt`) + Tauri/TypeScript + SQLite + DuckDB/Parquet + Python strategies.</span>
+          <strong>✅ OD-6 · Tech Stack</strong>
+          <span>Approved Rust (<code>om-core</code>, <code>tt</code>) + Tauri/TypeScript + SQLite + DuckDB/Parquet + Python strategies.</span>
         </div>
       </div>
     </section>
@@ -1907,14 +1912,14 @@
         chips: ['RSK-1..11', 'STP-1..6', 'ACT-3', 'ACT-11', 'ACT-12']
       },
       ledger: {
-        badge: 'SQLITE · WAL + SHA-256',
+        badge: 'SQLITE · WAL + HMAC-SHA256',
         title: 'SQLite Ledger & Audit Log',
         summary: 'Local transactional database storing accounts, versioned instruments, orders, fills, position snapshots, risk decisions, and an append-only tamper-evident audit trail.',
         bullets: [
           'Zero external DB server to operate; encrypted at rest when hosted on a server in R3.',
           'Fixed-precision decimal strings for all prices/charges; UTC timestamps everywhere.',
           'Append-only hash-chained audit_log detects any post-hoc tampering.',
-          'Proposed 8-year retention with daily automated backups and restore drills.'
+          'Approved 8-year retention (OD-5; confirm with accountant before R2 live) with automated backups.'
         ],
         chips: ['INT-1', 'SEC-3', 'SEC-7', 'NFR-6']
       },
@@ -1968,7 +1973,7 @@
         title: 'Kite CLI Adapter (Manual Only)',
         summary: 'Optional secondary adapter wrapping Zerodha’s official kite --json CLI for account reads, diagnostics, and user-confirmed manual fallback when Kite Connect is unavailable.',
         bullets: [
-          'Checks installed kite CLI version against compatibility matrix before use.',
+          '[Planned] Runtime kite CLI version check against compatibility matrix (dry-run contract verified via OM_REQUIRE_KITE_CLI=1).',
           'Reuses the single active Kite CLI session; never reads its credential files.',
           'Manual fallback orders still pass the Risk Gate and log into SQLite.',
           'Hard-blocked for strategies, schedules, and alert rules (ACT-12).'

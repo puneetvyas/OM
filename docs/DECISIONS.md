@@ -1,6 +1,6 @@
 # OM — Decisions & Pre-Build Checklist
 
-Tracks settled architectural decisions, pending owner decisions, and Zerodha API facts to verify before live trading.
+Tracks settled architectural decisions, signed-off owner decisions, Zerodha API facts to verify before live trading, and pre-Live verification gates.
 
 ## 1. Settled Decisions (from Functional Specification)
 
@@ -19,6 +19,11 @@ Tracks settled architectural decisions, pending owner decisions, and Zerodha API
 | **ADR-11** | **In-Flight `PendingCancel` / `PendingReplace` Overlays & `Flatten` Terminal Barrier.** | Tracks `pending_op` on live states (`Acknowledged` / `PartiallyFilled`). Modify reserves `max(old, new)` exposure and keeps the old live order on exchange reject. `Flatten` barrier-waits until every conflicting exit reaches a confirmed terminal state before recomputing net qty (`INT-7`) and sending close orders. |
 | **ADR-12** | **Monotonic State Ranking, Out-of-Order WS Correlation & Direct IOC `PartiallyCancelled`.** | WS postbacks correlate by `client_tag` before HTTP `200` ACK binds `broker_order_id`, allowing direct `Submitting → PartiallyFilled \| Filled \| PartiallyCancelled` and `Acknowledged → PartiallyCancelled` (IOC partial fill), while rejecting any lower-rank backward state regression. |
 | **ADR-13** | **Empty-DB Cold Boot Enters `HALTED` + Tag-First `EXTERNAL` Deduplication.** | Kite cannot reconstruct unsent local intents, unsent cancel latches, BOD capital baseline, strategy tags, or prior `is_halted`. Hydrating an empty SQLite DB therefore intentionally boots into `HALTED` for explicit operator review. Reconciliation always matches `client_tag` before classifying external orders (`ACT-9`) across all post-broker states. |
+| **ADR-14** | **Keychain-Backed HMAC-SHA256 Audit Chain + Signed External Anchor (`SEC-7`, Phase 1A).** | Unkeyed SHA-256 lets any process with DB write access rewrite or truncate the tail. Keying entries with HMAC-SHA256 and writing a signed, `sync_all()`-flushed anchor outside SQLite (`~/.om/audit.anchor`) catches tampering, binary corruption, dropped tables, and tail deletion while separating transient SQLite/IO faults from true integrity failures that latch trading halted. |
+| **ADR-15** | **Hardened `/usr/bin/curl` HTTPS Transport, RFC 4330 SNTP & OAuth `state` Binding (Phase 1B).** | Invoking `/usr/bin/curl -q --config -` with `globoff`, `compressed`, `retry = 0`, and stdin-only headers/bodies avoids external TLS crate bloat while preventing `~/.curlrc` retries, URL range expansion (`[1001-1003]`), and `ps` secret leaks. SNTP measures delay-compensated `offset_ms` + RTT + freshness (`<= 5 min`), and OAuth binds callbacks via Kite's `redirect_params=state%3D...`. |
+| **ADR-16** | **Dual-Clock Market Freshness & Provisional Calendar Semantics (Phase 1B).** | Requiring both monotonic `Instant` and wall-clock UTC to agree in `StalenessTracker` (`freshness`, `is_stale`, `stale_tokens`, `is_feed_healthy`) guards against both macOS sleep (where `Instant` pauses) and backward wall-clock steps. Missing/uncovered/provisional calendars and upcoming unconfirmed sessions (`1..=14` days) emit pre-market `Warn`; an unconfirmed special session **today** triggers `Warn` in Paper and **`HaltAutomation`** in Live (`premarket.rs`). In `kite_ws.rs`, listed provisional holidays/special sessions return `UncertainProvisional` (`UncertainMarketHours`, `is_stale = true`) while regular weekdays on provisional calendars return `Open`/`Closed` so tick age decides. |
+| **ADR-17** | **Account-Bound `kite` CLI Identity & Offline Binary Contract Tests (Phase 1B).** | `KiteCliAdapter` verifies `expected_user_id` via `kite --json user profile` before all account-scoped reads (Paper & Live) and live mutations (avoiding extra profile calls on market quotes) and ships an automated offline dry-run contract test directly against the installed `kite` binary (`--order-id`, `--market-protection`, `--validity`), gated via `OM_REQUIRE_KITE_CLI=1` as a required release verification command (pending checked-in CI pipeline setup). |
+| **ADR-18** | **Strict `broker_order_id` Validation on Requests & Acknowledgements (Phase 1B).** | Rejecting non-alphanumeric `broker_order_id` values on requests blocks path traversal and URL globbing; routing missing, malformed, or mismatched `modify`/`cancel` acknowledgement IDs to `BrokerError::AmbiguousNetwork` (exit `7`) guarantees safe tag-based reconciliation instead of miscorrelated orders. |
 
 ---
 
@@ -54,3 +59,15 @@ Because Zerodha's API documentation blocks automated scraping, confirm these poi
 - [ ] **Z-6:** Historical candle retention by interval and availability of expired F&O contracts.
 - [ ] **Z-7:** Availability of an official Zerodha sandbox / test environment.
 - [ ] **Z-8:** Whether the static IP requirement applies to GTT trigger orders, position conversions, and cancellations.
+
+---
+
+## 4. Pre-Live Integration Verification Gate (Phase 1B → R2 Live)
+
+Phase 1B is signed off for starting Phase 1C (`v0.3` / `phase1B`), with the following live-environment validations required before enabling Live mode:
+
+- [ ] **L-1:** Live Zerodha Kite Connect OAuth login (`build_login_url_with_state` + `wait_for_request_token_with_state`), gzipped `/instruments` download, and read/order-status round-trip against a real Zerodha session.
+- [ ] **L-2:** Signed-in `kite` CLI (`0.2.8` / `0.3.5+`) live read responses (`user profile`, `user margins`, `orders list`, `portfolio positions`) and re-run of `r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel` after any CLI upgrade.
+- [ ] **L-3:** Native macOS Login Keychain test (`macos_native_keychain_round_trip_with_special_chars -- --ignored`) on an unlocked keychain, plus signing considerations across binary rebuilds.
+- [ ] **L-4:** Real macOS sleep/wake soak check verifying `StalenessTracker` flags stale ticks immediately on wake.
+- [ ] **L-5:** Verify official 2027 MCX and NSE-CD (CDS) holiday circulars and remove the two `[[provisional_calendars]]` entries in `config/holidays.toml` (plus confirm exact 2026/2027 Diwali Muhurat timings when published).

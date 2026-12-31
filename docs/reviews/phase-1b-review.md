@@ -8,6 +8,7 @@
 - **Round 4 Commit:** `ff99917` (`phase-1b: apply round 4 pre-live hardening fixes`)
 - **Round 5 Commit:** `be9850d` (`phase-1b: apply round 5 architecture and CLI compatibility fixes`)
 - **Round 6 Commit:** `f23f5e7` (`phase-1b: apply round 6 sleep-guard and provisional-calendar fixes`)
+- **Round 7 / Release Commit:** `5a37046` (`phase-1b: finalize round 7 interface-freeze fixes and sign off v0.3`, tags `v0.3`, `phase1B`)
 - **Date:** 2026-12-31
 - **Status:** Phase 1B complete & signed off for Phase 1C (`v0.3` / `phase1B`; live-trading readiness pending end-to-end Zerodha, Keychain & real sleep validation)
 
@@ -161,3 +162,13 @@
 | **R7-M1** | Minor | Release CI CLI Contract Gate | Installed CLI contract test passed silently when `kite` was absent. | Added `OM_REQUIRE_KITE_CLI=1` env gate causing a hard test failure if `kite` is unavailable in release CI. | `phase_1b_review.rs` · `r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel` |
 | **R7-M2** | Minor | Isolated CLI Contract Temp Config | CLI contract test reused a fixed `/tmp` filename. | Generated a unique temp config path per run via `Uuid::now_v7()`. | `phase_1b_review.rs` · `r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel` |
 | **R7-M3** | Minor | Phase 1D Integration Contract | Document which freshness & OAuth APIs Phase 1D consumers must use. | Documented mandatory dual-clock freshness and state-bound OAuth APIs on `StalenessTracker` rustdoc and in `docs/DESIGN.md` Phase 1D roadmap. | `kite_ws.rs`, `docs/DESIGN.md` |
+
+---
+
+## 10. Round 8 Final Sign-Off Refinement & Documentation Audit (`v0.3`)
+
+- **Provisional weekday scoping (`R7-3` refinement):** On provisional exchange-years (`[[provisional_calendars]]`), `market_hours_status_ist` now returns `UncertainProvisional` strictly on listed holidays/special sessions while regular weekdays return `Open`/`Closed` so live tick freshness decides (preventing an all-year MCX/CDS RSK-10 stale block in Paper and Live modes). Verified on `2027-01-04 11:00 IST` (`Fresh`), `2027-01-05 03:00 IST` (`MarketClosed`), and `2027-03-10 11:30 IST` (`UncertainMarketHours`).
+- **Rustdoc & Documentation Sync:** Updated `StalenessTracker`, `ClientTag`, `InstrumentParseReport`, and `KiteCliAdapter` rustdocs, synced physical SQLite schema diagrams to `migrations.rs`, reconciled `DESIGN.md` / `DECISIONS.md` / `design-visual.html` / `README.md`, and added `docs/IMPLEMENTATION-STATUS.md`, `docs/DEVELOPMENT.md`, and `docs/PREMARKET-CHECKS.md`.
+- **Outstanding Non-Blocking Item (`kite_cli.rs`):**
+  - **R8-1 — Open, non-blocking for Phase 1C.** An unpinned Paper-mode `KiteCliAdapter` can report `SessionState::SignedIn` in `session_info()` while account-scoped reads require a pinned `expected_user_id` (`crates/om-broker/src/kite_cli.rs`). Align Paper-mode session readiness with account-scoped identity requirements before Phase 1D daemon integration.
+- **Sign-Off Boundary:** Phase 1B (`v0.3` / `phase1B`, `67 passed, 0 failed, 2 ignored`, `OM_REQUIRE_KITE_CLI=1` passing against installed `kite 0.2.8`) is **signed off for Phase 1C**; Live trading enablement remains gated on `L-1`–`L-5` in [DECISIONS.md](../DECISIONS.md).

@@ -57,7 +57,8 @@ pub enum TagError {
 
 /// Broker correlation tag conforming strictly to Kite Connect's 20-char alphanumeric rule (ADR-10).
 ///
-/// Format: `OM` (2) + `<role: E|X|F|B>` (1) + `<17-char Crockford Base32 from UUIDv7>` (17) = 20 chars.
+/// Format: `OM` (2) + `<role: E|X|F|B>` (1) + `<17-char custom 85-bit Crockford Base32>` (17) = 20 chars
+/// (42-bit ms since 2025-01-01 UTC + 16-bit atomic sequence + 27-bit UUIDv4 randomness).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ClientTag(String);
 
