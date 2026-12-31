@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/om-domain",
     "crates/om-storage",
+    "crates/om-broker",
 ]
 
 [workspace.package]

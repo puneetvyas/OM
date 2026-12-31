@@ -137,6 +137,9 @@ pub struct RiskDecisionRecord {
 /// | Invalid anchor HMAC signature | Yes | No | No |
 /// | Audit row data corruption (`BLOB` in `TEXT`, etc.) | Yes | No | No |
 /// | Unexpected audit head / deleted tail | Yes | No | No |
+/// | Anchor missing mid-session | Yes | No | No |
+/// | Audit log empty while other tables have data | Yes | No | No |
+/// | Audit table missing or altered | Yes | No | No |
 /// | Temporary anchor read I/O failure | No | Yes (`CommittedAnchorPending`) | **No** (deferred until verified) |
 /// | Temporary anchor write I/O failure | No | Yes (`CommittedAnchorPending`) | Retry via `sync_anchor()` |
 /// | Temporary SQLite failure (busy / disk full) | No | Transaction fails (`Sqlite`) | No |
@@ -2536,6 +2539,28 @@ mod tests {
         ledger.sync_anchor().unwrap();
         assert_eq!(shared_inner.load_anchor().unwrap().unwrap().seq, 2);
         assert!(ledger.verify_audit_chain().is_ok());
+    }
+
+    #[test]
+    fn round8_4_dropped_audit_table_latches_halt() {
+        let mut ledger =
+            Ledger::open_in_memory(test_key(), Some(Box::new(InMemoryAuditAnchor::default())))
+                .unwrap();
+        ledger.upsert_account(&sample_account(false)).unwrap();
+        assert!(!ledger.is_account_halted("puneet-main").unwrap());
+
+        // Drop audit_log table mid-session -> verify_audit_chain MUST classify SQLITE_ERROR as
+        // AuditIntegrity and latch integrity_failed so trading halts immediately!
+        ledger
+            .connection()
+            .execute("DROP TABLE audit_log", [])
+            .unwrap();
+        assert!(matches!(
+            ledger.verify_audit_chain(),
+            Err(StorageError::AuditIntegrity(_))
+        ));
+        assert!(ledger.is_integrity_failed());
+        assert!(ledger.is_account_halted("puneet-main").unwrap());
     }
 
     #[test]

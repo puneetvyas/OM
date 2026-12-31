@@ -253,6 +253,12 @@ fn classify_audit_sqlite_error(err: rusqlite::Error) -> AuditOpError {
         {
             AuditOpError::Integrity(AuditError::CorruptedRowData(err.to_string()))
         }
+        rusqlite::Error::SqliteFailure(e, _) | rusqlite::Error::SqlInputError { error: e, .. }
+            if e.extended_code & 0xff == 1 =>
+        {
+            // SQLITE_ERROR (1): audit_log table missing or schema altered.
+            AuditOpError::Integrity(AuditError::CorruptedRowData(err.to_string()))
+        }
         _ => AuditOpError::Sqlite(err),
     }
 }
