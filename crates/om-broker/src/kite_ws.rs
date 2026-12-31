@@ -562,7 +562,17 @@ impl SubscriptionAllocator {
     }
 }
 
-/// Exchange holiday & special weekend session calendar (SF-M3, SF-M4, R3-3).
+/// A special exchange trading window (Budget Day, Diwali Muhurat Trading, or MCX partial session).
+/// `confirmed = false` flags provisional timings (such as Muhurat Trading before the exchange
+/// circular announces exact hours) so pre-market checks warn as the date approaches (`R4-4`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpecialSession {
+    pub open_ist: NaiveTime,
+    pub close_ist: NaiveTime,
+    pub confirmed: bool,
+}
+
+/// Exchange holiday & special weekend session calendar (SF-M3, SF-M4, R3-3, R4-4).
 ///
 /// Automatically accounts for US Daylight Saving Time on MCX (`23:30 IST` in US summer DST,
 /// `23:55 IST` in US winter standard time), plus explicit exchange holidays, special
@@ -571,7 +581,7 @@ impl SubscriptionAllocator {
 #[derive(Debug, Clone, Default)]
 pub struct MarketCalendar {
     pub holidays: HashSet<(Exchange, NaiveDate)>,
-    pub special_sessions: HashMap<(Exchange, NaiveDate), (NaiveTime, NaiveTime)>,
+    pub special_sessions: HashMap<(Exchange, NaiveDate), SpecialSession>,
     /// Calendar years explicitly covered by loaded circulars/entries (`R3-3`).
     pub covered_years: HashSet<i32>,
 }
@@ -589,9 +599,26 @@ impl MarketCalendar {
         open_ist: NaiveTime,
         close_ist: NaiveTime,
     ) {
+        self.add_special_session_with_confirmation(exchange, date, open_ist, close_ist, true);
+    }
+
+    pub fn add_special_session_with_confirmation(
+        &mut self,
+        exchange: Exchange,
+        date: NaiveDate,
+        open_ist: NaiveTime,
+        close_ist: NaiveTime,
+        confirmed: bool,
+    ) {
         self.covered_years.insert(date.year());
-        self.special_sessions
-            .insert((exchange, date), (open_ist, close_ist));
+        self.special_sessions.insert(
+            (exchange, date),
+            SpecialSession {
+                open_ist,
+                close_ist,
+                confirmed,
+            },
+        );
     }
 
     /// Returns `true` iff this calendar contains holiday/circular coverage for `year` (R3-3).
@@ -599,8 +626,36 @@ impl MarketCalendar {
         self.covered_years.contains(&year)
     }
 
-    /// Loads exchange holidays and special sessions from a TOML file (`config/holidays.toml`, R2-SC2, R3-3).
+    /// Returns all unconfirmed special sessions occurring within `0..=horizon_days` from `today_ist`
+    /// (sorted by date, then exchange) so pre-market checks warn before provisional Muhurat dates (`R4-4`).
+    pub fn upcoming_unconfirmed_sessions(
+        &self,
+        today_ist: NaiveDate,
+        horizon_days: i64,
+    ) -> Vec<(Exchange, NaiveDate)> {
+        let mut out: Vec<(Exchange, NaiveDate)> = self
+            .special_sessions
+            .iter()
+            .filter_map(|(&(ex, date), sess)| {
+                if sess.confirmed {
+                    return None;
+                }
+                let days_until = (date - today_ist).num_days();
+                (days_until >= 0 && days_until <= horizon_days).then_some((ex, date))
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.1.cmp(&b.1)
+                .then_with(|| a.0.to_string().cmp(&b.0.to_string()))
+        });
+        out
+    }
+
+    /// Loads exchange holidays and special sessions from a TOML file (`config/holidays.toml`, R2-SC2, R3-3, R4-4).
     pub fn from_toml_str(raw: &str) -> Result<Self, BrokerError> {
+        fn default_true() -> bool {
+            true
+        }
         #[derive(serde::Deserialize, Default)]
         struct MetaSection {
             #[serde(default)]
@@ -617,6 +672,8 @@ impl MarketCalendar {
             date: String,
             open_ist: String,
             close_ist: String,
+            #[serde(default = "default_true")]
+            confirmed: bool,
         }
         #[derive(serde::Deserialize)]
         struct HolidayFile {
@@ -658,7 +715,7 @@ impl MarketCalendar {
                     "special session close_ist ({close}) must be after open_ist ({open})"
                 )));
             }
-            cal.add_special_session(ex, date, open, close);
+            cal.add_special_session_with_confirmation(ex, date, open, close, s.confirmed);
         }
         Ok(cal)
     }
@@ -692,8 +749,8 @@ pub fn is_within_market_hours_ist(
     let t = ist_dt.time();
 
     // Special sessions (e.g., Budget Day Saturday or Muhurat Trading Sunday) take precedence!
-    if let Some(&(open, close)) = calendar.special_sessions.get(&(exchange, date)) {
-        return t >= open && t <= close;
+    if let Some(sess) = calendar.special_sessions.get(&(exchange, date)) {
+        return t >= sess.open_ist && t <= sess.close_ist;
     }
     if calendar.holidays.contains(&(exchange, date)) {
         return false;

@@ -277,15 +277,29 @@ pub fn parse_kite_instruments_csv(
             valid_date,
         };
 
-        // R2-SF5 & R3-5: Collapse identical duplicate tokens (e.g. INDICES appearing twice in Kite CSV).
-        // If a token appears with CONFLICTING attributes (e.g. lot size 50 vs 75), QUARANTINE it:
-        // exclude it from `instruments` so it can NEVER be silently traded with a guessed lot/tick
-        // size, and report it in `conflicting_duplicates` for visible pre-market warning!
+        // R2-SF5, R3-5 & R4-1:
+        // Only quarantine a duplicate token when trading-critical fields differ:
+        //   exchange, tradingsymbol, instrument_type, lot_size, tick_size, expiry, or strike.
+        // If only non-trading metadata differs (e.g. NIFTY 50 listed under both `INDICES` and
+        // `NSE-INDICES` segments), treat as a harmless duplicate and prefer keeping the `INDICES` row!
         if quarantined_tokens.contains(&instrument_token) {
             continue;
         }
         if let Some(&existing_idx) = seen_tokens.get(&instrument_token) {
-            if instruments[existing_idx] == inst {
+            let existing = &instruments[existing_idx];
+            let trading_fields_match = existing.exchange == inst.exchange
+                && existing.tradingsymbol == inst.tradingsymbol
+                && existing.instrument_type == inst.instrument_type
+                && existing.lot_size == inst.lot_size
+                && existing.tick_size == inst.tick_size
+                && existing.expiry == inst.expiry
+                && existing.strike == inst.strike;
+            if trading_fields_match {
+                if !existing.segment.eq_ignore_ascii_case("INDICES")
+                    && inst.segment.eq_ignore_ascii_case("INDICES")
+                {
+                    instruments[existing_idx] = inst;
+                }
                 deduplicated_identical += 1;
             } else {
                 quarantined_tokens.insert(instrument_token);

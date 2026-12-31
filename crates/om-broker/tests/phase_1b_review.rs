@@ -2279,6 +2279,160 @@ fn r3_m1_m2_cli_stdin_null_and_oauth_state_binding() {
     .is_err());
 }
 
+// ===========================================================================
+// ROUND 4 PRE-LIVE HARDENING TESTS
+// ===========================================================================
+
+#[test]
+fn r4_1_index_duplicate_segment_keeps_indices_row_while_quarantining_trading_conflicts() {
+    let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+
+    // Case A: NSE-INDICES first, INDICES second (same trading fields) -> preserved with segment == "INDICES"!
+    let csv_a = "\
+instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n\
+256265,1001,NIFTY 50,NIFTY 50,24500,,0,0.05,1,EQ,NSE-INDICES,NSE\n\
+256265,1001,NIFTY 50,NIFTY 50,24500,,0,0.05,1,EQ,INDICES,NSE\n\
+408065,1594,INFY,INFOSYS,1500,,0,0.05,50,EQ,NSE,NSE\n\
+408065,1594,INFY,INFOSYS,1500,,0,0.05,75,EQ,NSE,NSE\n";
+    let rep_a = parse_kite_instruments_csv(csv_a, today).unwrap();
+    assert_eq!(rep_a.instruments.len(), 1);
+    assert_eq!(rep_a.instruments[0].instrument_token, 256265);
+    assert_eq!(rep_a.instruments[0].segment, "INDICES");
+    assert_eq!(rep_a.deduplicated_identical, 1);
+    assert_eq!(rep_a.conflicting_duplicates, vec![408065]);
+
+    // Case B: INDICES first, NSE-INDICES second -> still retains segment == "INDICES"!
+    let csv_b = "\
+instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n\
+256265,1001,NIFTY 50,NIFTY 50,24500,,0,0.05,1,EQ,INDICES,NSE\n\
+256265,1001,NIFTY 50,NIFTY 50,24500,,0,0.05,1,EQ,NSE-INDICES,NSE\n";
+    let rep_b = parse_kite_instruments_csv(csv_b, today).unwrap();
+    assert_eq!(rep_b.instruments.len(), 1);
+    assert_eq!(rep_b.instruments[0].segment, "INDICES");
+    assert_eq!(rep_b.deduplicated_identical, 1);
+    assert!(rep_b.conflicting_duplicates.is_empty());
+}
+
+#[test]
+fn r4_2_r4_3_r4_4_stale_clock_missing_calendar_and_unconfirmed_muhurat_warnings() {
+    let cfg = OmConfig::from_toml_str(include_str!("../../../config/defaults.toml")).unwrap();
+    let cal = MarketCalendar::from_toml_str(include_str!("../../../config/holidays.toml")).unwrap();
+    let now = fixed_now();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+
+    let live_session = SessionInfo {
+        account_id: "puneet-main".into(),
+        mode: TradingMode::Live,
+        adapter: BrokerAdapterKind::KiteConnect,
+        state: SessionState::SignedIn,
+        user_id: Some("AB1234".into()),
+        login_utc: Some(now),
+        expires_utc: Some(now + Duration::hours(20)),
+        message: "Signed in".into(),
+    };
+    let fresh_margins = MarginsSnapshot {
+        equity: SegmentMargin {
+            enabled: true,
+            available_cash: Money::from_str_exact("500000").unwrap(),
+            collateral: Money::ZERO,
+            used_margin: Money::ZERO,
+            net_available: Money::from_str_exact("500000").unwrap(),
+        },
+        commodity: None,
+        fetched_utc: now - Duration::seconds(5),
+    };
+
+    // 1) R4-2: Stale clock measurement (taken 2 days ago) MUST halt automation in Live mode!
+    let two_days_old_clock = SntpMeasurement::from_offset_ms(0, 15, now - Duration::days(2));
+    let r_stale_clock = run_premarket_checks(&PreMarketInputs {
+        now_utc: now,
+        mode: TradingMode::Live,
+        config: &cfg,
+        session: &live_session,
+        observed_egress_ip: Some("198.51.100.10"),
+        registered_static_ips: &["198.51.100.10".into()],
+        clock_measurement: Some(two_days_old_clock),
+        instrument_master_valid_date: Some(today),
+        instrument_diff: None,
+        instrument_conflicting_duplicates: &[],
+        calendar: Some(&cal),
+        feed_healthy: true,
+        margins: Ok(&fresh_margins),
+    });
+    assert_eq!(r_stale_clock.verdict, PreMarketVerdict::HaltAutomation);
+    assert!(r_stale_clock.halt_automation);
+
+    // 2) R4-3: calendar: None in Live MUST NOT return Ready; it warns on holiday_calendar!
+    let r_no_cal = run_premarket_checks(&PreMarketInputs {
+        now_utc: now,
+        mode: TradingMode::Live,
+        config: &cfg,
+        session: &live_session,
+        observed_egress_ip: Some("198.51.100.10"),
+        registered_static_ips: &["198.51.100.10".into()],
+        clock_measurement: Some(SntpMeasurement::from_offset_ms(0, 15, now)),
+        instrument_master_valid_date: Some(today),
+        instrument_diff: None,
+        instrument_conflicting_duplicates: &[],
+        calendar: None,
+        feed_healthy: true,
+        margins: Ok(&fresh_margins),
+    });
+    assert_eq!(r_no_cal.verdict, PreMarketVerdict::ReadyWithWarnings);
+    assert_eq!(
+        r_no_cal
+            .checks
+            .iter()
+            .find(|c| c.id == "holiday_calendar")
+            .unwrap()
+            .status,
+        CheckStatus::Warn
+    );
+
+    // 3) R4-4: Approaching unconfirmed Diwali Muhurat session (2026-11-08 & 2027-10-29) warns!
+    for (check_ts, check_date, expected_muhurat) in [
+        ("2026-11-01T09:00:00+05:30", (2026, 11, 1), "2026-11-08"),
+        ("2027-10-20T09:00:00+05:30", (2027, 10, 20), "2027-10-29"),
+    ] {
+        let ts = DateTime::parse_from_rfc3339(check_ts)
+            .unwrap()
+            .with_timezone(&Utc);
+        let d = NaiveDate::from_ymd_opt(check_date.0, check_date.1, check_date.2).unwrap();
+        let mut s = live_session.clone();
+        s.login_utc = Some(ts);
+        s.expires_utc = Some(ts + Duration::hours(20));
+        let mut m = fresh_margins.clone();
+        m.fetched_utc = ts - Duration::seconds(5);
+        let rep = run_premarket_checks(&PreMarketInputs {
+            now_utc: ts,
+            mode: TradingMode::Live,
+            config: &cfg,
+            session: &s,
+            observed_egress_ip: Some("198.51.100.10"),
+            registered_static_ips: &["198.51.100.10".into()],
+            clock_measurement: Some(SntpMeasurement::from_offset_ms(0, 15, ts)),
+            instrument_master_valid_date: Some(d),
+            instrument_diff: None,
+            instrument_conflicting_duplicates: &[],
+            calendar: Some(&cal),
+            feed_healthy: true,
+            margins: Ok(&m),
+        });
+        assert_eq!(rep.verdict, PreMarketVerdict::ReadyWithWarnings);
+        let cal_item = rep
+            .checks
+            .iter()
+            .find(|c| c.id == "holiday_calendar")
+            .unwrap();
+        assert_eq!(cal_item.status, CheckStatus::Warn);
+        assert!(
+            cal_item.detail.contains(expected_muhurat),
+            "expected warning to mention {expected_muhurat}, got: {}",
+            cal_item.detail
+        );
+    }
+}
+
 #[test]
 #[ignore = "requires loopback TCP/UDP sockets outside sandbox"]
 fn real_loopback_oauth_callback_and_sntp_udp_round_trip() {

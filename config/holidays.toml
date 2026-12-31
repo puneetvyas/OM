@@ -4,8 +4,9 @@
 #   - NSE/BSE Equity & F&O 2026: Circular NSE/CMTR/71775 (15 weekday closures + Diwali Muhurat 2026-11-08)
 #   - NSE Currency Derivatives (CDS) 2026: Circular CD71962 / NCL/CD/71921 (19 weekday closures)
 #   - MCX 2026: Official MCX circular (4 full-day closures, Jan 1 morning-only, 11 evening-only sessions)
-#   - NSE/BSE/MCX 2027: Official 2027 exchange circulars (10 weekday closures + Diwali Muhurat 2027-10-29)
-# Note: Verify exact Muhurat trading window and any ad-hoc local election closures against live circulars.
+#   - NSE/BSE Equity & F&O 2027: Official circulars CMTR78111 & FAOP78112 (10 weekday closures + Diwali Muhurat 2027-10-29)
+#   - MCX & CDS 2027: Provisional dates below — verify against official MCX/NSE-CD 2027 circulars before Live trading!
+# Note: Muhurat sessions carry `confirmed = false` until exact timings are announced by circular, triggering pre-market warnings as the date approaches.
 
 [meta]
 covered_years = [2026, 2027]
@@ -392,37 +393,43 @@ open_ist = "17:00"
 close_ist = "23:55"
 
 # 2026-11-08: Diwali Laxmi Pujan — Sunday Special Muhurat Trading Session
-# (Standard 18:00–19:00 IST window; update if exchange circular specifies shifted timings)
+# Provisional 18:00–19:00 IST window (`confirmed = false`); update & set `confirmed = true` once exchange circular publishes exact hours.
 [[special_sessions]]
 exchange = "NSE"
 date = "2026-11-08"
 open_ist = "18:00"
 close_ist = "19:00"
+confirmed = false
 [[special_sessions]]
 exchange = "NFO"
 date = "2026-11-08"
 open_ist = "18:00"
 close_ist = "19:00"
+confirmed = false
 [[special_sessions]]
 exchange = "BSE"
 date = "2026-11-08"
 open_ist = "18:00"
 close_ist = "19:00"
+confirmed = false
 [[special_sessions]]
 exchange = "BFO"
 date = "2026-11-08"
 open_ist = "18:00"
 close_ist = "19:00"
+confirmed = false
 [[special_sessions]]
 exchange = "CDS"
 date = "2026-11-08"
 open_ist = "18:00"
 close_ist = "19:00"
+confirmed = false
 [[special_sessions]]
 exchange = "MCX"
 date = "2026-11-08"
 open_ist = "18:00"
 close_ist = "19:00"
+confirmed = false
 
 # ============================================================================
 # 2027 — Full-Day Weekday Holidays: NSE, NFO, BSE, BFO, CDS, MCX (10 closures)
@@ -640,34 +647,40 @@ date = "2027-06-16"
 open_ist = "17:00"
 close_ist = "23:30"
 
-# 2027-10-29: Diwali Laxmi Pujan (Regular daytime closed; Muhurat session only)
+# 2027-10-29: Diwali Laxmi Pujan (Regular daytime closed; provisional Muhurat session — `confirmed = false` until circular publishes exact timing)
 [[special_sessions]]
 exchange = "NSE"
 date = "2027-10-29"
 open_ist = "18:00"
 close_ist = "19:00"
+confirmed = false
 [[special_sessions]]
 exchange = "NFO"
 date = "2027-10-29"
 open_ist = "18:00"
 close_ist = "19:00"
+confirmed = false
 [[special_sessions]]
 exchange = "BSE"
 date = "2027-10-29"
 open_ist = "18:00"
 close_ist = "19:00"
+confirmed = false
 [[special_sessions]]
 exchange = "BFO"
 date = "2027-10-29"
 open_ist = "18:00"
 close_ist = "19:00"
+confirmed = false
 [[special_sessions]]
 exchange = "CDS"
 date = "2027-10-29"
 open_ist = "18:00"
 close_ist = "19:00"
+confirmed = false
 [[special_sessions]]
 exchange = "MCX"
 date = "2027-10-29"
 open_ist = "18:00"
 close_ist = "19:00"
+confirmed = false

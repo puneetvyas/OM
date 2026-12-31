@@ -27,9 +27,9 @@ pub use kite_cli::{
 pub use kite_connect::{explain_kite_rejection, KiteConnectAdapter};
 pub use kite_ws::{
     is_us_dst_date, is_within_market_hours_ist, parse_kite_binary_frame,
-    parse_kite_ws_text_postback, BinaryFrameResult, MarketCalendar, StalenessTracker,
-    SubscriptionAllocation, SubscriptionAllocator, SubscriptionPriority, TickFreshness,
-    WsPostbackBuffer, WsTextPostback,
+    parse_kite_ws_text_postback, BinaryFrameResult, MarketCalendar, SpecialSession,
+    StalenessTracker, SubscriptionAllocation, SubscriptionAllocator, SubscriptionPriority,
+    TickFreshness, WsPostbackBuffer, WsTextPostback,
 };
 pub use net::{
     decode_sntp_measurement, decode_sntp_transmit_utc, encode_sntp_server_reply,
@@ -39,7 +39,8 @@ pub use net::{
 };
 pub use premarket::{
     run_premarket_checks, CheckStatus, PreMarketCheckItem, PreMarketInputs, PreMarketReport,
-    PreMarketVerdict, MAX_MARGIN_SNAPSHOT_AGE_SECS,
+    PreMarketVerdict, MAX_CLOCK_MEASUREMENT_AGE_SECS, MAX_MARGIN_SNAPSHOT_AGE_SECS,
+    UNCONFIRMED_SESSION_WARN_HORIZON_DAYS,
 };
 pub use session::{
     compute_kite_checksum, compute_next_ist_expiry, generate_oauth_state, ist_offset,

@@ -284,10 +284,12 @@ fn percent_decode(s: &str) -> String {
 /// An asymmetric RTT above 1000ms introduces >±500ms offset uncertainty.
 pub const MAX_SNTP_ROUND_TRIP_DELAY_MS: u64 = 1_000;
 
-/// Measured RFC 4330 SNTP clock result compensating for network round-trip delay (R2-SF7, R3-2).
+/// Measured RFC 4330 SNTP clock result compensating for network round-trip delay (R2-SF7, R3-2, R4-2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SntpMeasurement {
-    /// Estimated authoritative UTC clock at T4 (`local_t4 + offset_ms`).
+    /// Local UTC timestamp `T4` when this SNTP measurement was taken (used to reject stale measurements).
+    pub measured_utc: DateTime<Utc>,
+    /// Estimated authoritative UTC clock at T4 (`measured_utc + offset_ms`).
     pub reference_utc: DateTime<Utc>,
     /// RFC 4330 clock offset `theta = ((T2 - T1) + (T3 - T4)) / 2` in milliseconds.
     pub offset_ms: i64,
@@ -304,6 +306,7 @@ impl SntpMeasurement {
         measured_at_utc: DateTime<Utc>,
     ) -> Self {
         Self {
+            measured_utc: measured_at_utc,
             reference_utc: measured_at_utc + chrono::Duration::milliseconds(offset_ms),
             offset_ms,
             round_trip_delay_ms,
@@ -477,6 +480,7 @@ pub fn decode_sntp_measurement(
     let reference_utc = t4 + chrono::Duration::milliseconds(offset_ms);
 
     Ok(SntpMeasurement {
+        measured_utc: t4,
         reference_utc,
         offset_ms,
         round_trip_delay_ms: delay_ms,

@@ -9,6 +9,10 @@ use serde::{Deserialize, Serialize};
 
 /// Maximum age of a `MarginsSnapshot` accepted as fresh during pre-market checks (SF-P1).
 pub const MAX_MARGIN_SNAPSHOT_AGE_SECS: i64 = 300;
+/// Maximum age of an `SntpMeasurement` accepted as fresh during pre-market checks (R4-2).
+pub const MAX_CLOCK_MEASUREMENT_AGE_SECS: i64 = 300;
+/// Days ahead of an unconfirmed special session (e.g. Muhurat Trading) to start warning (R4-4).
+pub const UNCONFIRMED_SESSION_WARN_HORIZON_DAYS: i64 = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CheckStatus {
@@ -175,7 +179,7 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
     };
     checks.push(ip_check);
 
-    // 3. NTP / Reference clock drift using measured SNTP offset & RTT guard (NFR-8, SF-P2, R3-2)
+    // 3. NTP / Reference clock drift using measured SNTP offset, freshness & RTT guard (NFR-8, SF-P2, R3-2, R4-2)
     let clock_check = match inputs.clock_measurement {
         None => {
             if inputs.mode == TradingMode::Live {
@@ -192,6 +196,39 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
                     "System Clock Drift",
                     CheckStatus::Warn,
                     "Reference NTP clock unreachable in Paper mode; unable to verify drift",
+                )
+            }
+        }
+        Some(meas)
+            if (inputs.now_utc - meas.measured_utc)
+                > Duration::seconds(MAX_CLOCK_MEASUREMENT_AGE_SECS)
+                || (inputs.now_utc - meas.measured_utc) < Duration::seconds(-60) =>
+        {
+            let age_secs = (inputs.now_utc - meas.measured_utc).num_seconds();
+            if inputs.mode == TradingMode::Live {
+                halt_automation = true;
+                PreMarketCheckItem::new(
+                    "clock_drift",
+                    "System Clock Drift",
+                    CheckStatus::Fail,
+                    format!(
+                        "SNTP clock measurement is stale (measured_utc={}, age={}s > {}s) in Live mode — automation HALTED (NFR-8)",
+                        meas.measured_utc.to_rfc3339(),
+                        age_secs,
+                        MAX_CLOCK_MEASUREMENT_AGE_SECS
+                    ),
+                )
+            } else {
+                PreMarketCheckItem::new(
+                    "clock_drift",
+                    "System Clock Drift",
+                    CheckStatus::Warn,
+                    format!(
+                        "SNTP clock measurement is stale (measured_utc={}, age={}s > {}s); re-query NTP",
+                        meas.measured_utc.to_rfc3339(),
+                        age_secs,
+                        MAX_CLOCK_MEASUREMENT_AGE_SECS
+                    ),
                 )
             }
         }
@@ -385,28 +422,56 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
     };
     checks.push(margin_check);
 
-    // 7. Exchange holiday & special-session calendar coverage for current IST year (R3-3)
-    if let Some(cal) = inputs.calendar {
-        let year = today_ist.year();
-        let cal_check = if cal.has_coverage_for_year(year) {
-            PreMarketCheckItem::new(
-                "holiday_calendar",
-                "Exchange Holiday Calendar",
-                CheckStatus::Pass,
-                format!("Holiday & special-session calendar loaded for {year}"),
-            )
-        } else {
-            PreMarketCheckItem::new(
-                "holiday_calendar",
-                "Exchange Holiday Calendar",
-                CheckStatus::Warn,
-                format!(
-                    "Holiday calendar has no entries for {year}; refresh config/holidays.toml from NSE/BSE/MCX circulars"
-                ),
-            )
-        };
-        checks.push(cal_check);
-    }
+    // 7. Exchange holiday & special-session calendar presence, year coverage & unconfirmed Muhurat warning (R3-3, R4-3, R4-4)
+    let cal_check = match inputs.calendar {
+        None => PreMarketCheckItem::new(
+            "holiday_calendar",
+            "Exchange Holiday Calendar",
+            CheckStatus::Warn,
+            "No exchange holiday calendar loaded; load config/holidays.toml so stale-price checks respect holidays and special sessions",
+        ),
+        Some(cal) => {
+            let year = today_ist.year();
+            if !cal.has_coverage_for_year(year) {
+                PreMarketCheckItem::new(
+                    "holiday_calendar",
+                    "Exchange Holiday Calendar",
+                    CheckStatus::Warn,
+                    format!(
+                        "Holiday calendar has no entries for {year}; refresh config/holidays.toml from NSE/BSE/MCX circulars"
+                    ),
+                )
+            } else {
+                let upcoming = cal.upcoming_unconfirmed_sessions(
+                    today_ist,
+                    UNCONFIRMED_SESSION_WARN_HORIZON_DAYS,
+                );
+                if !upcoming.is_empty() {
+                    let mut dates: Vec<NaiveDate> = upcoming.iter().map(|(_, d)| *d).collect();
+                    dates.dedup();
+                    let date_list: Vec<String> =
+                        dates.iter().map(|d| d.format("%Y-%m-%d").to_string()).collect();
+                    PreMarketCheckItem::new(
+                        "holiday_calendar",
+                        "Exchange Holiday Calendar",
+                        CheckStatus::Warn,
+                        format!(
+                            "Calendar loaded for {year}, but upcoming special session(s) on {} have unconfirmed timings — verify official exchange circular before trading",
+                            date_list.join(", ")
+                        ),
+                    )
+                } else {
+                    PreMarketCheckItem::new(
+                        "holiday_calendar",
+                        "Exchange Holiday Calendar",
+                        CheckStatus::Pass,
+                        format!("Holiday & special-session calendar loaded for {year}"),
+                    )
+                }
+            }
+        }
+    };
+    checks.push(cal_check);
 
     let any_fail = checks.iter().any(|c| c.status == CheckStatus::Fail);
     let any_warn = checks.iter().any(|c| c.status == CheckStatus::Warn);

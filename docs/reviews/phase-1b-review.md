@@ -4,8 +4,9 @@
 - **Baseline Commit:** `de66e3f` (`phase-1b: baseline om-broker adapters, pre-market checks, and phase-1a minor audit fixes`)
 - **Round 1 Commit:** `4af8489` (`phase-1b: apply round 1 review fixes`)
 - **Round 2 Commit:** `b0272cf` (`phase-1b: apply round 2 review fixes and self-review hardening`)
+- **Round 3 Commit:** `df47708` (`phase-1b: apply round 3 review fixes`)
 - **Date:** 2026-12-31
-- **Status:** Rounds 1, 2 & 3 fixes applied & verified (Round 3 uncommitted on top of `b0272cf` for review)
+- **Status:** Phase 1B signed off for Phase 1C; Round 4 pre-Live hardening applied & verified (uncommitted on top of `df47708`)
 
 ---
 
@@ -111,3 +112,14 @@
 | **R3-5** | Conflicting Duplicate Instruments | Conflicting duplicates (e.g. lot sizes 50 vs 75) kept the first row and saved silently. | Quarantined conflicting duplicate tokens out of `report.instruments` so they are never saved to SQLite or tradable, and surfaced `instrument_conflicting_duplicates` as a visible `instruments` pre-market warning. | `instruments.rs`, `premarket.rs` · `r3_3_r3_4_r3_5_holidays_2026_2027_first_download_guards_and_quarantined_duplicates` |
 | **R3-M1** | `SystemCommandRunner` Stdin | Inherited parent stdin so an interactive prompt hung until timeout. | Set `.stdin(Stdio::null())` on spawned CLI processes so stdin reads hit EOF immediately. | `kite_cli.rs` · `r3_m1_m2_cli_stdin_null_and_oauth_state_binding` |
 | **R3-M2** | OAuth Login `state` & Pinning | Login flow lacked a per-attempt `state` binding parameter. | Added `generate_oauth_state()`, `KiteSessionManager::build_login_url_with_state` (using Kite Connect v3 `redirect_params=state%3D...`), and `OAuthCallbackListener::wait_for_request_token_with_state` / `parse_oauth_callback_target_with_state`, plus documented pre-configuring `expected_user_id` before first sign-in in `config/defaults.toml`. | `session.rs`, `net.rs`, `config/defaults.toml` · `r3_m1_m2_cli_stdin_null_and_oauth_state_binding`, `real_loopback_oauth_callback_and_sntp_udp_round_trip` |
+
+---
+
+## 6. Round 4 Pre-Live Hardening (4/4 Resolved)
+
+| # | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- |
+| **R4-1** | Index Duplicate Handling | Quarantining on any field difference removed indices like `NIFTY 50` when listed under both `INDICES` and `NSE-INDICES` segments. | Restricted quarantine strictly to differences in trading-critical fields (`exchange`, `tradingsymbol`, `instrument_type`, `lot_size`, `tick_size`, `expiry`, `strike`); metadata-only duplicates prefer and retain the `INDICES` segment row. | `instruments.rs` · `r4_1_index_duplicate_segment_keeps_indices_row_while_quarantining_trading_conflicts` |
+| **R4-2** | Clock Measurement Freshness | A 2-day-old SNTP measurement still returned `Ready` in Live mode. | Stored `measured_utc` (`T4`) on `SntpMeasurement` and added `MAX_CLOCK_MEASUREMENT_AGE_SECS` (`300s`) in `run_premarket_checks`, halting Live automation (and warning in Paper) on stale measurements. | `net.rs`, `premarket.rs` · `r4_2_r4_3_r4_4_stale_clock_missing_calendar_and_unconfirmed_muhurat_warnings` |
+| **R4-3** | Missing Calendar Warning | `calendar: None` in Live mode returned `Ready` with no warning. | Emitted a `holiday_calendar` `CheckStatus::Warn` whenever `inputs.calendar` is `None`. | `premarket.rs` · `r4_2_r4_3_r4_4_stale_clock_missing_calendar_and_unconfirmed_muhurat_warnings` |
+| **R4-4** | Unconfirmed Muhurat Timings | 2026 & 2027 Diwali Muhurat timings (`18:00–19:00`) are provisional until official exchange circulars publish exact hours. | Added `confirmed` flag to `SpecialSession` & `config/holidays.toml` (`confirmed = false` on 2026-11-08 & 2027-10-29 Muhurat entries), `MarketCalendar::upcoming_unconfirmed_sessions`, and a 14-day advance pre-market warning. | `config/holidays.toml`, `kite_ws.rs`, `premarket.rs` · `r4_2_r4_3_r4_4_stale_clock_missing_calendar_and_unconfirmed_muhurat_warnings` |
