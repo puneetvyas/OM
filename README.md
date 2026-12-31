@@ -12,7 +12,7 @@ Built around a single **Core Service** with a fail-closed **Risk Gate**, tamper-
 - **[Business & Functional Specification](docs/spec/functional-specification.md)** — Original business & functional spec (`ACC`, `WSP`, `MKT`, `CHT`, `ORD`, `POS`, `OPT`, `ALT`, `STR`, `REP`, `CLI`, `RSK`, `STP`, `INT`, `NFR`, `SEC`, `ACT-1`–`ACT-12`) plus diagrams under `docs/spec/images/`.
 - **Phase Code Reviews**
   - **[Phase 1A Review & Resolution Log](docs/reviews/phase-1a-review.md)** — Complete 8-round audit log (`v0.02`, Phase 1A signed off): all blockers, should-fix items, failure-handling matrix, and 35 automated proof tests.
-  - **[Phase 1B Review & Resolution Log](docs/reviews/phase-1b-review.md)** — Phase 1B broker adapters, market feed, instruments, and pre-market review fixes (8 must-fix, 17 should-fix, Zerodha fixtures, and reply matrices).
+  - **[Phase 1B Review & Resolution Log](docs/reviews/phase-1b-review.md)** — Complete 7-round audit log (`v0.3` / `phase1B`, signed off for Phase 1C): broker adapters (`KiteConnectAdapter` & `KiteCliAdapter`), `curl`/`globoff`/SNTP/OAuth networking, instrument guards, dual-clock staleness & 2026–2027 holiday calendar, pre-market checks, and 67 passing workspace tests + 2 integration tests.
 
 ## Planned Architecture
 

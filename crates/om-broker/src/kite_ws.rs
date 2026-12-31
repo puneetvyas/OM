@@ -781,7 +781,7 @@ pub enum MarketHoursStatus {
 }
 
 /// Evaluates whether `now_utc` falls inside confirmed market hours, confirmed closed hours, or
-/// an unconfirmed provisional session for `exchange` in IST (`SF-M3`, `SF-M4`, `R5-4`).
+/// an unconfirmed/provisional schedule for `exchange` in IST (`SF-M3`, `SF-M4`, `R5-4`, `R7-3`).
 pub fn market_hours_status_ist(
     exchange: Exchange,
     now_utc: DateTime<Utc>,
@@ -790,11 +790,14 @@ pub fn market_hours_status_ist(
     let ist_dt = now_utc.with_timezone(&ist_offset());
     let date = ist_dt.date_naive();
     let t = ist_dt.time();
+    let is_provisional_calendar = calendar
+        .provisional_exchange_years
+        .contains(&(exchange, date.year()));
 
     // Special sessions (e.g., Budget Day, MCX partial sessions, Muhurat Trading) take precedence!
     if let Some(sess) = calendar.special_sessions.get(&(exchange, date)) {
         let in_window = t >= sess.open_ist && t <= sess.close_ist;
-        if !sess.confirmed {
+        if !sess.confirmed || is_provisional_calendar {
             return MarketHoursStatus::UncertainProvisional {
                 in_provisional_window: in_window,
             };
@@ -806,7 +809,13 @@ pub fn market_hours_status_ist(
         };
     }
     if calendar.holidays.contains(&(exchange, date)) {
-        return MarketHoursStatus::Closed;
+        return if is_provisional_calendar {
+            MarketHoursStatus::UncertainProvisional {
+                in_provisional_window: false,
+            }
+        } else {
+            MarketHoursStatus::Closed
+        };
     }
     if matches!(ist_dt.weekday(), Weekday::Sat | Weekday::Sun) {
         return MarketHoursStatus::Closed;
@@ -830,7 +839,12 @@ pub fn market_hours_status_ist(
             (NaiveTime::from_hms_opt(9, 0, 0).unwrap(), mcx_close)
         }
     };
-    if t >= open && t <= close {
+    let in_regular = t >= open && t <= close;
+    // Note: on a provisional calendar, only dates explicitly listed as holidays or special
+    // sessions return `UncertainProvisional` (above). Regular weekdays return `Open` inside
+    // standard hours so live tick freshness decides (and unlisted holidays naturally stall as
+    // `NoTickReceived`), and `Closed` outside standard hours (R7-3 refinement).
+    if in_regular {
         MarketHoursStatus::Open
     } else {
         MarketHoursStatus::Closed
@@ -875,9 +889,11 @@ struct TrackedToken {
 
 /// Tracks per-instrument tick freshness during market hours (`MKT-5`, `RSK-10`) and feed heartbeat health (`ACC-3`).
 ///
-/// Uses monotonic `Instant` elapsed time via `*_mono` methods so NTP/system clock rollbacks can never
-/// make stale ticks look fresh, while retaining UTC timestamps for audit and reporting (`R5-3`).
-/// UTC-only helpers also fail closed whenever `now_utc < last_tick_utc` (negative elapsed duration).
+/// Production consumers (`om-core` / Phase 1D) MUST use the default dual-clock methods
+/// (`freshness`, `is_stale`, `stale_tokens`, `is_feed_healthy`) paired with `record_tick_mono` /
+/// `record_heartbeat_mono`: both monotonic `Instant` and wall-clock UTC must agree, preventing
+/// stale ticks after macOS sleep OR backward clock adjustments while retaining UTC timestamps for
+/// audit (`R5-3`, `R6-1`, `R7-1`). Offline replay helpers are explicitly suffixed `*_utc_replay`.
 pub struct StalenessTracker {
     stale_threshold: Duration,
     stale_threshold_std: StdDuration,
@@ -957,31 +973,32 @@ impl StalenessTracker {
         self.tokens.get(&token).and_then(|t| t.last_tick_utc)
     }
 
-    /// Dual-clock heartbeat health check (`R5-3`, `R6-1`): requires BOTH monotonic `Instant` AND
-    /// wall-clock UTC elapsed durations to be within `0..=feed_heartbeat_timeout`.
-    /// Prevents false healthy readings after macOS sleep (where `Instant` pauses while UTC advances)
-    /// AND after backward wall-clock rollbacks.
-    pub fn is_feed_healthy_mono(&self, now_utc: DateTime<Utc>, now_mono: Instant) -> bool {
+    /// Dual-clock heartbeat health check (`R5-3`, `R6-1`, `R7-1` — **production default**):
+    /// requires BOTH monotonic `Instant` AND wall-clock UTC elapsed durations to be within
+    /// `0..=feed_heartbeat_timeout`. Immune to macOS sleep AND backward wall-clock rollbacks.
+    pub fn is_feed_healthy(&self, now_utc: DateTime<Utc>, now_mono: Instant) -> bool {
         let mono_ok = self.last_feed_activity_mono.is_some_and(|last| {
             now_mono
                 .checked_duration_since(last)
                 .is_some_and(|elapsed| elapsed <= self.feed_heartbeat_timeout_std)
         });
-        mono_ok && self.is_feed_healthy(now_utc)
+        mono_ok && self.is_feed_healthy_utc_replay(now_utc)
     }
 
-    /// Wall-clock heartbeat health check; rejects negative elapsed durations (`now_utc < last_ts`, `R5-3`).
-    pub fn is_feed_healthy(&self, now_utc: DateTime<Utc>) -> bool {
+    /// Wall-clock-only heartbeat check strictly for deterministic offline replay/tests (`R7-1`).
+    /// Production consumers (`om-core` / Phase 1D) MUST call `is_feed_healthy(now_utc, now_mono)`.
+    pub fn is_feed_healthy_utc_replay(&self, now_utc: DateTime<Utc>) -> bool {
         self.last_feed_activity_utc.is_some_and(|ts| {
             let elapsed = now_utc - ts;
             elapsed >= Duration::zero() && elapsed <= self.feed_heartbeat_timeout
         })
     }
 
-    /// Dual-clock tick freshness check (`R5-3`, `R5-4`, `R6-1`): requires BOTH monotonic `Instant`
-    /// AND wall-clock UTC elapsed durations to agree within `0..=stale_threshold`.
-    /// Immune to macOS sleep (`Instant` pauses while UTC advances) AND backward system-clock steps.
-    pub fn freshness_mono(
+    /// Dual-clock tick freshness check (`R5-3`, `R5-4`, `R6-1`, `R7-1` — **production default**):
+    /// requires BOTH monotonic `Instant` AND wall-clock UTC elapsed durations to agree within
+    /// `0..=stale_threshold`. Immune to macOS sleep (`Instant` pauses while UTC advances) AND
+    /// backward system-clock steps.
+    pub fn freshness(
         &self,
         token: u64,
         now_utc: DateTime<Utc>,
@@ -1014,9 +1031,9 @@ impl StalenessTracker {
         }
     }
 
-    /// Wall-clock tick freshness check; fails closed (`Stale`) on negative elapsed durations
-    /// (`now_utc < last_tick_utc`, `R5-3`) and `UncertainMarketHours` on unconfirmed sessions (`R5-4`).
-    pub fn freshness(&self, token: u64, now_utc: DateTime<Utc>) -> TickFreshness {
+    /// Wall-clock-only tick freshness check strictly for deterministic offline replay/tests (`R7-1`).
+    /// Production consumers (`om-core` / Phase 1D) MUST call `freshness(token, now_utc, now_mono)`.
+    pub fn freshness_utc_replay(&self, token: u64, now_utc: DateTime<Utc>) -> TickFreshness {
         let Some(entry) = self.tokens.get(&token) else {
             return TickFreshness::NoTickReceived;
         };
@@ -1040,32 +1057,46 @@ impl StalenessTracker {
         }
     }
 
-    /// Monotonic stale check (blocks automation on `Stale`, `NoTickReceived`, or `UncertainMarketHours`).
-    pub fn is_stale_mono(&self, token: u64, now_utc: DateTime<Utc>, now_mono: Instant) -> bool {
+    /// Dual-clock stale check (**production default**, `R7-1`): blocks automation on `Stale`,
+    /// `NoTickReceived`, or `UncertainMarketHours`.
+    pub fn is_stale(&self, token: u64, now_utc: DateTime<Utc>, now_mono: Instant) -> bool {
         matches!(
-            self.freshness_mono(token, now_utc, now_mono),
+            self.freshness(token, now_utc, now_mono),
             TickFreshness::Stale
                 | TickFreshness::NoTickReceived
                 | TickFreshness::UncertainMarketHours
         )
     }
 
-    /// True whenever an instrument cannot be trusted as having a fresh live price during market hours.
-    pub fn is_stale(&self, token: u64, now_utc: DateTime<Utc>) -> bool {
+    /// Wall-clock-only stale check strictly for deterministic offline replay/tests (`R7-1`).
+    pub fn is_stale_utc_replay(&self, token: u64, now_utc: DateTime<Utc>) -> bool {
         matches!(
-            self.freshness(token, now_utc),
+            self.freshness_utc_replay(token, now_utc),
             TickFreshness::Stale
                 | TickFreshness::NoTickReceived
                 | TickFreshness::UncertainMarketHours
         )
     }
 
-    pub fn stale_tokens(&self, now_utc: DateTime<Utc>) -> Vec<u64> {
+    /// Dual-clock list of all stale/untrustworthy tokens (**production default**, `R7-1`).
+    pub fn stale_tokens(&self, now_utc: DateTime<Utc>, now_mono: Instant) -> Vec<u64> {
         let mut stale: Vec<u64> = self
             .tokens
             .keys()
             .copied()
-            .filter(|&tok| self.is_stale(tok, now_utc))
+            .filter(|&tok| self.is_stale(tok, now_utc, now_mono))
+            .collect();
+        stale.sort_unstable();
+        stale
+    }
+
+    /// Wall-clock-only stale token list strictly for deterministic offline replay/tests (`R7-1`).
+    pub fn stale_tokens_utc_replay(&self, now_utc: DateTime<Utc>) -> Vec<u64> {
+        let mut stale: Vec<u64> = self
+            .tokens
+            .keys()
+            .copied()
+            .filter(|&tok| self.is_stale_utc_replay(tok, now_utc))
             .collect();
         stale.sort_unstable();
         stale

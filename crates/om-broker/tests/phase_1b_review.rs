@@ -1108,12 +1108,13 @@ fn sf_m1_to_m4_ws_skip_unknown_packet_never_ticked_stale_mcx_dst_and_calendar() 
         NaiveTime::from_hms_opt(15, 30, 0).unwrap(),
     );
     let mut tracker = StalenessTracker::with_calendar(5, cal.clone());
+    let mono_now = std::time::Instant::now();
     tracker.register_token(408065, Exchange::NSE);
     assert_eq!(
-        tracker.freshness(408065, now),
+        tracker.freshness(408065, now, mono_now),
         TickFreshness::NoTickReceived
     );
-    assert!(tracker.is_stale(408065, now));
+    assert!(tracker.is_stale(408065, now, mono_now));
 
     // SF-M3: MCX US-DST seasonal close (23:55 IST in winter Dec 31, 23:30 IST in summer Jul 15)
     let mcx_winter_2345 = DateTime::parse_from_rfc3339("2026-12-31T23:45:00+05:30")
@@ -1144,17 +1145,17 @@ fn sf_m1_to_m4_ws_skip_unknown_packet_never_ticked_stale_mcx_dst_and_calendar() 
         .unwrap()
         .with_timezone(&Utc);
     assert_eq!(
-        tracker.freshness(408065, rep_day_11am),
+        tracker.freshness(408065, rep_day_11am, mono_now),
         TickFreshness::MarketClosed
     );
     let budget_11am = DateTime::parse_from_rfc3339("2026-02-01T11:00:00+05:30")
         .unwrap()
         .with_timezone(&Utc);
     assert_eq!(
-        tracker.freshness(408065, budget_11am),
+        tracker.freshness(408065, budget_11am, mono_now),
         TickFreshness::NoTickReceived
     );
-    assert!(tracker.is_stale(408065, budget_11am));
+    assert!(tracker.is_stale(408065, budget_11am, mono_now));
 
     // Postback buffer & allocator smoke check
     let mut buf = WsPostbackBuffer::default();
@@ -2107,21 +2108,26 @@ fn r3_3_r3_4_r3_5_holidays_2026_2027_first_download_guards_and_quarantined_dupli
     assert!(cal.has_coverage_for_year(2027));
     assert!(!cal.has_coverage_for_year(2028));
 
+    // 2027-01-26 Republic Day: confirmed closed for NSE/NFO/BSE/BFO; provisional uncertain for CDS/MCX (R7-3)!
     let rep_2027 = DateTime::parse_from_rfc3339("2027-01-26T11:00:00+05:30")
         .unwrap()
         .with_timezone(&Utc);
-    for ex in [
-        Exchange::NSE,
-        Exchange::NFO,
-        Exchange::BSE,
-        Exchange::BFO,
-        Exchange::CDS,
-        Exchange::MCX,
-    ] {
-        assert!(
-            !is_within_market_hours_ist(ex, rep_2027, &cal),
-            "{ex} must be closed on 2027-01-26"
+    for ex in [Exchange::NSE, Exchange::NFO, Exchange::BSE, Exchange::BFO] {
+        assert_eq!(
+            market_hours_status_ist(ex, rep_2027, &cal),
+            MarketHoursStatus::Closed,
+            "{ex} must be confirmed closed on 2027-01-26"
         );
+        assert!(!is_within_market_hours_ist(ex, rep_2027, &cal));
+    }
+    for ex in [Exchange::CDS, Exchange::MCX] {
+        assert_eq!(
+            market_hours_status_ist(ex, rep_2027, &cal),
+            MarketHoursStatus::UncertainProvisional {
+                in_provisional_window: false
+            }
+        );
+        assert!(!is_within_market_hours_ist(ex, rep_2027, &cal));
     }
 
     // 2026-11-08 Sunday Diwali Muhurat Trading is provisional (`confirmed = false`), so
@@ -2471,10 +2477,14 @@ fn r4_2_r4_3_r4_4_stale_clock_missing_calendar_and_unconfirmed_muhurat_warnings(
 #[test]
 fn r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel() {
     // Runs dry-run (confirm=false) commands against the REAL installed `kite` executable
-    // with an isolated non-existent `--config` path (zero credentials, zero network, zero writes).
+    // with a unique non-existent `--config` path per run (zero credentials, zero network, zero writes, R7-M2).
+    // Set `OM_REQUIRE_KITE_CLI=1` in release CI to make missing `kite` a hard failure (R7-M1).
     let version_out = match std::process::Command::new("kite").arg("--version").output() {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).trim().to_string(),
         _ => {
+            if std::env::var("OM_REQUIRE_KITE_CLI").as_deref() == Ok("1") {
+                panic!("OM_REQUIRE_KITE_CLI=1 is set, but `kite` binary was not found in PATH");
+            }
             eprintln!(
                 "SKIPPED r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel: `kite` binary not found in PATH"
             );
@@ -2483,9 +2493,10 @@ fn r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel() {
     };
     eprintln!("Running Kite CLI contract test against installed `{version_out}`");
 
+    let unique_cfg = std::env::temp_dir().join(format!("om_kite_contract_{}.json", Uuid::now_v7()));
     let runner = SystemCommandRunner::with_timeout(StdDuration::from_secs(5));
     let cli = KiteCliAdapter::new("puneet-main", TradingMode::Live, &runner)
-        .with_config_path("/tmp/om_nonexistent_kite_contract_test.json");
+        .with_config_path(unique_cfg.to_string_lossy().into_owned());
 
     let mut place_req = sample_place_req(OrderType::Limit, None);
     place_req.confirm = false;
@@ -2624,44 +2635,119 @@ fn r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_h
 
     let rolled_back_utc = market_open - Duration::seconds(60);
     assert_eq!(
-        tracker.freshness(408065, rolled_back_utc),
+        tracker.freshness_utc_replay(408065, rolled_back_utc),
         TickFreshness::Stale
     );
-    assert!(tracker.is_stale(408065, rolled_back_utc));
-    assert!(!tracker.is_feed_healthy(rolled_back_utc));
+    assert!(tracker.is_stale_utc_replay(408065, rolled_back_utc));
+    assert!(!tracker.is_feed_healthy_utc_replay(rolled_back_utc));
 
-    // Dual-clock check (R6-1): BOTH monotonic and wall-clock UTC must agree!
+    // Dual-clock default APIs (R6-1, R7-1): BOTH monotonic and wall-clock UTC must agree!
     // 1a) Backward UTC rollback fails closed even when monotonic only moved +2s!
     let t_plus_2s = t0_mono + StdDuration::from_secs(2);
     let t_plus_6s = t0_mono + StdDuration::from_secs(6);
     assert_eq!(
-        tracker.freshness_mono(408065, rolled_back_utc, t_plus_2s),
+        tracker.freshness(408065, rolled_back_utc, t_plus_2s),
         TickFreshness::Stale
     );
-    assert!(!tracker.is_feed_healthy_mono(rolled_back_utc, t_plus_2s));
+    assert!(!tracker.is_feed_healthy(rolled_back_utc, t_plus_2s));
+    assert_eq!(
+        tracker.stale_tokens(rolled_back_utc, t_plus_2s),
+        vec![408065]
+    );
 
     // 1b) Normal advance (+2s on both clocks) is Fresh & healthy; +6s is Stale!
     assert_eq!(
-        tracker.freshness_mono(408065, market_open + Duration::seconds(2), t_plus_2s),
+        tracker.freshness(408065, market_open + Duration::seconds(2), t_plus_2s),
         TickFreshness::Fresh
     );
-    assert!(tracker.is_feed_healthy_mono(market_open + Duration::seconds(2), t_plus_2s));
+    assert!(tracker.is_feed_healthy(market_open + Duration::seconds(2), t_plus_2s));
+    assert!(tracker
+        .stale_tokens(market_open + Duration::seconds(2), t_plus_2s)
+        .is_empty());
     assert_eq!(
-        tracker.freshness_mono(408065, market_open + Duration::seconds(6), t_plus_6s),
+        tracker.freshness(408065, market_open + Duration::seconds(6), t_plus_6s),
         TickFreshness::Stale
     );
-    assert!(tracker.is_stale_mono(408065, market_open + Duration::seconds(6), t_plus_6s));
+    assert!(tracker.is_stale(408065, market_open + Duration::seconds(6), t_plus_6s));
 
     // 1c) R6-1 macOS sleep simulation: wall clock jumped +1 hour while Instant only moved +1s!
-    //     MUST return Stale and feed unhealthy!
     let after_1h_sleep_utc = market_open + Duration::hours(1);
     let after_1h_sleep_mono = t0_mono + StdDuration::from_secs(1);
     assert_eq!(
-        tracker.freshness_mono(408065, after_1h_sleep_utc, after_1h_sleep_mono),
+        tracker.freshness(408065, after_1h_sleep_utc, after_1h_sleep_mono),
         TickFreshness::Stale
     );
-    assert!(tracker.is_stale_mono(408065, after_1h_sleep_utc, after_1h_sleep_mono));
-    assert!(!tracker.is_feed_healthy_mono(after_1h_sleep_utc, after_1h_sleep_mono));
+    assert!(tracker.is_stale(408065, after_1h_sleep_utc, after_1h_sleep_mono));
+    assert!(!tracker.is_feed_healthy(after_1h_sleep_utc, after_1h_sleep_mono));
+    assert_eq!(
+        tracker.stale_tokens(after_1h_sleep_utc, after_1h_sleep_mono),
+        vec![408065]
+    );
+
+    // 1d) R7-1 consistency: 20s monotonic elapsed + 1s UTC elapsed -> ALL default methods agree!
+    let utc_plus_1s = market_open + Duration::seconds(1);
+    let mono_plus_20s = t0_mono + StdDuration::from_secs(20);
+    assert_eq!(
+        tracker.freshness(408065, utc_plus_1s, mono_plus_20s),
+        TickFreshness::Stale
+    );
+    assert!(tracker.is_stale(408065, utc_plus_1s, mono_plus_20s));
+    assert_eq!(
+        tracker.stale_tokens(utc_plus_1s, mono_plus_20s),
+        vec![408065]
+    );
+    assert!(!tracker.is_feed_healthy(utc_plus_1s, mono_plus_20s));
+
+    // 1e) R7-3: Provisional MCX/CDS 2027 calendar:
+    //     - Listed holiday/special session (2027-03-10 11:30 IST) -> UncertainProvisional / UncertainMarketHours
+    //     - Regular weekday in hours (2027-01-04 11:00 IST) -> Open / Fresh when ticks arrive
+    //     - Regular weekday outside hours (2027-01-05 03:00 IST) -> Closed / MarketClosed
+    let mcx_2027_mar10 = DateTime::parse_from_rfc3339("2027-03-10T11:30:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert_eq!(
+        market_hours_status_ist(Exchange::MCX, mcx_2027_mar10, &cal),
+        MarketHoursStatus::UncertainProvisional {
+            in_provisional_window: false
+        }
+    );
+    tracker.record_tick_mono(555001, Exchange::MCX, mcx_2027_mar10, t0_mono);
+    assert_eq!(
+        tracker.freshness(555001, mcx_2027_mar10, t0_mono),
+        TickFreshness::UncertainMarketHours
+    );
+    assert!(tracker.is_stale(555001, mcx_2027_mar10, t0_mono));
+
+    let regular_2027_open = DateTime::parse_from_rfc3339("2027-01-04T11:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    for (tok, ex) in [(555002u64, Exchange::MCX), (555003u64, Exchange::CDS)] {
+        assert_eq!(
+            market_hours_status_ist(ex, regular_2027_open, &cal),
+            MarketHoursStatus::Open
+        );
+        tracker.record_tick_mono(tok, ex, regular_2027_open, t0_mono);
+        assert_eq!(
+            tracker.freshness(
+                tok,
+                regular_2027_open + Duration::seconds(1),
+                t0_mono + StdDuration::from_secs(1)
+            ),
+            TickFreshness::Fresh
+        );
+    }
+
+    let regular_2027_closed = DateTime::parse_from_rfc3339("2027-01-05T03:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert_eq!(
+        market_hours_status_ist(Exchange::MCX, regular_2027_closed, &cal),
+        MarketHoursStatus::Closed
+    );
+    assert_eq!(
+        tracker.freshness(555002, regular_2027_closed, t0_mono),
+        TickFreshness::MarketClosed
+    );
 
     // 1d) R6-2: Live pre-market check on 2027-01-04 warns because MCX & CDS 2027 calendars are provisional!
     let cfg_2027 = OmConfig::from_toml_str(include_str!("../../../config/defaults.toml")).unwrap();
@@ -2722,12 +2808,12 @@ fn r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_h
         .with_timezone(&Utc);
     tracker.record_tick_mono(408065, Exchange::NSE, muhurat_ts, t0_mono);
     assert_eq!(
-        tracker.freshness_mono(408065, muhurat_ts, t0_mono),
+        tracker.freshness(408065, muhurat_ts, t0_mono),
         TickFreshness::UncertainMarketHours
     );
-    assert!(tracker.is_stale_mono(408065, muhurat_ts, t0_mono));
+    assert!(tracker.is_stale(408065, muhurat_ts, t0_mono));
     assert_eq!(
-        tracker.freshness(408065, muhurat_ts),
+        tracker.freshness_utc_replay(408065, muhurat_ts),
         TickFreshness::UncertainMarketHours
     );
 
@@ -2909,6 +2995,82 @@ fn session_copy<'a>(store: &'a InMemorySecretStore) -> KiteSessionManager<'a> {
     KiteSessionManager::new("puneet-main", TradingMode::Live, "06:00", store)
         .unwrap()
         .with_expected_user_id("AB1234")
+}
+
+// ===========================================================================
+// ROUND 7 FINAL INTERFACE-FREEZE REGRESSION TESTS
+// ===========================================================================
+
+#[test]
+fn r7_2_cli_account_scoped_reads_verify_identity_while_market_quotes_stay_lightweight() {
+    // 1) Unpinned adapter refuses all 5 account-scoped reads with ZERO CLI calls!
+    let unpinned_runner = QueuedCli::new(vec![]);
+    let cli_unpinned = KiteCliAdapter::new("puneet-main", TradingMode::Paper, &unpinned_runner);
+    assert!(matches!(
+        cli_unpinned.fetch_margins(fixed_now()),
+        Err(BrokerError::SessionExpired(_))
+    ));
+    assert!(matches!(
+        cli_unpinned.fetch_orders(),
+        Err(BrokerError::SessionExpired(_))
+    ));
+    assert!(matches!(
+        cli_unpinned.fetch_trades(),
+        Err(BrokerError::SessionExpired(_))
+    ));
+    assert!(matches!(
+        cli_unpinned.fetch_positions(fixed_now()),
+        Err(BrokerError::SessionExpired(_))
+    ));
+    assert!(matches!(
+        cli_unpinned.fetch_holdings(),
+        Err(BrokerError::SessionExpired(_))
+    ));
+    assert_eq!(unpinned_runner.call_count(), 0);
+
+    // 2) Mismatched authenticated profile refuses all 5 reads BEFORE invoking the data command!
+    for op in ["margins", "orders", "trades", "positions", "holdings"] {
+        let runner = QueuedCli::new(vec![Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"user_id":"OTHER99"}"#.into(),
+            stderr: String::new(),
+        })]);
+        let cli = KiteCliAdapter::new("puneet-main", TradingMode::Paper, &runner)
+            .with_expected_user_id("AB1234");
+        let res = match op {
+            "margins" => cli.fetch_margins(fixed_now()).map(|_| ()),
+            "orders" => cli.fetch_orders().map(|_| ()),
+            "trades" => cli.fetch_trades().map(|_| ()),
+            "positions" => cli.fetch_positions(fixed_now()).map(|_| ()),
+            "holdings" => cli.fetch_holdings().map(|_| ()),
+            _ => unreachable!(),
+        };
+        assert!(
+            matches!(res, Err(BrokerError::SessionExpired(_))),
+            "op={op} must reject mismatched profile"
+        );
+        assert_eq!(runner.call_count(), 1);
+        assert_eq!(
+            runner.calls.lock().unwrap()[0],
+            vec!["--json", "user", "profile"]
+        );
+    }
+
+    // 3) Market-data quotes (`fetch_quote_raw`) do NOT add an extra `user profile` call!
+    let quote_runner = QueuedCli::new(vec![Ok(CommandOutput {
+        exit_code: 0,
+        stdout: r#"{"NSE:INFY":{"last_price":1500.0}}"#.into(),
+        stderr: String::new(),
+    })]);
+    let cli_q = KiteCliAdapter::new("puneet-main", TradingMode::Paper, &quote_runner)
+        .with_expected_user_id("AB1234");
+    let q = cli_q.fetch_quote_raw("NSE:INFY").unwrap();
+    assert_eq!(q["NSE:INFY"]["last_price"], 1500.0);
+    assert_eq!(quote_runner.call_count(), 1);
+    assert_eq!(
+        quote_runner.calls.lock().unwrap()[0],
+        vec!["--json", "market", "quote", "NSE:INFY"]
+    );
 }
 
 #[test]

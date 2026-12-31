@@ -316,13 +316,13 @@ impl<'a> KiteCliAdapter<'a> {
         Ok(uid.to_string())
     }
 
-    /// Verifies before any live CLI order mutation (`confirm: true`) that:
+    /// Verifies before any account-scoped CLI read or live mutation (`confirm: true`) that:
     /// 1. `expected_user_id` is explicitly pinned on this adapter, AND
-    /// 2. `kite --json user profile` reports the exact same authenticated `user_id` (R5-2).
-    fn ensure_verified_live_identity(&self) -> Result<String, BrokerError> {
+    /// 2. `kite --json user profile` reports the exact same authenticated `user_id` (R5-2, R7-2).
+    fn ensure_verified_account_identity(&self) -> Result<String, BrokerError> {
         let expected = self.expected_user_id.as_deref().ok_or_else(|| {
             BrokerError::SessionExpired(format!(
-                "KiteCliAdapter for account '{}' requires expected_user_id before live mutations",
+                "KiteCliAdapter for account '{}' requires expected_user_id before account-scoped operations",
                 self.account_id
             ))
         })?;
@@ -579,28 +579,34 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
     }
 
     fn fetch_margins(&self, now_utc: DateTime<Utc>) -> Result<MarginsSnapshot, BrokerError> {
+        // R7-2: Verify authenticated account identity before returning account-scoped data!
+        self.ensure_verified_account_identity()?;
         let data = self.exec_json(&["user".into(), "margins".into()], false)?;
         parse_kite_margins_data(&data, now_utc)
     }
 
     fn fetch_orders(&self) -> Result<FetchBatch<BrokerOrderSnapshot>, BrokerError> {
+        self.ensure_verified_account_identity()?;
         let now = (self.clock)();
         let data = self.exec_json(&["orders".into(), "list".into()], false)?;
         parse_kite_orders_array(&data, now)
     }
 
     fn fetch_trades(&self) -> Result<FetchBatch<BrokerTradeSnapshot>, BrokerError> {
+        self.ensure_verified_account_identity()?;
         let now = (self.clock)();
         let data = self.exec_json(&["orders".into(), "trades".into()], false)?;
         parse_kite_trades_array(&data, now)
     }
 
     fn fetch_positions(&self, now_utc: DateTime<Utc>) -> Result<PositionsFetchResult, BrokerError> {
+        self.ensure_verified_account_identity()?;
         let data = self.exec_json(&["portfolio".into(), "positions".into()], false)?;
         parse_kite_positions_data(&data, now_utc)
     }
 
     fn fetch_holdings(&self) -> Result<FetchBatch<HoldingSnapshot>, BrokerError> {
+        self.ensure_verified_account_identity()?;
         let data = self.exec_json(&["portfolio".into(), "holdings".into()], false)?;
         parse_kite_holdings_array(&data)
     }
@@ -649,7 +655,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
         }
         if req.confirm {
             // R5-2: Verify authenticated CLI account identity before sending any live order!
-            self.ensure_verified_live_identity()?;
+            self.ensure_verified_account_identity()?;
             args.push("--confirm".into());
         }
 
@@ -714,7 +720,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
         }
         if req.confirm {
             // R5-2: Verify authenticated CLI account identity before sending any live modify!
-            self.ensure_verified_live_identity()?;
+            self.ensure_verified_account_identity()?;
             args.push("--confirm".into());
         }
         let data = self.exec_json(&args, req.confirm)?;
@@ -753,7 +759,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
         ];
         if req.confirm {
             // R5-2: Verify authenticated CLI account identity before sending any live cancel!
-            self.ensure_verified_live_identity()?;
+            self.ensure_verified_account_identity()?;
             args.push("--confirm".into());
         }
         let data = self.exec_json(&args, req.confirm)?;

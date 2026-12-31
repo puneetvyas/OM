@@ -7,8 +7,9 @@
 - **Round 3 Commit:** `df47708` (`phase-1b: apply round 3 review fixes`)
 - **Round 4 Commit:** `ff99917` (`phase-1b: apply round 4 pre-live hardening fixes`)
 - **Round 5 Commit:** `be9850d` (`phase-1b: apply round 5 architecture and CLI compatibility fixes`)
+- **Round 6 Commit:** `f23f5e7` (`phase-1b: apply round 6 sleep-guard and provisional-calendar fixes`)
 - **Date:** 2026-12-31
-- **Status:** Phase 1B signed off for Phase 1C; Round 6 macOS-sleep & provisional-calendar fixes applied & verified (uncommitted on top of `be9850d`)
+- **Status:** Phase 1B complete & signed off for Phase 1C (`v0.3` / `phase1B`; live-trading readiness pending end-to-end Zerodha, Keychain & real sleep validation)
 
 ---
 
@@ -147,3 +148,16 @@
 | **R6-1** | `StalenessTracker` macOS Sleep Guard | On macOS `std::time::Instant` pauses during sleep, so 1 hour of sleep with +1s monotonic elapsed looked `Fresh` and feed-healthy. | Required BOTH monotonic `Instant` AND wall-clock UTC elapsed durations to agree within `0..=threshold` in `freshness_mono` and `is_feed_healthy_mono(now_utc, now_mono)`. Simulated 1h sleep returns `Stale` & unhealthy. | `kite_ws.rs` · `r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automation` |
 | **R6-2** | Provisional 2027 Exchange Calendars | Unverified 2027 MCX and CDS dates were only noted in a comment, so Live pre-market on `2027-01-04` returned `Ready`. | Added `[[provisional_calendars]]` (`MCX` & `CDS` 2027) to `config/holidays.toml`, `MarketCalendar::provisional_exchanges_for_year(year)`, and a `holiday_calendar` pre-market warning naming provisional exchanges. | `config/holidays.toml`, `kite_ws.rs`, `premarket.rs` · `r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automation` |
 | **R6-M1** | Installed CLI Contract Test | Passed silently if `kite` binary was absent from `PATH`. | Printed an explicit `SKIPPED ...` diagnostic when absent and the verified `kite --version` when executed. | `phase_1b_review.rs` · `r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel` |
+
+---
+
+## 9. Round 7 Interface-Freeze Fixes (6/6 Resolved)
+
+| # | Priority | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- | --- |
+| **R7-1** | **P1** | `StalenessTracker` API Consistency | `stale_tokens()` and `is_feed_healthy()` were wall-clock-only while `freshness_mono()` and `is_feed_healthy_mono()` were dual-clock, allowing contradictory answers across consumers. | Made dual-clock `(now_utc, now_mono)` the default signature across `freshness`, `is_stale`, `stale_tokens`, and `is_feed_healthy`; explicitly isolated wall-clock-only helpers under `*_utc_replay` names for offline replay/tests. | `kite_ws.rs` · `r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automation` |
+| **R7-2** | **P1** | `KiteCliAdapter` Account-Scoped Reads | `fetch_margins`, `fetch_orders`, `fetch_trades`, `fetch_positions`, and `fetch_holdings` executed without checking authenticated account identity. | Added `ensure_verified_account_identity()` guard before all 5 account-scoped reads (requiring `expected_user_id` and matching `kite --json user profile`) while keeping market-data `fetch_quote_raw` free of extra profile calls. | `kite_cli.rs` · `r7_2_cli_account_scoped_reads_verify_identity_while_market_quotes_stay_lightweight` |
+| **R7-3** | **P2** | Provisional Calendar Semantics | `market_hours_status_ist` returned definitive `Closed` for provisional exchange calendars (e.g. MCX on `2027-03-10 11:30 IST`), which could suppress stale-price detection. | Scoped `UncertainProvisional` (`TickFreshness::UncertainMarketHours`) on provisional exchange-years strictly to dates listed as holidays or special sessions, while regular weekdays return `Open` inside standard hours (so tick age decides) and `Closed` outside standard hours. | `kite_ws.rs` · `r5_3_r5_4_monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automation` |
+| **R7-M1** | Minor | Release CI CLI Contract Gate | Installed CLI contract test passed silently when `kite` was absent. | Added `OM_REQUIRE_KITE_CLI=1` env gate causing a hard test failure if `kite` is unavailable in release CI. | `phase_1b_review.rs` · `r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel` |
+| **R7-M2** | Minor | Isolated CLI Contract Temp Config | CLI contract test reused a fixed `/tmp` filename. | Generated a unique temp config path per run via `Uuid::now_v7()`. | `phase_1b_review.rs` · `r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel` |
+| **R7-M3** | Minor | Phase 1D Integration Contract | Document which freshness & OAuth APIs Phase 1D consumers must use. | Documented mandatory dual-clock freshness and state-bound OAuth APIs on `StalenessTracker` rustdoc and in `docs/DESIGN.md` Phase 1D roadmap. | `kite_ws.rs`, `docs/DESIGN.md` |
