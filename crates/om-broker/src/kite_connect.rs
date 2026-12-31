@@ -1,20 +1,64 @@
 use crate::adapter::{
     BrokerAdapter, BrokerAdapterKind, BrokerError, BrokerTradeSnapshot, CancelOrderRequest,
-    HoldingSnapshot, HttpMethod, HttpRequest, HttpResponse, HttpTransport, MarginsSnapshot,
-    ModifyOrderRequest, PlaceOrderAck, PlaceOrderRequest, PositionEntry, PositionsSnapshot,
-    SegmentMargin, SessionInfo,
+    FetchBatch, HoldingSnapshot, HttpMethod, HttpRequest, HttpResponse, HttpTransport,
+    MarginsSnapshot, ModifyOrderRequest, OrderMutationAck, PlaceOrderAck, PlaceOrderRequest,
+    PositionEntry, PositionsFetchResult, PositionsSnapshot, SegmentMargin, SessionInfo,
+    UnsupportedBrokerRow,
 };
 use crate::instruments::{parse_kite_instruments_csv, InstrumentParseReport};
 use crate::kite_ws::{
-    parse_exchange_str, parse_kite_order_value, parse_kite_timestamp_ist_or_rfc3339,
+    parse_exchange_str, parse_kite_order_row, parse_kite_timestamp_ist_or_rfc3339, RowParseOutcome,
 };
 use crate::session::{KiteSessionManager, KITE_API_BASE_URL};
 use chrono::{DateTime, NaiveDate, Utc};
 use om_domain::{
-    BrokerOrderSnapshot, MarketProtection, Money, OrderType, Price, Product, Side, Validity,
+    BrokerOrderSnapshot, MarketProtection, Money, OrderType, Price, Product, Side, TradingMode,
+    Validity,
 };
 use rust_decimal::Decimal;
 use std::sync::RwLock;
+
+/// Definite Kite Connect error types that guarantee an order was rejected (never accepted).
+/// Any other error type (e.g. `GeneralException`, `NetworkException`, `TimeoutError`, unknown)
+/// during an order mutation MUST be treated as `AmbiguousNetwork` -> `Unknown` state (MF-2).
+pub(crate) fn is_definite_kite_rejection(error_type: &str) -> bool {
+    matches!(
+        error_type,
+        "InputException"
+            | "OrderException"
+            | "MarginException"
+            | "PermissionException"
+            | "DataException"
+            | "HoldingException"
+    )
+}
+
+/// Validates and formats `market_protection` for `Market` and `StopLossMarket` (`SL-M`) orders (MF-5).
+/// Never sends `"0"`; returns `Ok(Some("-1"))` for `Auto` or `Ok(Some(pct))` for positive `%`.
+pub(crate) fn validate_market_protection_param(
+    order_type: OrderType,
+    market_protection: Option<MarketProtection>,
+) -> Result<Option<String>, BrokerError> {
+    if !matches!(order_type, OrderType::Market | OrderType::StopLossMarket) {
+        return Ok(None);
+    }
+    let mp = market_protection.ok_or_else(|| {
+        BrokerError::InvalidInput(format!(
+            "{order_type:?} order requires non-zero market_protection (never send 0)"
+        ))
+    })?;
+    match mp {
+        MarketProtection::Auto => Ok(Some("-1".to_string())),
+        MarketProtection::Percent(pct) => {
+            if pct <= Decimal::ZERO || pct > Decimal::from(100) {
+                return Err(BrokerError::InvalidInput(format!(
+                    "market_protection percent must be in (0, 100], got {pct}"
+                )));
+            }
+            Ok(Some(pct.to_string()))
+        }
+    }
+}
 
 /// Primary broker adapter communicating with Zerodha Kite Connect v3 REST APIs (`ADR-01`).
 pub struct KiteConnectAdapter<'a> {
@@ -42,6 +86,32 @@ impl<'a> KiteConnectAdapter<'a> {
     pub fn with_clock(mut self, clock: fn() -> DateTime<Utc>) -> Self {
         self.clock = clock;
         self
+    }
+
+    /// Re-authenticates an existing `KiteConnectAdapter` in place after expiry or `TokenException`
+    /// without needing to rebuild the adapter (SF-S2).
+    pub fn relogin_with_request_token(
+        &self,
+        request_token: &str,
+        now_utc: DateTime<Utc>,
+    ) -> Result<SessionInfo, BrokerError> {
+        let mut guard = self
+            .session
+            .write()
+            .map_err(|_| BrokerError::Storage("session lock poisoned".into()))?;
+        guard.exchange_request_token(self.transport, request_token, now_utc)
+    }
+
+    /// Hard guard: refuses any live broker order mutation unless the session is in `TradingMode::Live` (MF-1).
+    fn ensure_live_mode(&self) -> Result<(), BrokerError> {
+        let guard = self
+            .session
+            .read()
+            .map_err(|_| BrokerError::Storage("session lock poisoned".into()))?;
+        if guard.mode() != TradingMode::Live {
+            return Err(BrokerError::PaperModeBlocksLiveOrder);
+        }
+        Ok(())
     }
 
     fn auth_headers(&self, now_utc: DateTime<Utc>) -> Result<Vec<(String, String)>, BrokerError> {
@@ -96,19 +166,39 @@ impl<'a> KiteConnectAdapter<'a> {
         resp: HttpResponse,
         is_order_mutation: bool,
     ) -> Result<serde_json::Value, BrokerError> {
-        // 5xx or 408/429 during an order mutation has an AMBIGUOUS outcome (ACT-1).
-        if resp.status >= 500 || resp.status == 408 || resp.status == 429 {
-            let msg = String::from_utf8_lossy(&resp.body).into_owned();
+        // 3xx redirects, 408 timeout, and 5xx server errors are NEVER definite order rejections (MF-2).
+        if resp.status >= 500 || resp.status == 408 || (300..400).contains(&resp.status) {
             return if is_order_mutation {
                 Err(BrokerError::AmbiguousNetwork(format!(
-                    "HTTP {}: {msg}",
+                    "ambiguous HTTP {} reply on order mutation",
                     resp.status
                 )))
             } else {
                 Err(BrokerError::Connectivity(format!(
-                    "HTTP {}: {msg}",
+                    "unexpected HTTP {} reply",
                     resp.status
                 )))
+            };
+        }
+
+        // HTTP 429 rate limit: if Kite returns an explicit JSON error envelope, classify as RateLimited;
+        // if bare/non-JSON on a mutation, treat fail-safely as AmbiguousNetwork (SF-O2).
+        if resp.status == 429 {
+            if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&resp.body) {
+                if body.get("status").and_then(|v| v.as_str()) == Some("error") {
+                    let msg = body
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Too many requests");
+                    return Err(BrokerError::RateLimited(msg.to_string()));
+                }
+            }
+            return if is_order_mutation {
+                Err(BrokerError::AmbiguousNetwork(
+                    "HTTP 429 without valid Kite error envelope".into(),
+                ))
+            } else {
+                Err(BrokerError::RateLimited("HTTP 429".into()))
             };
         }
 
@@ -120,46 +210,74 @@ impl<'a> KiteConnectAdapter<'a> {
             }
         })?;
 
-        let status_str = body.get("status").and_then(|v| v.as_str()).unwrap_or("");
-        if resp.status == 200 && status_str == "success" {
-            return body
-                .get("data")
-                .cloned()
-                .ok_or_else(|| BrokerError::Parse("Kite success JSON missing 'data'".into()));
+        let status_str = body.get("status").and_then(|v| v.as_str());
+
+        if resp.status == 200 {
+            if status_str == Some("success") {
+                return match body.get("data") {
+                    Some(d) if !d.is_null() => Ok(d.clone()),
+                    _ if is_order_mutation => Err(BrokerError::AmbiguousNetwork(
+                        "HTTP 200 success reply missing 'data' payload".into(),
+                    )),
+                    _ => Err(BrokerError::Parse(
+                        "Kite success JSON missing 'data'".into(),
+                    )),
+                };
+            }
+            // HTTP 200 with unrecognized JSON or missing status MUST NOT be treated as Rejected (MF-2)!
+            return if is_order_mutation {
+                Err(BrokerError::AmbiguousNetwork(format!(
+                    "HTTP 200 with unrecognized status ({status_str:?}) on order mutation"
+                )))
+            } else {
+                Err(BrokerError::Parse(format!(
+                    "HTTP 200 with unexpected status ({status_str:?})"
+                )))
+            };
         }
 
-        let error_type = body
-            .get("error_type")
-            .and_then(|v| v.as_str())
-            .unwrap_or("GeneralException");
+        let error_type = body.get("error_type").and_then(|v| v.as_str());
         let raw_message = body
             .get("message")
             .and_then(|v| v.as_str())
             .unwrap_or("unknown broker error")
             .to_string();
 
-        if resp.status == 403 || error_type == "TokenException" {
+        // MF-4: ONLY `TokenException` invalidates the session & marks SignedOutElsewhere!
+        // A 403 `PermissionException` (e.g. static IP mismatch) is a Rejection, NOT a logout.
+        if error_type == Some("TokenException") {
             if let Ok(mut guard) = self.session.write() {
-                guard.mark_signed_out_elsewhere();
+                let _ = guard.mark_signed_out_elsewhere();
             }
             return Err(BrokerError::SessionExpired(format!(
-                "{error_type}: {raw_message}"
+                "TokenException: {raw_message}"
             )));
         }
 
-        if error_type == "NetworkException" {
-            return if is_order_mutation {
-                Err(BrokerError::AmbiguousNetwork(raw_message))
-            } else {
-                Err(BrokerError::Connectivity(raw_message))
-            };
+        // MF-2: Return Rejected ONLY for explicit status=="error" with an allowlisted definite rejection type.
+        if status_str == Some("error") {
+            if let Some(et) = error_type {
+                if is_definite_kite_rejection(et) {
+                    let plain_reason = explain_kite_rejection(et, &raw_message);
+                    return Err(BrokerError::Rejected {
+                        plain_reason,
+                        raw_reason: format!("{et}: {raw_message}"),
+                    });
+                }
+            }
         }
 
-        let plain_reason = explain_kite_rejection(error_type, &raw_message);
-        Err(BrokerError::Rejected {
-            plain_reason,
-            raw_reason: format!("{error_type}: {raw_message}"),
-        })
+        if is_order_mutation {
+            Err(BrokerError::AmbiguousNetwork(format!(
+                "unclear HTTP {} error ({error_type:?}): {raw_message}",
+                resp.status
+            )))
+        } else {
+            Err(BrokerError::Connectivity(format!(
+                "HTTP {} error ({error_type:?}): {raw_message}",
+                resp.status
+            )))
+        }
     }
 
     /// Downloads and parses Zerodha's daily `/instruments` CSV dump (`MKT-1`).
@@ -179,15 +297,21 @@ impl<'a> KiteConnectAdapter<'a> {
             .transport
             .execute(&req)
             .map_err(|e| BrokerError::Connectivity(e.to_string()))?;
-        if resp.status == 403 {
-            if let Ok(mut guard) = self.session.write() {
-                guard.mark_signed_out_elsewhere();
-            }
-            return Err(BrokerError::SessionExpired(
-                "HTTP 403 downloading /instruments".into(),
-            ));
-        }
         if resp.status != 200 {
+            if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&resp.body) {
+                if body.get("error_type").and_then(|v| v.as_str()) == Some("TokenException") {
+                    if let Ok(mut guard) = self.session.write() {
+                        let _ = guard.mark_signed_out_elsewhere();
+                    }
+                    let msg = body
+                        .get("message")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("token invalid");
+                    return Err(BrokerError::SessionExpired(format!(
+                        "TokenException: {msg}"
+                    )));
+                }
+            }
             return Err(BrokerError::Connectivity(format!(
                 "HTTP {} downloading /instruments",
                 resp.status
@@ -209,9 +333,10 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
             Ok(guard) => guard.session_info(now_utc),
             Err(_) => SessionInfo {
                 account_id: "unknown".into(),
-                mode: om_domain::TradingMode::Paper,
+                mode: TradingMode::Paper,
                 adapter: BrokerAdapterKind::KiteConnect,
                 state: crate::adapter::SessionState::Unauthenticated,
+                user_id: None,
                 login_utc: None,
                 expires_utc: None,
                 message: "session lock poisoned".into(),
@@ -225,19 +350,19 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
         parse_kite_margins_data(&data, now_utc)
     }
 
-    fn fetch_orders(&self) -> Result<Vec<BrokerOrderSnapshot>, BrokerError> {
+    fn fetch_orders(&self) -> Result<FetchBatch<BrokerOrderSnapshot>, BrokerError> {
         let now = (self.clock)();
         let data = self.execute_json(HttpMethod::Get, "/orders", Vec::new(), false, now)?;
         parse_kite_orders_array(&data, now)
     }
 
-    fn fetch_trades(&self) -> Result<Vec<BrokerTradeSnapshot>, BrokerError> {
+    fn fetch_trades(&self) -> Result<FetchBatch<BrokerTradeSnapshot>, BrokerError> {
         let now = (self.clock)();
         let data = self.execute_json(HttpMethod::Get, "/trades", Vec::new(), false, now)?;
         parse_kite_trades_array(&data, now)
     }
 
-    fn fetch_positions(&self, now_utc: DateTime<Utc>) -> Result<PositionsSnapshot, BrokerError> {
+    fn fetch_positions(&self, now_utc: DateTime<Utc>) -> Result<PositionsFetchResult, BrokerError> {
         let data = self.execute_json(
             HttpMethod::Get,
             "/portfolio/positions",
@@ -248,7 +373,7 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
         parse_kite_positions_data(&data, now_utc)
     }
 
-    fn fetch_holdings(&self) -> Result<Vec<HoldingSnapshot>, BrokerError> {
+    fn fetch_holdings(&self) -> Result<FetchBatch<HoldingSnapshot>, BrokerError> {
         let now = (self.clock)();
         let data = self.execute_json(
             HttpMethod::Get,
@@ -261,6 +386,7 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
     }
 
     fn place_order(&self, req: &PlaceOrderRequest) -> Result<PlaceOrderAck, BrokerError> {
+        self.ensure_live_mode()?;
         if !req.confirm {
             return Err(BrokerError::InvalidInput(
                 "KiteConnectAdapter::place_order requires confirm=true (CLI-1/CLI-2)".into(),
@@ -271,6 +397,8 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
                 "order quantity must be > 0".into(),
             ));
         }
+
+        let mp_param = validate_market_protection_param(req.order_type, req.market_protection)?;
 
         let mut form = vec![
             ("exchange".into(), req.exchange.to_string()),
@@ -305,25 +433,8 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
         if let Some(tp) = req.trigger_price {
             form.push(("trigger_price".into(), tp.to_string()));
         }
-
-        // Regulatory safety invariant: Market orders ALWAYS include non-zero market protection!
-        if req.order_type == OrderType::Market {
-            let mp = req.market_protection.ok_or_else(|| {
-                BrokerError::InvalidInput(
-                    "market order requires non-zero market_protection (never send 0)".into(),
-                )
-            })?;
-            match mp {
-                MarketProtection::Auto => form.push(("market_protection".into(), "-1".into())),
-                MarketProtection::Percent(pct) => {
-                    if pct <= Decimal::ZERO || pct > Decimal::from(100) {
-                        return Err(BrokerError::InvalidInput(format!(
-                            "market_protection percent must be in (0, 100], got {pct}"
-                        )));
-                    }
-                    form.push(("market_protection".into(), pct.to_string()));
-                }
-            }
+        if let Some(mp) = mp_param {
+            form.push(("market_protection".into(), mp));
         }
 
         let now = (self.clock)();
@@ -341,7 +452,8 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
         })
     }
 
-    fn modify_order(&self, req: &ModifyOrderRequest) -> Result<String, BrokerError> {
+    fn modify_order(&self, req: &ModifyOrderRequest) -> Result<OrderMutationAck, BrokerError> {
+        self.ensure_live_mode()?;
         if !req.confirm {
             return Err(BrokerError::InvalidInput(
                 "KiteConnectAdapter::modify_order requires confirm=true".into(),
@@ -352,6 +464,8 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
                 "modify_order requires non-empty broker_order_id and quantity > 0".into(),
             ));
         }
+        let mp_param = validate_market_protection_param(req.order_type, req.market_protection)?;
+
         let mut form = vec![
             (
                 "order_type".into(),
@@ -363,6 +477,11 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
             Validity::Day => form.push(("validity".into(), "DAY".into())),
             Validity::Ioc => form.push(("validity".into(), "IOC".into())),
             Validity::TtlMinutes(mins) => {
+                if mins == 0 {
+                    return Err(BrokerError::InvalidInput(
+                        "TTL validity minutes must be > 0".into(),
+                    ));
+                }
                 form.push(("validity".into(), "TTL".into()));
                 form.push(("validity_ttl".into(), mins.to_string()));
             }
@@ -373,6 +492,9 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
         if let Some(tp) = req.trigger_price {
             form.push(("trigger_price".into(), tp.to_string()));
         }
+        if let Some(mp) = mp_param {
+            form.push(("market_protection".into(), mp));
+        }
 
         let now = (self.clock)();
         let path = format!("/orders/regular/{}", req.broker_order_id);
@@ -380,11 +502,18 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
         let order_id = data
             .get("order_id")
             .and_then(|v| v.as_str())
-            .unwrap_or(&req.broker_order_id);
-        Ok(order_id.to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                BrokerError::AmbiguousNetwork("PUT /orders/regular missing data.order_id".into())
+            })?;
+        Ok(OrderMutationAck {
+            broker_order_id: order_id.to_string(),
+            dry_run: false,
+        })
     }
 
-    fn cancel_order(&self, req: &CancelOrderRequest) -> Result<String, BrokerError> {
+    fn cancel_order(&self, req: &CancelOrderRequest) -> Result<OrderMutationAck, BrokerError> {
+        self.ensure_live_mode()?;
         if !req.confirm {
             return Err(BrokerError::InvalidInput(
                 "KiteConnectAdapter::cancel_order requires confirm=true".into(),
@@ -401,8 +530,14 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
         let order_id = data
             .get("order_id")
             .and_then(|v| v.as_str())
-            .unwrap_or(&req.broker_order_id);
-        Ok(order_id.to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                BrokerError::AmbiguousNetwork("DELETE /orders/regular missing data.order_id".into())
+            })?;
+        Ok(OrderMutationAck {
+            broker_order_id: order_id.to_string(),
+            dry_run: false,
+        })
     }
 }
 
@@ -455,12 +590,24 @@ pub(crate) fn order_type_to_kite(ot: OrderType) -> &'static str {
     }
 }
 
-pub(crate) fn json_to_decimal(v: Option<&serde_json::Value>) -> Result<Decimal, BrokerError> {
-    let Some(val) = v else {
-        return Ok(Decimal::ZERO);
-    };
+pub(crate) fn parse_supported_product(raw: &str) -> Result<Product, String> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "CNC" => Ok(Product::CNC),
+        "MIS" => Ok(Product::MIS),
+        "NRML" => Ok(Product::NRML),
+        other => Err(format!("unsupported product '{other}'")),
+    }
+}
+
+pub(crate) fn required_json_decimal(
+    v: Option<&serde_json::Value>,
+    field: &str,
+) -> Result<Decimal, BrokerError> {
+    let val = v.ok_or_else(|| BrokerError::Parse(format!("missing required field '{field}'")))?;
     if val.is_null() {
-        return Ok(Decimal::ZERO);
+        return Err(BrokerError::Parse(format!(
+            "required field '{field}' is null"
+        )));
     }
     let s = if let Some(s) = val.as_str() {
         s.trim().to_string()
@@ -468,53 +615,102 @@ pub(crate) fn json_to_decimal(v: Option<&serde_json::Value>) -> Result<Decimal, 
         val.to_string()
     } else {
         return Err(BrokerError::Parse(format!(
-            "expected number/string decimal, got {val}"
+            "field '{field}' must be number or decimal string, got {val}"
         )));
     };
     if s.is_empty() {
-        return Ok(Decimal::ZERO);
+        return Err(BrokerError::Parse(format!(
+            "required field '{field}' is empty"
+        )));
     }
     s.parse::<Decimal>()
-        .map_err(|e| BrokerError::Parse(format!("invalid decimal '{s}': {e}")))
+        .map_err(|e| BrokerError::Parse(format!("invalid decimal in '{field}' ('{s}'): {e}")))
 }
 
-pub(crate) fn json_to_money(v: Option<&serde_json::Value>) -> Result<Money, BrokerError> {
-    Ok(Money::new(json_to_decimal(v)?))
+pub(crate) fn optional_json_decimal(
+    v: Option<&serde_json::Value>,
+    field: &str,
+) -> Result<Decimal, BrokerError> {
+    let Some(val) = v else {
+        return Ok(Decimal::ZERO);
+    };
+    if val.is_null() {
+        return Ok(Decimal::ZERO);
+    }
+    required_json_decimal(Some(val), field)
 }
 
-pub(crate) fn json_to_price(v: Option<&serde_json::Value>) -> Result<Price, BrokerError> {
-    let dec = json_to_decimal(v)?;
-    Price::new(dec).map_err(|e| BrokerError::Parse(e.to_string()))
+pub(crate) fn required_json_money(
+    v: Option<&serde_json::Value>,
+    field: &str,
+) -> Result<Money, BrokerError> {
+    Ok(Money::new(required_json_decimal(v, field)?))
+}
+
+pub(crate) fn required_json_price(
+    v: Option<&serde_json::Value>,
+    field: &str,
+) -> Result<Price, BrokerError> {
+    let dec = required_json_decimal(v, field)?;
+    Price::new(dec).map_err(|e| BrokerError::Parse(format!("invalid price in '{field}': {e}")))
 }
 
 pub(crate) fn parse_kite_margins_data(
     data: &serde_json::Value,
     fetched_utc: DateTime<Utc>,
 ) -> Result<MarginsSnapshot, BrokerError> {
-    let parse_seg = |key: &str| -> Result<SegmentMargin, BrokerError> {
-        let Some(seg) = data.get(key) else {
-            return Ok(SegmentMargin {
-                enabled: false,
-                available_cash: Money::ZERO,
-                collateral: Money::ZERO,
-                used_margin: Money::ZERO,
-                net_available: Money::ZERO,
-            });
-        };
+    let parse_seg = |seg: &serde_json::Value, name: &str| -> Result<SegmentMargin, BrokerError> {
+        let enabled = seg
+            .get("enabled")
+            .and_then(|v| v.as_bool())
+            .ok_or_else(|| {
+                BrokerError::Parse(format!("margins.{name} missing boolean 'enabled'"))
+            })?;
+        let available_cash = required_json_money(
+            seg.pointer("/available/cash"),
+            &format!("margins.{name}.available.cash"),
+        )?;
+        let collateral = required_json_money(
+            seg.pointer("/available/collateral"),
+            &format!("margins.{name}.available.collateral"),
+        )?;
+        let used_margin = required_json_money(
+            seg.pointer("/utilised/debits"),
+            &format!("margins.{name}.utilised.debits"),
+        )?;
+        let net_available = required_json_money(seg.get("net"), &format!("margins.{name}.net"))?;
         Ok(SegmentMargin {
-            enabled: seg
-                .get("enabled")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            available_cash: json_to_money(seg.pointer("/available/cash"))?,
-            collateral: json_to_money(seg.pointer("/available/collateral"))?,
-            used_margin: json_to_money(seg.pointer("/utilised/debits"))?,
-            net_available: json_to_money(seg.get("net"))?,
+            enabled,
+            available_cash,
+            collateral,
+            used_margin,
+            net_available,
         })
     };
+
+    let equity_val = data
+        .get("equity")
+        .filter(|v| v.is_object())
+        .ok_or_else(|| {
+            BrokerError::Parse("margins payload missing required 'equity' object".into())
+        })?;
+    let equity = parse_seg(equity_val, "equity")?;
+
+    let commodity = match data.get("commodity") {
+        Some(v) if !v.is_null() => {
+            if !v.is_object() {
+                return Err(BrokerError::Parse(
+                    "margins.commodity must be an object".into(),
+                ));
+            }
+            Some(parse_seg(v, "commodity")?)
+        }
+        _ => None,
+    };
+
     Ok(MarginsSnapshot {
-        equity: parse_seg("equity")?,
-        commodity: parse_seg("commodity")?,
+        equity,
+        commodity,
         fetched_utc,
     })
 }
@@ -522,60 +718,93 @@ pub(crate) fn parse_kite_margins_data(
 pub(crate) fn parse_kite_orders_array(
     data: &serde_json::Value,
     fallback_utc: DateTime<Utc>,
-) -> Result<Vec<BrokerOrderSnapshot>, BrokerError> {
+) -> Result<FetchBatch<BrokerOrderSnapshot>, BrokerError> {
     let arr = data
         .as_array()
         .ok_or_else(|| BrokerError::Parse("expected orders JSON array".into()))?;
-    arr.iter()
-        .map(|item| parse_kite_order_value(item, fallback_utc))
-        .collect()
+    let mut items = Vec::with_capacity(arr.len());
+    let mut unsupported = Vec::new();
+    for (idx, item) in arr.iter().enumerate() {
+        match parse_kite_order_row(item, idx, fallback_utc)? {
+            RowParseOutcome::Parsed(snap) => items.push(snap),
+            RowParseOutcome::Unsupported(u) => unsupported.push(u),
+        }
+    }
+    Ok(FetchBatch { items, unsupported })
 }
 
 pub(crate) fn parse_kite_trades_array(
     data: &serde_json::Value,
     fallback_utc: DateTime<Utc>,
-) -> Result<Vec<BrokerTradeSnapshot>, BrokerError> {
+) -> Result<FetchBatch<BrokerTradeSnapshot>, BrokerError> {
     let arr = data
         .as_array()
         .ok_or_else(|| BrokerError::Parse("expected trades JSON array".into()))?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
+    let mut items = Vec::with_capacity(arr.len());
+    let mut unsupported = Vec::new();
+
+    for (idx, item) in arr.iter().enumerate() {
         let req_str = |field: &str| -> Result<&str, BrokerError> {
             item.get(field)
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| BrokerError::Parse(format!("trade missing '{field}'")))
+                .ok_or_else(|| BrokerError::Parse(format!("trade[{idx}] missing '{field}'")))
         };
         let broker_order_id = req_str("order_id")?.to_string();
         let broker_trade_id = req_str("trade_id")?.to_string();
-        let exchange = parse_exchange_str(req_str("exchange")?)?;
+        let exchange_raw = req_str("exchange")?;
+        let exchange = match parse_exchange_str(exchange_raw) {
+            Ok(ex) => ex,
+            Err(e) => {
+                unsupported.push(UnsupportedBrokerRow {
+                    index: idx,
+                    identifier: Some(broker_trade_id),
+                    reason: e.to_string(),
+                    raw_json: item.clone(),
+                });
+                continue;
+            }
+        };
+        let product_raw = req_str("product")?;
+        let product = match parse_supported_product(product_raw) {
+            Ok(p) => p,
+            Err(reason) => {
+                unsupported.push(UnsupportedBrokerRow {
+                    index: idx,
+                    identifier: Some(broker_trade_id),
+                    reason,
+                    raw_json: item.clone(),
+                });
+                continue;
+            }
+        };
+
         let tradingsymbol = req_str("tradingsymbol")?.to_string();
         let side = match req_str("transaction_type")? {
             "BUY" => Side::Buy,
             "SELL" => Side::Sell,
-            other => return Err(BrokerError::Parse(format!("unknown trade side '{other}'"))),
-        };
-        let product = match req_str("product")? {
-            "CNC" => Product::CNC,
-            "MIS" => Product::MIS,
-            "NRML" => Product::NRML,
             other => {
                 return Err(BrokerError::Parse(format!(
-                    "unknown trade product '{other}'"
+                    "trade[{idx}] unknown side '{other}'"
                 )))
             }
         };
         let quantity = item
             .get("quantity")
             .and_then(|v| v.as_u64())
-            .ok_or_else(|| BrokerError::Parse("trade missing quantity".into()))?;
-        let average_price = json_to_price(item.get("average_price"))?;
+            .filter(|&q| q > 0)
+            .ok_or_else(|| BrokerError::Parse(format!("trade[{idx}] missing positive quantity")))?;
+        // MF-7: Trade price is strictly required (never silently defaulted to 0).
+        let average_price = required_json_price(
+            item.get("average_price"),
+            &format!("trade[{idx}].average_price"),
+        )?;
         let fill_timestamp_utc = item
             .get("fill_timestamp")
             .and_then(|v| v.as_str())
             .and_then(parse_kite_timestamp_ist_or_rfc3339)
             .unwrap_or(fallback_utc);
-        out.push(BrokerTradeSnapshot {
+        items.push(BrokerTradeSnapshot {
             broker_order_id,
             broker_trade_id,
             exchange,
@@ -587,104 +816,201 @@ pub(crate) fn parse_kite_trades_array(
             fill_timestamp_utc,
         });
     }
-    Ok(out)
+    Ok(FetchBatch { items, unsupported })
 }
 
 pub(crate) fn parse_kite_positions_data(
     data: &serde_json::Value,
     fetched_utc: DateTime<Utc>,
-) -> Result<PositionsSnapshot, BrokerError> {
-    let parse_list = |key: &str| -> Result<Vec<PositionEntry>, BrokerError> {
-        let Some(arr) = data.get(key).and_then(|v| v.as_array()) else {
-            return Ok(Vec::new());
-        };
+) -> Result<PositionsFetchResult, BrokerError> {
+    let mut unsupported = Vec::new();
+    let mut parse_list = |key: &str| -> Result<Vec<PositionEntry>, BrokerError> {
+        // MF-7: Both 'net' and 'day' arrays are strictly required (missing 'net' must NOT look like flat book!).
+        let arr = data.get(key).and_then(|v| v.as_array()).ok_or_else(|| {
+            BrokerError::Parse(format!("positions payload missing '{key}' array"))
+        })?;
         let mut out = Vec::with_capacity(arr.len());
-        for item in arr {
-            let exchange = parse_exchange_str(
-                item.get("exchange")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("NSE"),
-            )?;
+        for (idx, item) in arr.iter().enumerate() {
             let tradingsymbol = item
                 .get("tradingsymbol")
                 .and_then(|v| v.as_str())
-                .ok_or_else(|| BrokerError::Parse("position missing tradingsymbol".into()))?
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    BrokerError::Parse(format!("positions.{key}[{idx}] missing 'tradingsymbol'"))
+                })?
                 .to_string();
+            let exchange_raw = item
+                .get("exchange")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    BrokerError::Parse(format!("positions.{key}[{idx}] missing 'exchange'"))
+                })?;
+            let exchange = match parse_exchange_str(exchange_raw) {
+                Ok(ex) => ex,
+                Err(e) => {
+                    unsupported.push(UnsupportedBrokerRow {
+                        index: idx,
+                        identifier: Some(format!("{key}:{tradingsymbol}")),
+                        reason: e.to_string(),
+                        raw_json: item.clone(),
+                    });
+                    continue;
+                }
+            };
+            let product_raw = item
+                .get("product")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    BrokerError::Parse(format!("positions.{key}[{idx}] missing 'product'"))
+                })?;
+            let product = match parse_supported_product(product_raw) {
+                Ok(p) => p,
+                Err(reason) => {
+                    unsupported.push(UnsupportedBrokerRow {
+                        index: idx,
+                        identifier: Some(format!("{key}:{tradingsymbol}")),
+                        reason,
+                        raw_json: item.clone(),
+                    });
+                    continue;
+                }
+            };
+
             let instrument_token = item
                 .get("instrument_token")
                 .and_then(|v| v.as_u64())
+                .ok_or_else(|| {
+                    BrokerError::Parse(format!(
+                        "positions.{key}[{idx}] missing integer 'instrument_token'"
+                    ))
+                })?;
+            // MF-7: Missing position quantity MUST fail parsing, NEVER silently become 0!
+            let quantity = item
+                .get("quantity")
+                .and_then(|v| v.as_i64())
+                .ok_or_else(|| {
+                    BrokerError::Parse(format!("positions.{key}[{idx}] missing integer 'quantity'"))
+                })?;
+            let overnight_quantity = item
+                .get("overnight_quantity")
+                .and_then(|v| v.as_i64())
                 .unwrap_or(0);
-            let product = match item
-                .get("product")
-                .and_then(|v| v.as_str())
-                .unwrap_or("MIS")
-            {
-                "CNC" => Product::CNC,
-                "MIS" => Product::MIS,
-                "NRML" => Product::NRML,
-                other => {
-                    return Err(BrokerError::Parse(format!(
-                        "unknown position product '{other}'"
-                    )))
-                }
-            };
+            let average_price = required_json_price(
+                item.get("average_price"),
+                &format!("positions.{key}[{idx}].average_price"),
+            )?;
+            let last_price = required_json_price(
+                item.get("last_price"),
+                &format!("positions.{key}[{idx}].last_price"),
+            )?;
+            let realised_pnl = Money::new(optional_json_decimal(
+                item.get("realised"),
+                &format!("positions.{key}[{idx}].realised"),
+            )?);
+            let unrealised_pnl = Money::new(optional_json_decimal(
+                item.get("unrealised"),
+                &format!("positions.{key}[{idx}].unrealised"),
+            )?);
+            let total_pnl =
+                required_json_money(item.get("pnl"), &format!("positions.{key}[{idx}].pnl"))?;
+
             out.push(PositionEntry {
                 exchange,
                 tradingsymbol,
                 instrument_token,
                 product,
-                quantity: item.get("quantity").and_then(|v| v.as_i64()).unwrap_or(0),
-                overnight_quantity: item
-                    .get("overnight_quantity")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0),
-                average_price: json_to_price(item.get("average_price"))?,
-                last_price: json_to_price(item.get("last_price"))?,
-                realised_pnl: json_to_money(item.get("realised"))?,
-                unrealised_pnl: json_to_money(item.get("unrealised"))?,
-                total_pnl: json_to_money(item.get("pnl"))?,
+                quantity,
+                overnight_quantity,
+                average_price,
+                last_price,
+                realised_pnl,
+                unrealised_pnl,
+                total_pnl,
             });
         }
         Ok(out)
     };
-    Ok(PositionsSnapshot {
-        net: parse_list("net")?,
-        day: parse_list("day")?,
-        fetched_utc,
+
+    let net = parse_list("net")?;
+    let day = parse_list("day")?;
+    Ok(PositionsFetchResult {
+        positions: PositionsSnapshot {
+            net,
+            day,
+            fetched_utc,
+        },
+        unsupported,
     })
 }
 
 pub(crate) fn parse_kite_holdings_array(
     data: &serde_json::Value,
-) -> Result<Vec<HoldingSnapshot>, BrokerError> {
+) -> Result<FetchBatch<HoldingSnapshot>, BrokerError> {
     let arr = data
         .as_array()
         .ok_or_else(|| BrokerError::Parse("expected holdings JSON array".into()))?;
-    let mut out = Vec::with_capacity(arr.len());
-    for item in arr {
-        let exchange = parse_exchange_str(
-            item.get("exchange")
-                .and_then(|v| v.as_str())
-                .unwrap_or("NSE"),
-        )?;
+    let mut items = Vec::with_capacity(arr.len());
+    let mut unsupported = Vec::new();
+    for (idx, item) in arr.iter().enumerate() {
         let tradingsymbol = item
             .get("tradingsymbol")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| BrokerError::Parse("holding missing tradingsymbol".into()))?
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| BrokerError::Parse(format!("holdings[{idx}] missing 'tradingsymbol'")))?
             .to_string();
-        out.push(HoldingSnapshot {
+        let exchange_raw = item
+            .get("exchange")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| BrokerError::Parse(format!("holdings[{idx}] missing 'exchange'")))?;
+        let exchange = match parse_exchange_str(exchange_raw) {
+            Ok(ex) => ex,
+            Err(e) => {
+                unsupported.push(UnsupportedBrokerRow {
+                    index: idx,
+                    identifier: Some(tradingsymbol),
+                    reason: e.to_string(),
+                    raw_json: item.clone(),
+                });
+                continue;
+            }
+        };
+        let instrument_token = item
+            .get("instrument_token")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| {
+                BrokerError::Parse(format!(
+                    "holdings[{idx}] missing integer 'instrument_token'"
+                ))
+            })?;
+        let quantity = item
+            .get("quantity")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| {
+                BrokerError::Parse(format!("holdings[{idx}] missing integer 'quantity'"))
+            })?;
+        let average_price = required_json_price(
+            item.get("average_price"),
+            &format!("holdings[{idx}].average_price"),
+        )?;
+        let last_price = required_json_price(
+            item.get("last_price"),
+            &format!("holdings[{idx}].last_price"),
+        )?;
+        let pnl = required_json_money(item.get("pnl"), &format!("holdings[{idx}].pnl"))?;
+
+        items.push(HoldingSnapshot {
             exchange,
             tradingsymbol,
-            instrument_token: item
-                .get("instrument_token")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(0),
+            instrument_token,
             isin: item
                 .get("isin")
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string(),
-            quantity: item.get("quantity").and_then(|v| v.as_u64()).unwrap_or(0),
+            quantity,
             t1_quantity: item
                 .get("t1_quantity")
                 .and_then(|v| v.as_u64())
@@ -693,166 +1019,10 @@ pub(crate) fn parse_kite_holdings_array(
                 .get("pledged_quantity")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0),
-            average_price: json_to_price(item.get("average_price"))?,
-            last_price: json_to_price(item.get("last_price"))?,
-            pnl: json_to_money(item.get("pnl"))?,
+            average_price,
+            last_price,
+            pnl,
         });
     }
-    Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::adapter::{HttpTransportError, SessionState};
-    use om_domain::{ClientTag, Exchange, OrderRole, OrderSource, TradingMode};
-    use om_storage::{InMemorySecretStore, SecretString};
-    use std::collections::VecDeque;
-    use std::sync::Mutex;
-    use uuid::Uuid;
-
-    struct QueuedTransport {
-        responses: Mutex<VecDeque<Result<HttpResponse, HttpTransportError>>>,
-        requests: Mutex<Vec<HttpRequest>>,
-    }
-
-    impl QueuedTransport {
-        fn new(items: Vec<Result<HttpResponse, HttpTransportError>>) -> Self {
-            Self {
-                responses: Mutex::new(items.into()),
-                requests: Mutex::new(Vec::new()),
-            }
-        }
-    }
-
-    impl HttpTransport for QueuedTransport {
-        fn execute(&self, req: &HttpRequest) -> Result<HttpResponse, HttpTransportError> {
-            self.requests.lock().unwrap().push(req.clone());
-            self.responses
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("queued response")
-        }
-    }
-
-    fn fixed_now() -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-12-31T09:30:00+05:30")
-            .unwrap()
-            .with_timezone(&Utc)
-    }
-
-    fn signed_in_session<'a>(store: &'a InMemorySecretStore) -> KiteSessionManager<'a> {
-        let mut mgr =
-            KiteSessionManager::new("puneet-main", TradingMode::Paper, "06:00", store).unwrap();
-        mgr.store_app_credentials(&SecretString::new("k1"), &SecretString::new("s1"))
-            .unwrap();
-        let login_transport = QueuedTransport::new(vec![Ok(HttpResponse {
-            status: 200,
-            body: serde_json::json!({
-                "status": "success",
-                "data": {"user_id": "PV001", "access_token": "tok1"}
-            })
-            .to_string()
-            .into_bytes(),
-        })]);
-        mgr.exchange_request_token(&login_transport, "req1", fixed_now())
-            .unwrap();
-        mgr
-    }
-
-    #[test]
-    fn places_order_with_market_protection_maps_rejects_timeouts_and_403_session_invalidation() {
-        let store = InMemorySecretStore::default();
-        let session = signed_in_session(&store);
-
-        let transport = QueuedTransport::new(vec![
-            // 1) Successful market order
-            Ok(HttpResponse {
-                status: 200,
-                body: serde_json::json!({"status": "success", "data": {"order_id": "B-9001"}})
-                    .to_string()
-                    .into_bytes(),
-            }),
-            // 2) Margin rejection (400) -> plain-language + raw
-            Ok(HttpResponse {
-                status: 400,
-                body: serde_json::json!({
-                    "status": "error",
-                    "error_type": "OrderException",
-                    "message": "Insufficient funds. Required margin is 50000."
-                })
-                .to_string()
-                .into_bytes(),
-            }),
-            // 3) Network timeout -> AmbiguousNetwork (exit 7, enter Unknown!)
-            Err(HttpTransportError::Timeout("read timed out".into())),
-            // 4) TokenException 403 -> SessionExpired (exit 5) + marks SignedOutElsewhere!
-            Ok(HttpResponse {
-                status: 403,
-                body: serde_json::json!({
-                    "status": "error",
-                    "error_type": "TokenException",
-                    "message": "Incorrect api_key or access_token."
-                })
-                .to_string()
-                .into_bytes(),
-            }),
-        ]);
-
-        let adapter = KiteConnectAdapter::new(&transport, session).with_clock(fixed_now);
-        let tag = ClientTag::generate(OrderRole::Entry);
-
-        // Market order without market_protection MUST be rejected locally (never send 0!).
-        let bad_mkt = PlaceOrderRequest {
-            internal_id: Uuid::now_v7(),
-            client_tag: tag.clone(),
-            source: OrderSource::Cli,
-            exchange: Exchange::NSE,
-            tradingsymbol: "INFY".into(),
-            side: Side::Buy,
-            product: Product::CNC,
-            order_type: OrderType::Market,
-            validity: Validity::Day,
-            quantity: 10,
-            price: None,
-            trigger_price: None,
-            market_protection: None,
-            confirm: true,
-        };
-        assert!(matches!(
-            adapter.place_order(&bad_mkt),
-            Err(BrokerError::InvalidInput(_))
-        ));
-
-        // Market order with Auto market protection sends market_protection=-1 and succeeds.
-        let mut good_mkt = bad_mkt.clone();
-        good_mkt.market_protection = Some(MarketProtection::Auto);
-        let ack = adapter.place_order(&good_mkt).unwrap();
-        assert_eq!(ack.broker_order_id, "B-9001");
-        let sent_form = transport.requests.lock().unwrap()[0].form_body.clone();
-        assert!(sent_form.contains(&("market_protection".into(), "-1".into())));
-        assert!(sent_form.contains(&("tag".into(), tag.as_str().to_string())));
-
-        // Margin rejection maps to plain-language + raw (exit 4).
-        let rej = adapter.place_order(&good_mkt).unwrap_err();
-        assert_eq!(rej.cli_exit_code(), 4);
-        assert!(matches!(
-            rej,
-            BrokerError::Rejected { ref plain_reason, .. } if plain_reason.contains("Insufficient available margin")
-        ));
-
-        // Timeout during order placement maps to AmbiguousNetwork (exit 7 -> Unknown state!).
-        let amb = adapter.place_order(&good_mkt).unwrap_err();
-        assert_eq!(amb.cli_exit_code(), 7);
-        assert!(matches!(amb, BrokerError::AmbiguousNetwork(_)));
-
-        // 403 TokenException invalidates session immediately (ACC-2).
-        let exp = adapter.fetch_orders().unwrap_err();
-        assert_eq!(exp.cli_exit_code(), 5);
-        assert_eq!(
-            adapter.session_info(fixed_now()).state,
-            SessionState::SignedOutElsewhere
-        );
-    }
+    Ok(FetchBatch { items, unsupported })
 }

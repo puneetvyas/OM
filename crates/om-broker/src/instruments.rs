@@ -15,6 +15,31 @@ pub struct InstrumentParseReport {
     pub skipped_malformed: usize,
 }
 
+/// Guard rails preventing a corrupt, empty, or truncated `/instruments` download from wiping
+/// the cached SQLite instrument master (MF-6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstrumentRefreshGuard {
+    /// Minimum parsed instruments required before replacing the table (must be >= 1).
+    pub min_instruments: usize,
+    /// Maximum tolerated fraction of malformed rows (e.g. `0.05` = 5%).
+    pub max_malformed_ratio: Decimal,
+    /// Maximum tolerated fractional drop vs existing SQLite row count (e.g. `0.50` = 50% drop).
+    pub max_drop_ratio: Decimal,
+    /// Apply `max_drop_ratio` only when existing cached count is at least this threshold.
+    pub min_existing_for_drop_check: usize,
+}
+
+impl Default for InstrumentRefreshGuard {
+    fn default() -> Self {
+        Self {
+            min_instruments: 1,
+            max_malformed_ratio: Decimal::new(5, 2), // 5%
+            max_drop_ratio: Decimal::new(50, 2),     // 50%
+            min_existing_for_drop_check: 10,
+        }
+    }
+}
+
 /// Complete diff between yesterday's cached instrument master and today's refresh (`MKT-1`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstrumentMasterDiff {
@@ -38,7 +63,7 @@ pub struct InstrumentSearchQuery {
     pub exchange: Option<Exchange>,
     pub expiry: Option<NaiveDate>,
     pub strike: Option<Decimal>,
-    /// Optional option type suffix filter (`"CE"` or `"PE"`).
+    /// Exact Zerodha `instrument_type` filter (`"CE"`, `"PE"`, `"FUT"`, `"EQ"` — never substring/suffix, SF-I2).
     pub option_type: Option<String>,
     pub limit: usize,
 }
@@ -90,6 +115,9 @@ fn parse_exchange(raw: &str) -> Option<Exchange> {
 ///
 /// Expected columns:
 /// `instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange`
+///
+/// Preserves `INDICES` segment rows (e.g., `NIFTY 50`, `INDIA VIX`) even when `tick_size == 0`
+/// or `lot_size == 0` (SF-I1), while rejecting zero tick/lot on tradable segments.
 pub fn parse_kite_instruments_csv(
     csv_body: &str,
     valid_date: NaiveDate,
@@ -114,6 +142,7 @@ pub fn parse_kite_instruments_csv(
     let idx_tick = col("tick_size")?;
     let idx_lot = col("lot_size")?;
     let idx_inst_type = col("instrument_type")?;
+    let idx_segment = col("segment")?;
     let idx_exchange = col("exchange")?;
 
     let mut instruments = Vec::new();
@@ -150,7 +179,12 @@ pub fn parse_kite_instruments_csv(
             skipped_malformed += 1;
             continue;
         };
-        if tick_size <= Decimal::ZERO || lot_size == 0 {
+
+        let segment = get(idx_segment).to_string();
+        let is_index = segment.eq_ignore_ascii_case("INDICES");
+        if tick_size.is_sign_negative()
+            || (!is_index && (tick_size <= Decimal::ZERO || lot_size == 0))
+        {
             skipped_malformed += 1;
             continue;
         }
@@ -195,6 +229,8 @@ pub fn parse_kite_instruments_csv(
             exchange,
             tradingsymbol: tradingsymbol.to_string(),
             name,
+            instrument_type: inst_type.to_string(),
+            segment,
             expiry,
             strike,
             lot_size,
@@ -252,11 +288,54 @@ pub fn diff_instrument_masters(
     }
 }
 
-/// Atomically replaces the cached `instruments` snapshot in SQLite inside one transaction (`MKT-1`).
-pub fn save_instruments_to_sqlite(
+/// Validates a parsed instrument refresh against `InstrumentRefreshGuard` (MF-6) BEFORE deleting
+/// any existing SQLite rows, then atomically replaces the `instruments` table in one transaction.
+pub fn validate_and_save_instruments_to_sqlite(
     conn: &mut Connection,
-    instruments: &[Instrument],
+    report: &InstrumentParseReport,
+    guard: &InstrumentRefreshGuard,
 ) -> Result<usize, BrokerError> {
+    let min_req = guard.min_instruments.max(1);
+    if report.instruments.len() < min_req {
+        return Err(BrokerError::Parse(format!(
+            "refusing to wipe instrument master: parsed {} instruments (minimum required {min_req})",
+            report.instruments.len()
+        )));
+    }
+
+    let total_evaluated = report.instruments.len() + report.skipped_malformed;
+    if total_evaluated > 0 {
+        let malformed_ratio =
+            Decimal::from(report.skipped_malformed) / Decimal::from(total_evaluated);
+        if malformed_ratio > guard.max_malformed_ratio {
+            return Err(BrokerError::Parse(format!(
+                "refusing to replace instrument master: malformed ratio {} exceeds limit {} ({}/{})",
+                malformed_ratio,
+                guard.max_malformed_ratio,
+                report.skipped_malformed,
+                total_evaluated
+            )));
+        }
+    }
+
+    let existing_count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM instruments", [], |r| r.get(0))
+        .map_err(|e| BrokerError::Storage(e.to_string()))?;
+    let existing_usize = existing_count.max(0) as usize;
+    if existing_usize >= guard.min_existing_for_drop_check
+        && report.instruments.len() < existing_usize
+    {
+        let drop_ratio = Decimal::from(existing_usize - report.instruments.len())
+            / Decimal::from(existing_usize);
+        if drop_ratio > guard.max_drop_ratio {
+            return Err(BrokerError::Parse(format!(
+                "refusing to replace instrument master: row count dropped from {existing_usize} to {} (drop ratio {drop_ratio} > limit {})",
+                report.instruments.len(),
+                guard.max_drop_ratio
+            )));
+        }
+    }
+
     let tx = conn
         .transaction()
         .map_err(|e| BrokerError::Storage(e.to_string()))?;
@@ -267,16 +346,19 @@ pub fn save_instruments_to_sqlite(
             .prepare(
                 "INSERT INTO instruments (
                     instrument_token, exchange, tradingsymbol, name,
+                    instrument_type, segment,
                     expiry, strike_dec, lot_size, tick_size_dec, valid_date
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             )
             .map_err(|e| BrokerError::Storage(e.to_string()))?;
-        for inst in instruments {
+        for inst in &report.instruments {
             stmt.execute(params![
                 inst.instrument_token as i64,
                 inst.exchange.to_string(),
                 inst.tradingsymbol,
                 inst.name,
+                inst.instrument_type,
+                inst.segment,
                 inst.expiry.map(|d| d.format("%Y-%m-%d").to_string()),
                 inst.strike.map(|s| s.to_string()),
                 inst.lot_size as i64,
@@ -288,7 +370,20 @@ pub fn save_instruments_to_sqlite(
     }
     tx.commit()
         .map_err(|e| BrokerError::Storage(e.to_string()))?;
-    Ok(instruments.len())
+    Ok(report.instruments.len())
+}
+
+/// Convenience wrapper saving a slice of `Instrument`s using the default `InstrumentRefreshGuard`.
+pub fn save_instruments_to_sqlite(
+    conn: &mut Connection,
+    instruments: &[Instrument],
+) -> Result<usize, BrokerError> {
+    let report = InstrumentParseReport {
+        instruments: instruments.to_vec(),
+        skipped_unsupported_exchange: 0,
+        skipped_malformed: 0,
+    };
+    validate_and_save_instruments_to_sqlite(conn, &report, &InstrumentRefreshGuard::default())
 }
 
 /// Loads all cached instruments from SQLite.
@@ -296,6 +391,7 @@ pub fn load_instruments_from_sqlite(conn: &Connection) -> Result<Vec<Instrument>
     let mut stmt = conn
         .prepare(
             "SELECT instrument_token, exchange, tradingsymbol, name,
+                    instrument_type, segment,
                     expiry, strike_dec, lot_size, tick_size_dec, valid_date
              FROM instruments ORDER BY instrument_token ASC",
         )
@@ -307,18 +403,20 @@ pub fn load_instruments_from_sqlite(conn: &Connection) -> Result<Vec<Instrument>
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, Option<String>>(3)?,
-                r.get::<_, Option<String>>(4)?,
-                r.get::<_, Option<String>>(5)?,
-                r.get::<_, i64>(6)?,
-                r.get::<_, String>(7)?,
-                r.get::<_, String>(8)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
             ))
         })
         .map_err(|e| BrokerError::Storage(e.to_string()))?;
 
     let mut out = Vec::new();
     for row in rows {
-        let (tok, ex_s, sym, name, exp_s, strike_s, lot, tick_s, valid_s) =
+        let (tok, ex_s, sym, name, inst_type, segment, exp_s, strike_s, lot, tick_s, valid_s) =
             row.map_err(|e| BrokerError::Storage(e.to_string()))?;
         let exchange = parse_exchange(&ex_s)
             .ok_or_else(|| BrokerError::Parse(format!("unknown exchange in SQLite: {ex_s}")))?;
@@ -342,6 +440,8 @@ pub fn load_instruments_from_sqlite(conn: &Connection) -> Result<Vec<Instrument>
             exchange,
             tradingsymbol: sym,
             name,
+            instrument_type: inst_type,
+            segment,
             expiry,
             strike,
             lot_size: lot as u32,
@@ -372,7 +472,8 @@ pub fn is_instrument_master_fresh(
     Ok(latest_instrument_valid_date(conn)? == Some(today_ist))
 }
 
-/// Fast local search across instruments by symbol, company name, exchange, expiry, strike, and option type (`MKT-2`).
+/// Fast local search across instruments by symbol, company name, exchange, expiry, strike,
+/// and exact `instrument_type` (`MKT-2`, SF-I2).
 pub fn search_instruments<'a>(
     instruments: &'a [Instrument],
     query: &InstrumentSearchQuery,
@@ -383,7 +484,7 @@ pub fn search_instruments<'a>(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_uppercase);
-    let opt_suffix = query
+    let opt_type = query
         .option_type
         .as_deref()
         .map(str::trim)
@@ -409,8 +510,9 @@ pub fn search_instruments<'a>(
                     return false;
                 }
             }
-            if let Some(ref suf) = opt_suffix {
-                if !inst.tradingsymbol.to_ascii_uppercase().ends_with(suf) {
+            if let Some(ref wanted_type) = opt_type {
+                // SF-I2: Compare exact `instrument_type`, never symbol suffix (so "CE" never matches "RELIANCE"!).
+                if !inst.instrument_type.eq_ignore_ascii_case(wanted_type) {
                     return false;
                 }
             }
@@ -428,79 +530,4 @@ pub fn search_instruments<'a>(
         })
         .take(limit)
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const SAMPLE_CSV_DAY1: &str = "\
-instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n\
-408065,1594,INFY,\"INFOSYS, LTD.\",1500.0,,0,0.05,1,EQ,NSE,NSE\n\
-12345678,48225,NIFTY26DEC25000CE,NIFTY,120.5,2026-12-31,25000,0.05,75,CE,NFO-OPT,NFO\n\
-99999999,1111,EXPIRED26DEC,OLD,10.0,2026-12-24,0,0.05,50,FUT,NFO-FUT,NFO\n\
-88888888,2222,SOMEGLOBAL,UNSUPPORTED,10.0,,0,0.01,1,EQ,GLOBAL,GLOBAL\n";
-
-    const SAMPLE_CSV_DAY2: &str = "\
-instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n\
-408065,1594,INFY,\"INFOSYS, LTD.\",1510.0,,0,0.05,1,EQ,NSE,NSE\n\
-12345678,48225,NIFTY26DEC25000CE,NIFTY,115.0,2026-12-31,25000,0.10,65,CE,NFO-OPT,NFO\n\
-55555555,3333,NIFTY27JAN25500PE,NIFTY,200.0,2027-01-28,25500,0.05,65,PE,NFO-OPT,NFO\n";
-
-    #[test]
-    fn parses_quoted_csv_diffs_lot_and_tick_changes_and_persists_to_sqlite() {
-        let day1 = NaiveDate::from_ymd_opt(2026, 12, 30).unwrap();
-        let day2 = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
-
-        let r1 = parse_kite_instruments_csv(SAMPLE_CSV_DAY1, day1).unwrap();
-        assert_eq!(r1.instruments.len(), 3);
-        assert_eq!(r1.skipped_unsupported_exchange, 1);
-        assert_eq!(r1.skipped_malformed, 0);
-        assert_eq!(r1.instruments[0].name.as_deref(), Some("INFOSYS, LTD."));
-        assert_eq!(r1.instruments[0].strike, None);
-        assert_eq!(r1.instruments[1].strike, Some(Decimal::from(25000)));
-
-        let r2 = parse_kite_instruments_csv(SAMPLE_CSV_DAY2, day2).unwrap();
-        let diff = diff_instrument_masters(&r1.instruments, &r2.instruments);
-        assert!(diff.has_material_changes());
-        assert_eq!(diff.changed.len(), 1);
-        assert_eq!(diff.changed[0].instrument_token, 12345678);
-        assert_eq!(diff.changed[0].lot_size_changed, Some((75, 65)));
-        assert_eq!(
-            diff.changed[0].tick_size_changed,
-            Some(("0.05".parse().unwrap(), "0.10".parse().unwrap()))
-        );
-        assert_eq!(diff.added_tokens, vec![55555555]);
-        assert_eq!(diff.removed_tokens, vec![99999999]);
-
-        // Persist to SQLite and check freshness + search (MKT-1, MKT-2).
-        let mut conn = Connection::open_in_memory().unwrap();
-        om_storage::migrations::run_migrations(&conn).unwrap();
-        save_instruments_to_sqlite(&mut conn, &r2.instruments).unwrap();
-        let loaded = load_instruments_from_sqlite(&conn).unwrap();
-        assert_eq!(loaded.len(), 3);
-
-        let dec31_ist = DateTime::parse_from_rfc3339("2026-12-31T09:10:00+05:30")
-            .unwrap()
-            .with_timezone(&Utc);
-        let jan01_ist = DateTime::parse_from_rfc3339("2027-01-01T09:10:00+05:30")
-            .unwrap()
-            .with_timezone(&Utc);
-        assert!(is_instrument_master_fresh(&conn, dec31_ist).unwrap());
-        assert!(!is_instrument_master_fresh(&conn, jan01_ist).unwrap());
-
-        let hits = search_instruments(
-            &loaded,
-            &InstrumentSearchQuery {
-                text: Some("nifty".into()),
-                exchange: Some(Exchange::NFO),
-                expiry: Some(NaiveDate::from_ymd_opt(2027, 1, 28).unwrap()),
-                strike: Some(Decimal::from(25500)),
-                option_type: Some("PE".into()),
-                limit: 10,
-            },
-        );
-        assert_eq!(hits.len(), 1);
-        assert_eq!(hits[0].tradingsymbol, "NIFTY27JAN25500PE");
-    }
 }

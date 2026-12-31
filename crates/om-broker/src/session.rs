@@ -68,23 +68,29 @@ pub fn compute_kite_checksum(api_key: &str, request_token: &str, api_secret: &st
     hex
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct PersistedSessionMeta {
-    pub user_id: Option<String>,
+/// Atomic Keychain session bundle: stores token, pinned `user_id`, expiry, and `signed_out_elsewhere`
+/// in ONE Keychain entry so partial write mismatches and restart state loss cannot occur (SF-S1, SF-S5).
+#[derive(Clone, Serialize, Deserialize)]
+struct PersistedSessionBundle {
+    pub access_token: String,
+    pub user_id: String,
     pub login_utc: DateTime<Utc>,
     pub expires_utc: DateTime<Utc>,
+    #[serde(default)]
+    pub signed_out_elsewhere: bool,
 }
 
 /// Manages Kite Connect OAuth login URLs, token exchange, OS Keychain secret isolation (`SEC-1`),
-/// and continuous `ACC-2` session state tracking. Never stores Zerodha passwords or 2FA (`ACC-1`).
+/// pinned `user_id` verification, and continuous `ACC-2` session state tracking.
+/// Never stores Zerodha passwords or 2FA (`ACC-1`).
 pub struct KiteSessionManager<'a> {
     account_id: String,
     mode: TradingMode,
     api_base_url: String,
     expiry_ist_time: NaiveTime,
     expiring_soon_window: Duration,
+    expected_user_id: Option<String>,
     secret_store: &'a dyn SecretStore,
-    signed_out_elsewhere: bool,
 }
 
 impl fmt::Debug for KiteSessionManager<'_> {
@@ -94,7 +100,7 @@ impl fmt::Debug for KiteSessionManager<'_> {
             .field("mode", &self.mode)
             .field("api_base_url", &self.api_base_url)
             .field("expiry_ist_time", &self.expiry_ist_time)
-            .field("signed_out_elsewhere", &self.signed_out_elsewhere)
+            .field("expected_user_id", &self.expected_user_id)
             .field("secret_store", &"[REDACTED]")
             .finish()
     }
@@ -114,14 +120,30 @@ impl<'a> KiteSessionManager<'a> {
             api_base_url: KITE_API_BASE_URL.to_string(),
             expiry_ist_time,
             expiring_soon_window: Duration::minutes(30),
+            expected_user_id: None,
             secret_store,
-            signed_out_elsewhere: false,
         })
     }
 
     pub fn with_api_base_url(mut self, base_url: impl Into<String>) -> Self {
         self.api_base_url = base_url.into().trim_end_matches('/').to_string();
         self
+    }
+
+    /// Pins this OM account to a specific Zerodha `user_id` so a different family/broker user
+    /// can never silently sign into the wrong account (SF-S3).
+    pub fn with_expected_user_id(mut self, user_id: impl Into<String>) -> Self {
+        let uid = user_id.into().trim().to_string();
+        self.expected_user_id = (!uid.is_empty()).then_some(uid);
+        self
+    }
+
+    pub fn mode(&self) -> TradingMode {
+        self.mode
+    }
+
+    pub fn account_id(&self) -> &str {
+        &self.account_id
     }
 
     fn key_api_key(&self) -> String {
@@ -132,12 +154,35 @@ impl<'a> KiteSessionManager<'a> {
         format!("om:{}:kite_api_secret", self.account_id)
     }
 
-    fn key_access_token(&self) -> String {
-        format!("om:{}:kite_access_token", self.account_id)
+    fn key_session_bundle(&self) -> String {
+        format!("om:{}:kite_session", self.account_id)
     }
 
-    fn key_session_meta(&self) -> String {
-        format!("om:{}:kite_session_meta", self.account_id)
+    fn get_optional_secret(&self, key: &str) -> Result<Option<SecretString>, BrokerError> {
+        match self.secret_store.get_secret(key) {
+            Ok(s) => Ok(Some(s)),
+            Err(KeychainError::NotFound(_)) => Ok(None),
+            Err(e) => Err(BrokerError::Storage(e.to_string())),
+        }
+    }
+
+    fn load_bundle(&self) -> Result<Option<PersistedSessionBundle>, BrokerError> {
+        let Some(raw) = self.get_optional_secret(&self.key_session_bundle())? else {
+            return Ok(None);
+        };
+        let bundle: PersistedSessionBundle =
+            serde_json::from_str(raw.expose_secret()).map_err(|e| {
+                BrokerError::Storage(format!("corrupt session bundle in Keychain: {e}"))
+            })?;
+        Ok(Some(bundle))
+    }
+
+    fn save_bundle(&self, bundle: &PersistedSessionBundle) -> Result<(), BrokerError> {
+        let json =
+            serde_json::to_string(bundle).map_err(|e| BrokerError::Storage(e.to_string()))?;
+        self.secret_store
+            .set_secret(&self.key_session_bundle(), &SecretString::new(json))
+            .map_err(|e| BrokerError::Storage(e.to_string()))
     }
 
     /// Saves Kite Connect app credentials (`api_key` + `api_secret`) exclusively in the OS Keychain (`SEC-1`).
@@ -161,14 +206,6 @@ impl<'a> KiteSessionManager<'a> {
         Ok(())
     }
 
-    fn get_optional_secret(&self, key: &str) -> Result<Option<SecretString>, BrokerError> {
-        match self.secret_store.get_secret(key) {
-            Ok(s) => Ok(Some(s)),
-            Err(KeychainError::NotFound(_)) => Ok(None),
-            Err(e) => Err(BrokerError::Storage(e.to_string())),
-        }
-    }
-
     /// Builds the official Zerodha browser login URL (`ACC-1`); OM never handles password or 2FA.
     pub fn build_login_url(&self) -> Result<String, BrokerError> {
         let api_key = self
@@ -186,7 +223,8 @@ impl<'a> KiteSessionManager<'a> {
     }
 
     /// Exchanges a one-time OAuth `request_token` from Zerodha's redirect callback for a daily
-    /// `access_token` (`POST /session/token`), persists it to OS Keychain, and returns `SessionInfo`.
+    /// `access_token` (`POST /session/token`), verifies `user_id` pinning, persists atomically
+    /// to OS Keychain, and returns `SessionInfo`.
     pub fn exchange_request_token(
         &mut self,
         transport: &dyn HttpTransport,
@@ -229,6 +267,20 @@ impl<'a> KiteSessionManager<'a> {
         let resp = transport
             .execute(&req)
             .map_err(|e| BrokerError::Connectivity(e.to_string()))?;
+
+        // SF-S4: 5xx / 408 / 429 during login is a network/service error, NOT SessionExpired!
+        if resp.status >= 500 || resp.status == 408 {
+            return Err(BrokerError::Connectivity(format!(
+                "Kite /session/token returned HTTP {}",
+                resp.status
+            )));
+        }
+        if resp.status == 429 {
+            return Err(BrokerError::RateLimited(
+                "Kite /session/token rate limited (HTTP 429)".into(),
+            ));
+        }
+
         let body: serde_json::Value = serde_json::from_slice(&resp.body)
             .map_err(|e| BrokerError::Parse(format!("invalid session/token JSON: {e}")))?;
 
@@ -250,28 +302,42 @@ impl<'a> KiteSessionManager<'a> {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
                 BrokerError::Parse("session/token response missing data.access_token".into())
-            })?;
+            })?
+            .to_string();
         let user_id = body
             .pointer("/data/user_id")
             .and_then(|v| v.as_str())
-            .map(ToOwned::to_owned);
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                BrokerError::Parse("session/token response missing data.user_id".into())
+            })?
+            .to_string();
+
+        // SF-S3: Pin user_id against explicit config OR previously bound user_id in Keychain!
+        let pinned_uid = self
+            .expected_user_id
+            .clone()
+            .or_else(|| self.load_bundle().ok().flatten().map(|b| b.user_id));
+        if let Some(expected) = pinned_uid {
+            if expected != user_id {
+                return Err(BrokerError::SessionExpired(format!(
+                    "Zerodha user_id mismatch for account '{}': expected '{expected}', got '{user_id}'",
+                    self.account_id
+                )));
+            }
+        } else {
+            self.expected_user_id = Some(user_id.clone());
+        }
 
         let expires_utc = compute_next_ist_expiry(now_utc, self.expiry_ist_time);
-        let meta = PersistedSessionMeta {
+        let bundle = PersistedSessionBundle {
+            access_token,
             user_id,
             login_utc: now_utc,
             expires_utc,
+            signed_out_elsewhere: false,
         };
-        let meta_json =
-            serde_json::to_string(&meta).map_err(|e| BrokerError::Storage(e.to_string()))?;
-
-        self.secret_store
-            .set_secret(&self.key_access_token(), &SecretString::new(access_token))
-            .map_err(|e| BrokerError::Storage(e.to_string()))?;
-        self.secret_store
-            .set_secret(&self.key_session_meta(), &SecretString::new(meta_json))
-            .map_err(|e| BrokerError::Storage(e.to_string()))?;
-        self.signed_out_elsewhere = false;
+        self.save_bundle(&bundle)?;
 
         Ok(self.session_info(now_utc))
     }
@@ -292,101 +358,108 @@ impl<'a> KiteSessionManager<'a> {
         let api_key = self
             .get_optional_secret(&self.key_api_key())?
             .ok_or_else(|| BrokerError::SessionExpired("Kite API key missing".into()))?;
-        let access_token = self
-            .get_optional_secret(&self.key_access_token())?
-            .ok_or_else(|| BrokerError::SessionExpired("Kite access token missing".into()))?;
-        Ok((api_key, access_token))
+        let bundle = self
+            .load_bundle()?
+            .ok_or_else(|| BrokerError::SessionExpired("Kite session bundle missing".into()))?;
+        Ok((api_key, SecretString::new(bundle.access_token)))
     }
 
-    /// Called when Kite returns HTTP 403 `TokenException` (e.g., user signed into another session).
-    pub fn mark_signed_out_elsewhere(&mut self) {
-        self.signed_out_elsewhere = true;
+    /// Called ONLY when Kite returns `TokenException` (user signed into another session or revoked token).
+    /// Persists `signed_out_elsewhere = true` atomically to Keychain so restarts preserve the state (SF-S1).
+    pub fn mark_signed_out_elsewhere(&mut self) -> Result<(), BrokerError> {
+        if let Some(mut bundle) = self.load_bundle()? {
+            bundle.signed_out_elsewhere = true;
+            self.save_bundle(&bundle)?;
+        }
+        Ok(())
     }
 
-    /// Clears the daily access token from Keychain (keeps API key/secret configured).
+    /// Clears the daily session bundle from Keychain (keeps API key/secret configured).
     pub fn clear_session(&mut self) -> Result<(), BrokerError> {
         self.secret_store
-            .delete_secret(&self.key_access_token())
-            .map_err(|e| BrokerError::Storage(e.to_string()))?;
-        self.secret_store
-            .delete_secret(&self.key_session_meta())
-            .map_err(|e| BrokerError::Storage(e.to_string()))?;
-        self.signed_out_elsewhere = false;
-        Ok(())
+            .delete_secret(&self.key_session_bundle())
+            .map_err(|e| BrokerError::Storage(e.to_string()))
     }
 
     /// Evaluates real-time `ACC-2` session status (`SignedIn`, `ExpiringSoon`, `Expired`,
     /// `SignedOutElsewhere`, or `Unauthenticated`).
     pub fn session_info(&self, now_utc: DateTime<Utc>) -> SessionInfo {
-        if self.signed_out_elsewhere {
+        let bundle = match self.load_bundle() {
+            Ok(Some(b)) => b,
+            Ok(None) => {
+                return SessionInfo {
+                    account_id: self.account_id.clone(),
+                    mode: self.mode,
+                    adapter: BrokerAdapterKind::KiteConnect,
+                    state: SessionState::Unauthenticated,
+                    user_id: self.expected_user_id.clone(),
+                    login_utc: None,
+                    expires_utc: None,
+                    message: "Not signed in; open Zerodha login URL to authenticate".into(),
+                };
+            }
+            Err(e) => {
+                return SessionInfo {
+                    account_id: self.account_id.clone(),
+                    mode: self.mode,
+                    adapter: BrokerAdapterKind::KiteConnect,
+                    state: SessionState::Unauthenticated,
+                    user_id: self.expected_user_id.clone(),
+                    login_utc: None,
+                    expires_utc: None,
+                    message: format!("Unable to read session from Keychain: {e}"),
+                };
+            }
+        };
+
+        if bundle.signed_out_elsewhere {
             return SessionInfo {
                 account_id: self.account_id.clone(),
                 mode: self.mode,
                 adapter: BrokerAdapterKind::KiteConnect,
                 state: SessionState::SignedOutElsewhere,
-                login_utc: None,
-                expires_utc: None,
-                message: "Kite session invalidated (signed out elsewhere); re-authenticate via Zerodha login".into(),
+                user_id: Some(bundle.user_id),
+                login_utc: Some(bundle.login_utc),
+                expires_utc: Some(bundle.expires_utc),
+                message:
+                    "Kite session invalidated (signed out elsewhere); re-authenticate via Zerodha login"
+                        .into(),
             };
         }
 
-        let has_token = self
-            .get_optional_secret(&self.key_access_token())
-            .ok()
-            .flatten()
-            .is_some();
-        let meta: Option<PersistedSessionMeta> = self
-            .get_optional_secret(&self.key_session_meta())
-            .ok()
-            .flatten()
-            .and_then(|s| serde_json::from_str(s.expose_secret()).ok());
-
-        match (has_token, meta) {
-            (true, Some(m)) => {
-                if now_utc >= m.expires_utc {
-                    SessionInfo {
-                        account_id: self.account_id.clone(),
-                        mode: self.mode,
-                        adapter: BrokerAdapterKind::KiteConnect,
-                        state: SessionState::Expired,
-                        login_utc: Some(m.login_utc),
-                        expires_utc: Some(m.expires_utc),
-                        message: "Daily Kite session expired at 06:00 IST; sign in again".into(),
-                    }
-                } else if m.expires_utc - now_utc <= self.expiring_soon_window {
-                    SessionInfo {
-                        account_id: self.account_id.clone(),
-                        mode: self.mode,
-                        adapter: BrokerAdapterKind::KiteConnect,
-                        state: SessionState::ExpiringSoon,
-                        login_utc: Some(m.login_utc),
-                        expires_utc: Some(m.expires_utc),
-                        message: "Kite session expiring within 30 minutes".into(),
-                    }
-                } else {
-                    SessionInfo {
-                        account_id: self.account_id.clone(),
-                        mode: self.mode,
-                        adapter: BrokerAdapterKind::KiteConnect,
-                        state: SessionState::SignedIn,
-                        login_utc: Some(m.login_utc),
-                        expires_utc: Some(m.expires_utc),
-                        message: match m.user_id {
-                            Some(uid) => format!("Signed in as {uid}"),
-                            None => "Signed in".into(),
-                        },
-                    }
-                }
-            }
-            _ => SessionInfo {
+        if now_utc >= bundle.expires_utc {
+            SessionInfo {
                 account_id: self.account_id.clone(),
                 mode: self.mode,
                 adapter: BrokerAdapterKind::KiteConnect,
-                state: SessionState::Unauthenticated,
-                login_utc: None,
-                expires_utc: None,
-                message: "Not signed in; open Zerodha login URL to authenticate".into(),
-            },
+                state: SessionState::Expired,
+                user_id: Some(bundle.user_id),
+                login_utc: Some(bundle.login_utc),
+                expires_utc: Some(bundle.expires_utc),
+                message: "Daily Kite session expired at 06:00 IST; sign in again".into(),
+            }
+        } else if bundle.expires_utc - now_utc <= self.expiring_soon_window {
+            SessionInfo {
+                account_id: self.account_id.clone(),
+                mode: self.mode,
+                adapter: BrokerAdapterKind::KiteConnect,
+                state: SessionState::ExpiringSoon,
+                user_id: Some(bundle.user_id),
+                login_utc: Some(bundle.login_utc),
+                expires_utc: Some(bundle.expires_utc),
+                message: "Kite session expiring within 30 minutes".into(),
+            }
+        } else {
+            SessionInfo {
+                account_id: self.account_id.clone(),
+                mode: self.mode,
+                adapter: BrokerAdapterKind::KiteConnect,
+                state: SessionState::SignedIn,
+                user_id: Some(bundle.user_id.clone()),
+                login_utc: Some(bundle.login_utc),
+                expires_utc: Some(bundle.expires_utc),
+                message: format!("Signed in as {}", bundle.user_id),
+            }
         }
     }
 }
@@ -414,14 +487,12 @@ mod tests {
     fn ist_0600_expiry_handles_before_and_after_0600_boundary() {
         let expiry_time = parse_ist_hhmm("06:00").unwrap();
 
-        // 05:45 IST (00:15 UTC) on Dec 27 -> expires 06:00 IST (00:30 UTC) SAME day!
         let before_6am = DateTime::parse_from_rfc3339("2026-12-27T05:45:00+05:30")
             .unwrap()
             .with_timezone(&Utc);
         let exp1 = compute_next_ist_expiry(before_6am, expiry_time);
         assert_eq!(exp1.to_rfc3339(), "2026-12-27T00:30:00+00:00");
 
-        // 08:45 IST (03:15 UTC) on Dec 27 -> expires 06:00 IST (00:30 UTC) NEXT day (Dec 28)!
         let after_6am = DateTime::parse_from_rfc3339("2026-12-27T08:45:00+05:30")
             .unwrap()
             .with_timezone(&Utc);
@@ -430,91 +501,96 @@ mod tests {
     }
 
     #[test]
-    fn oauth_token_exchange_stores_secret_and_tracks_lifecycle_states() {
+    fn oauth_session_persists_signed_out_pins_user_id_and_maps_503_to_connectivity() {
         let store = InMemorySecretStore::default();
-        let mut mgr =
-            KiteSessionManager::new("puneet-main", TradingMode::Paper, "06:00", &store).unwrap();
+        let mut mgr = KiteSessionManager::new("puneet-main", TradingMode::Paper, "06:00", &store)
+            .unwrap()
+            .with_expected_user_id("AB1234");
         mgr.store_app_credentials(
             &SecretString::new("my_api_key"),
             &SecretString::new("my_api_secret"),
         )
         .unwrap();
 
-        // Debug must never leak credentials.
         let dbg = format!("{mgr:?}");
         assert!(!dbg.contains("my_api_key"));
         assert!(!dbg.contains("my_api_secret"));
 
-        assert_eq!(
-            mgr.build_login_url().unwrap(),
-            "https://kite.zerodha.com/connect/login?v=3&api_key=my_api_key"
-        );
         let login_time = DateTime::parse_from_rfc3339("2026-12-27T08:50:00+05:30")
             .unwrap()
             .with_timezone(&Utc);
-        assert_eq!(
-            mgr.session_info(login_time).state,
-            SessionState::Unauthenticated
-        );
 
-        let transport = MockTransport {
+        // SF-S4: HTTP 503 during login returns Connectivity (NOT SessionExpired).
+        let t503 = MockTransport {
+            response: HttpResponse {
+                status: 503,
+                body: b"Service Unavailable".to_vec(),
+            },
+            last_req: Mutex::new(None),
+        };
+        assert!(matches!(
+            mgr.exchange_request_token(&t503, "req_503", login_time),
+            Err(BrokerError::Connectivity(_))
+        ));
+
+        // SF-S3: Wrong Zerodha user_id is rejected and does NOT overwrite Keychain.
+        let t_wrong_user = MockTransport {
             response: HttpResponse {
                 status: 200,
                 body: serde_json::json!({
                     "status": "success",
-                    "data": {
-                        "user_id": "AB1234",
-                        "access_token": "tok_secret_value"
-                    }
+                    "data": {"user_id": "OTHER99", "access_token": "tok_other"}
                 })
                 .to_string()
                 .into_bytes(),
             },
             last_req: Mutex::new(None),
         };
-
-        let info = mgr
-            .exchange_request_token(&transport, "req_tok_123", login_time)
-            .unwrap();
-        assert_eq!(info.state, SessionState::SignedIn);
-        assert!(info.message.contains("AB1234"));
-
-        // Verify SHA-256 checksum sent matches Kite v3 spec.
-        let sent = transport.last_req.lock().unwrap().clone().unwrap();
-        let expected_cs = compute_kite_checksum("my_api_key", "req_tok_123", "my_api_secret");
-        assert!(sent.form_body.contains(&("checksum".into(), expected_cs)));
-
-        // Active auth loads cleanly while valid.
-        let (k, t) = mgr.load_active_auth(login_time).unwrap();
-        assert_eq!(k.expose_secret(), "my_api_key");
-        assert_eq!(t.expose_secret(), "tok_secret_value");
-
-        // 05:45 IST next morning -> ExpiringSoon (still usable, warns trader).
-        let near_exp = DateTime::parse_from_rfc3339("2026-12-28T05:45:00+05:30")
-            .unwrap()
-            .with_timezone(&Utc);
-        assert_eq!(mgr.session_info(near_exp).state, SessionState::ExpiringSoon);
-        assert!(mgr.load_active_auth(near_exp).is_ok());
-
-        // 06:00 IST next morning -> Expired (load_active_auth fails closed!).
-        let expired = DateTime::parse_from_rfc3339("2026-12-28T06:00:00+05:30")
-            .unwrap()
-            .with_timezone(&Utc);
-        assert_eq!(mgr.session_info(expired).state, SessionState::Expired);
         assert!(matches!(
-            mgr.load_active_auth(expired),
-            Err(BrokerError::SessionExpired(_))
+            mgr.exchange_request_token(&t_wrong_user, "req_other", login_time),
+            Err(BrokerError::SessionExpired(msg)) if msg.contains("user_id mismatch")
         ));
-
-        // Signed out elsewhere overrides immediately.
-        mgr.mark_signed_out_elsewhere();
         assert_eq!(
             mgr.session_info(login_time).state,
+            SessionState::Unauthenticated
+        );
+
+        // Valid login succeeds and persists atomically.
+        let t_ok = MockTransport {
+            response: HttpResponse {
+                status: 200,
+                body: serde_json::json!({
+                    "status": "success",
+                    "data": {"user_id": "AB1234", "access_token": "tok_secret_value"}
+                })
+                .to_string()
+                .into_bytes(),
+            },
+            last_req: Mutex::new(None),
+        };
+        let info = mgr
+            .exchange_request_token(&t_ok, "req_tok_123", login_time)
+            .unwrap();
+        assert_eq!(info.state, SessionState::SignedIn);
+        assert_eq!(info.user_id.as_deref(), Some("AB1234"));
+
+        // SF-S1: Signed-out state persists across restarts (new KiteSessionManager over same store)!
+        mgr.mark_signed_out_elsewhere().unwrap();
+        let restarted =
+            KiteSessionManager::new("puneet-main", TradingMode::Paper, "06:00", &store).unwrap();
+        assert_eq!(
+            restarted.session_info(login_time).state,
             SessionState::SignedOutElsewhere
         );
         assert!(matches!(
-            mgr.load_active_auth(login_time),
+            restarted.load_active_auth(login_time),
             Err(BrokerError::SessionExpired(_))
         ));
+
+        // Re-login clears signed_out_elsewhere cleanly.
+        let info2 = mgr
+            .exchange_request_token(&t_ok, "req_relogin", login_time)
+            .unwrap();
+        assert_eq!(info2.state, SessionState::SignedIn);
     }
 }

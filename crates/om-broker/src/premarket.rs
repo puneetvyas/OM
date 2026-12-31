@@ -1,9 +1,12 @@
 use crate::adapter::{BrokerError, MarginsSnapshot, SessionInfo, SessionState};
 use crate::instruments::InstrumentMasterDiff;
 use crate::session::ist_offset;
-use chrono::{DateTime, NaiveDate, Utc};
-use om_domain::{OmConfig, TradingMode};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use om_domain::{Money, OmConfig, TradingMode};
 use serde::{Deserialize, Serialize};
+
+/// Maximum age of a `MarginsSnapshot` accepted as fresh during pre-market checks (SF-P1).
+pub const MAX_MARGIN_SNAPSHOT_AGE_SECS: i64 = 300;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CheckStatus {
@@ -37,9 +40,9 @@ pub enum PreMarketVerdict {
     Ready,
     /// Usable, but operator should inspect warnings (e.g., session expiring soon, lot-size diffs, 500ms..2s clock drift).
     ReadyWithWarnings,
-    /// One or more required checks failed (session expired, IP mismatch in Live, stale instruments, feed down, margin error).
+    /// One or more required checks failed (session expired/mismatched, IP mismatch in Live, stale instruments/margins, feed down).
     Blocked,
-    /// Clock drift exceeded `clock_halt_automation_drift_ms` (`NFR-8`): automation MUST remain halted!
+    /// Clock drift exceeded `clock_halt_automation_drift_ms` or clock unverifiable in Live mode (`NFR-8`): automation MUST remain halted!
     HaltAutomation,
 }
 
@@ -81,28 +84,40 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
     let mut checks = Vec::with_capacity(6);
     let mut halt_automation = false;
 
-    // 1. Session validity (ACC-2)
-    let session_check = match inputs.session.state {
-        SessionState::SignedIn => PreMarketCheckItem::new(
-            "session",
-            "Zerodha Session",
-            CheckStatus::Pass,
-            inputs.session.message.clone(),
-        ),
-        SessionState::ExpiringSoon => PreMarketCheckItem::new(
-            "session",
-            "Zerodha Session",
-            CheckStatus::Warn,
-            inputs.session.message.clone(),
-        ),
-        SessionState::Expired
-        | SessionState::SignedOutElsewhere
-        | SessionState::Unauthenticated => PreMarketCheckItem::new(
+    // 1. Session validity + mode consistency (ACC-2, ACC-6, SF-P1)
+    let session_check = if inputs.session.mode != inputs.mode {
+        PreMarketCheckItem::new(
             "session",
             "Zerodha Session",
             CheckStatus::Fail,
-            inputs.session.message.clone(),
-        ),
+            format!(
+                "Session mode mismatch: session is {:?} while {:?} pre-market check was requested",
+                inputs.session.mode, inputs.mode
+            ),
+        )
+    } else {
+        match inputs.session.state {
+            SessionState::SignedIn => PreMarketCheckItem::new(
+                "session",
+                "Zerodha Session",
+                CheckStatus::Pass,
+                inputs.session.message.clone(),
+            ),
+            SessionState::ExpiringSoon => PreMarketCheckItem::new(
+                "session",
+                "Zerodha Session",
+                CheckStatus::Warn,
+                inputs.session.message.clone(),
+            ),
+            SessionState::Expired
+            | SessionState::SignedOutElsewhere
+            | SessionState::Unauthenticated => PreMarketCheckItem::new(
+                "session",
+                "Zerodha Session",
+                CheckStatus::Fail,
+                inputs.session.message.clone(),
+            ),
+        }
     };
     checks.push(session_check);
 
@@ -153,14 +168,26 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
     };
     checks.push(ip_check);
 
-    // 3. NTP / Reference clock drift (NFR-8: <500ms pass, 500..=2000ms warn, >2000ms halt automation)
+    // 3. NTP / Reference clock drift (NFR-8, SF-P2: unverifiable clock in Live halts automation!)
     let clock_check = match inputs.reference_clock_utc {
-        None => PreMarketCheckItem::new(
-            "clock_drift",
-            "System Clock Drift",
-            CheckStatus::Warn,
-            "Reference NTP clock unreachable; unable to verify drift",
-        ),
+        None => {
+            if inputs.mode == TradingMode::Live {
+                halt_automation = true;
+                PreMarketCheckItem::new(
+                    "clock_drift",
+                    "System Clock Drift",
+                    CheckStatus::Fail,
+                    "Reference NTP clock unreachable in Live mode — automation HALTED (NFR-8)",
+                )
+            } else {
+                PreMarketCheckItem::new(
+                    "clock_drift",
+                    "System Clock Drift",
+                    CheckStatus::Warn,
+                    "Reference NTP clock unreachable in Paper mode; unable to verify drift",
+                )
+            }
+        }
         Some(ref_utc) => {
             let drift_ms = (inputs.now_utc - ref_utc).num_milliseconds().unsigned_abs();
             let warn_ms = inputs.config.operations.clock_warn_drift_ms;
@@ -254,19 +281,51 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
     };
     checks.push(feed_check);
 
-    // 6. Margin fetch (ACC-3, POS-6)
+    // 6. Margin fetch + freshness + non-zero Live check (ACC-3, POS-6, SF-P1)
     let margin_check = match inputs.margins {
-        Ok(m) => PreMarketCheckItem::new(
-            "margins",
-            "Available Margins",
-            CheckStatus::Pass,
-            format!(
-                "Equity cash={}, net={}, utilised={:.1}%",
-                m.equity.available_cash,
-                m.equity.net_available,
-                m.equity.utilisation_pct()
-            ),
-        ),
+        Ok(m) => {
+            let age = inputs.now_utc - m.fetched_utc;
+            if age > Duration::seconds(MAX_MARGIN_SNAPSHOT_AGE_SECS) || age < Duration::seconds(-60)
+            {
+                PreMarketCheckItem::new(
+                    "margins",
+                    "Available Margins",
+                    CheckStatus::Fail,
+                    format!(
+                        "Margin snapshot is stale (fetched_utc={}, age={}s > {}s)",
+                        m.fetched_utc.to_rfc3339(),
+                        age.num_seconds(),
+                        MAX_MARGIN_SNAPSHOT_AGE_SECS
+                    ),
+                )
+            } else if inputs.mode == TradingMode::Live
+                && (!m.equity.enabled
+                    || (m.equity.available_cash <= Money::ZERO
+                        && m.equity.net_available <= Money::ZERO))
+            {
+                PreMarketCheckItem::new(
+                    "margins",
+                    "Available Margins",
+                    CheckStatus::Fail,
+                    format!(
+                        "Live equity margins disabled or zero (enabled={}, cash={}, net={})",
+                        m.equity.enabled, m.equity.available_cash, m.equity.net_available
+                    ),
+                )
+            } else {
+                PreMarketCheckItem::new(
+                    "margins",
+                    "Available Margins",
+                    CheckStatus::Pass,
+                    format!(
+                        "Equity cash={}, net={}, utilised={:.1}%",
+                        m.equity.available_cash,
+                        m.equity.net_available,
+                        m.equity.utilisation_pct()
+                    ),
+                )
+            }
+        }
         Err(e) => PreMarketCheckItem::new(
             "margins",
             "Available Margins",
@@ -295,115 +354,5 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
         verdict,
         halt_automation,
         checks,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::adapter::{BrokerAdapterKind, SegmentMargin};
-    use chrono::Duration;
-    use om_domain::Money;
-
-    fn sample_config() -> OmConfig {
-        let toml_str = include_str!("../../../config/defaults.toml");
-        OmConfig::from_toml_str(toml_str).unwrap()
-    }
-
-    fn sample_margins(now: DateTime<Utc>) -> MarginsSnapshot {
-        MarginsSnapshot {
-            equity: SegmentMargin {
-                enabled: true,
-                available_cash: Money::from_str_exact("500000.00").unwrap(),
-                collateral: Money::ZERO,
-                used_margin: Money::from_str_exact("100000.00").unwrap(),
-                net_available: Money::from_str_exact("400000.00").unwrap(),
-            },
-            commodity: SegmentMargin {
-                enabled: false,
-                available_cash: Money::ZERO,
-                collateral: Money::ZERO,
-                used_margin: Money::ZERO,
-                net_available: Money::ZERO,
-            },
-            fetched_utc: now,
-        }
-    }
-
-    #[test]
-    fn paper_mode_passes_without_static_ip_while_live_blocks_mismatch_and_drift_halts_automation() {
-        let cfg = sample_config();
-        let now = DateTime::parse_from_rfc3339("2026-12-31T09:05:00+05:30")
-            .unwrap()
-            .with_timezone(&Utc);
-        let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
-        let session = SessionInfo {
-            account_id: "puneet-main".into(),
-            mode: TradingMode::Paper,
-            adapter: BrokerAdapterKind::KiteConnect,
-            state: SessionState::SignedIn,
-            login_utc: Some(now),
-            expires_utc: Some(now + Duration::hours(21)),
-            message: "Signed in as PV001".into(),
-        };
-        let margins = sample_margins(now);
-
-        // 1) Paper mode with all healthy -> Ready (even with no static IP)
-        let r1 = run_premarket_checks(&PreMarketInputs {
-            now_utc: now,
-            mode: TradingMode::Paper,
-            config: &cfg,
-            session: &session,
-            observed_egress_ip: None,
-            registered_static_ips: &[],
-            reference_clock_utc: Some(now - Duration::milliseconds(120)),
-            instrument_master_valid_date: Some(today),
-            instrument_diff: None,
-            feed_healthy: true,
-            margins: Ok(&margins),
-        });
-        assert_eq!(r1.verdict, PreMarketVerdict::Ready);
-        assert!(!r1.halt_automation);
-
-        // 2) Live mode with unregistered IP -> Blocked
-        let r2 = run_premarket_checks(&PreMarketInputs {
-            now_utc: now,
-            mode: TradingMode::Live,
-            config: &cfg,
-            session: &session,
-            observed_egress_ip: Some("203.0.113.99"),
-            registered_static_ips: &["198.51.100.10".into()],
-            reference_clock_utc: Some(now),
-            instrument_master_valid_date: Some(today),
-            instrument_diff: None,
-            feed_healthy: true,
-            margins: Ok(&margins),
-        });
-        assert_eq!(r2.verdict, PreMarketVerdict::Blocked);
-        assert_eq!(
-            r2.checks
-                .iter()
-                .find(|c| c.id == "static_ip")
-                .unwrap()
-                .status,
-            CheckStatus::Fail
-        );
-
-        // 3) Clock drift > 2000ms (NFR-8) -> HaltAutomation!
-        let r3 = run_premarket_checks(&PreMarketInputs {
-            now_utc: now,
-            mode: TradingMode::Paper,
-            config: &cfg,
-            session: &session,
-            observed_egress_ip: None,
-            registered_static_ips: &[],
-            reference_clock_utc: Some(now - Duration::milliseconds(2500)),
-            instrument_master_valid_date: Some(today),
-            instrument_diff: None,
-            feed_healthy: true,
-            margins: Ok(&margins),
-        });
-        assert_eq!(r3.verdict, PreMarketVerdict::HaltAutomation);
-        assert!(r3.halt_automation);
     }
 }

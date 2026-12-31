@@ -5,6 +5,7 @@ use om_domain::{
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -32,6 +33,7 @@ pub struct SessionInfo {
     pub mode: TradingMode,
     pub adapter: BrokerAdapterKind,
     pub state: SessionState,
+    pub user_id: Option<String>,
     pub login_utc: Option<DateTime<Utc>>,
     pub expires_utc: Option<DateTime<Utc>>,
     pub message: String,
@@ -43,26 +45,32 @@ pub enum BrokerError {
     /// Exit code 5: Expired, missing, or invalidated Zerodha session (`ACC-2`).
     #[error("broker session expired or missing: {0}")]
     SessionExpired(String),
-    /// Exit code 4: Deterministic broker 4xx rejection with plain-language + raw reason (`ORD-13`).
+    /// Exit code 4: Deterministic broker rejection with plain-language + raw reason (`ORD-13`).
     #[error("broker rejected order: {plain_reason} (raw: {raw_reason})")]
     Rejected {
         plain_reason: String,
         raw_reason: String,
     },
-    /// Exit code 7: Timeout, socket drop, or 5xx during order mutation — outcome is UNKNOWN (`ACT-1`).
+    /// Exit code 7: Timeout, socket drop, redirect, unrecognized reply, or 5xx during order mutation (`ACT-1`).
     /// Callers MUST transition the order to `Unknown` and reconcile by `client_tag`; NEVER auto-resend!
     #[error("ambiguous network outcome (reconcile by tag, do not resend): {0}")]
     AmbiguousNetwork(String),
+    /// Exit code 6: Broker HTTP 429 rate limit with explicit error envelope (safe to back off).
+    #[error("broker rate limited request (HTTP 429): {0}")]
+    RateLimited(String),
     /// Exit code 6: Non-mutating network / transport / feed connectivity failure.
     #[error("broker connectivity error: {0}")]
     Connectivity(String),
+    /// Exit code 3: Hard safety block — live order mutation attempted while adapter is in Paper mode.
+    #[error("live broker order mutation blocked because session is in Paper mode")]
+    PaperModeBlocksLiveOrder,
     /// Exit code 3: Hard policy block — automated sources are forbidden on `KiteCliAdapter` (`ACT-12`).
     #[error("automated order source ({order_source:?}) is blocked on Kite CLI adapter (ACT-12)")]
     AutomatedOrderBlockedOnKiteCli { order_source: OrderSource },
     /// Exit code 2: Invalid order or request parameter.
     #[error("invalid broker request: {0}")]
     InvalidInput(String),
-    /// Broker payload failed schema / decimal parsing.
+    /// Broker payload failed schema / required-field / decimal parsing.
     #[error("broker response parse error: {0}")]
     Parse(String),
     /// Secret store / storage error.
@@ -75,13 +83,37 @@ impl BrokerError {
     pub fn cli_exit_code(&self) -> i32 {
         match self {
             Self::InvalidInput(_) => 2,
-            Self::AutomatedOrderBlockedOnKiteCli { .. } => 3,
+            Self::PaperModeBlocksLiveOrder | Self::AutomatedOrderBlockedOnKiteCli { .. } => 3,
             Self::Rejected { .. } => 4,
             Self::SessionExpired(_) => 5,
-            Self::Connectivity(_) | Self::Parse(_) | Self::Storage(_) => 6,
+            Self::RateLimited(_) | Self::Connectivity(_) | Self::Parse(_) | Self::Storage(_) => 6,
             Self::AmbiguousNetwork(_) => 7,
         }
     }
+}
+
+/// A broker row using an unsupported product/exchange/order-type (e.g., `MTF` order or `CO` position).
+/// Preserved visibly alongside parsed rows so one external row never blinds reconciliation (MF-3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsupportedBrokerRow {
+    pub index: usize,
+    pub identifier: Option<String>,
+    pub reason: String,
+    pub raw_json: serde_json::Value,
+}
+
+/// Result of fetching a broker collection: all supported rows plus any unsupported rows surfaced visibly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchBatch<T> {
+    pub items: Vec<T>,
+    pub unsupported: Vec<UnsupportedBrokerRow>,
+}
+
+/// Positions snapshot plus any unsupported rows (e.g., `CO`/`BO`/`MTF` positions) surfaced visibly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PositionsFetchResult {
+    pub positions: PositionsSnapshot,
+    pub unsupported: Vec<UnsupportedBrokerRow>,
 }
 
 /// Broker-agnostic order placement request passed from Core/Risk Gate into any `BrokerAdapter`.
@@ -110,8 +142,16 @@ pub struct PlaceOrderAck {
     pub dry_run: bool,
 }
 
+/// Outcome of modifying or cancelling an order, distinguishing dry-run previews from live mutations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OrderMutationAck {
+    pub broker_order_id: String,
+    pub dry_run: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModifyOrderRequest {
+    pub internal_id: Option<Uuid>,
     pub broker_order_id: String,
     pub source: OrderSource,
     pub order_type: OrderType,
@@ -119,11 +159,14 @@ pub struct ModifyOrderRequest {
     pub quantity: u64,
     pub price: Option<Price>,
     pub trigger_price: Option<Price>,
+    /// Required whenever `order_type` is `Market` or `StopLossMarket` (`SL-M`) (MF-5).
+    pub market_protection: Option<MarketProtection>,
     pub confirm: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelOrderRequest {
+    pub internal_id: Option<Uuid>,
     pub broker_order_id: String,
     pub source: OrderSource,
     pub confirm: bool,
@@ -167,7 +210,7 @@ impl SegmentMargin {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarginsSnapshot {
     pub equity: SegmentMargin,
-    pub commodity: SegmentMargin,
+    pub commodity: Option<SegmentMargin>,
     pub fetched_utc: DateTime<Utc>,
 }
 
@@ -257,7 +300,8 @@ pub enum HttpMethod {
     Delete,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// HTTP request with secret-redacting `Debug` implementation (`CLI-7`, `SEC-1`, MF-8).
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: HttpMethod,
     pub url: String,
@@ -265,10 +309,76 @@ pub struct HttpRequest {
     pub form_body: Vec<(String, String)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+fn is_sensitive_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "authorization"
+        || lower.contains("token")
+        || lower.contains("cookie")
+        || lower.contains("secret")
+}
+
+fn is_sensitive_field(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "api_key"
+            | "api_secret"
+            | "request_token"
+            | "access_token"
+            | "checksum"
+            | "password"
+            | "totp"
+    )
+}
+
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_headers: Vec<(&str, &str)> = self
+            .headers
+            .iter()
+            .map(|(k, v)| {
+                if is_sensitive_header(k) {
+                    (k.as_str(), "[REDACTED]")
+                } else {
+                    (k.as_str(), v.as_str())
+                }
+            })
+            .collect();
+        let redacted_body: Vec<(&str, &str)> = self
+            .form_body
+            .iter()
+            .map(|(k, v)| {
+                if is_sensitive_field(k) {
+                    (k.as_str(), "[REDACTED]")
+                } else {
+                    (k.as_str(), v.as_str())
+                }
+            })
+            .collect();
+        f.debug_struct("HttpRequest")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &redacted_headers)
+            .field("form_body", &redacted_body)
+            .finish()
+    }
+}
+
+/// HTTP response with body-redacting `Debug` implementation so access tokens never leak into logs (MF-8).
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
     pub body: Vec<u8>,
+}
+
+impl fmt::Debug for HttpResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpResponse")
+            .field("status", &self.status)
+            .field("body_len", &self.body.len())
+            .field("body", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
@@ -291,11 +401,52 @@ pub trait BrokerAdapter: Send + Sync {
     fn kind(&self) -> BrokerAdapterKind;
     fn session_info(&self, now_utc: DateTime<Utc>) -> SessionInfo;
     fn fetch_margins(&self, now_utc: DateTime<Utc>) -> Result<MarginsSnapshot, BrokerError>;
-    fn fetch_orders(&self) -> Result<Vec<BrokerOrderSnapshot>, BrokerError>;
-    fn fetch_trades(&self) -> Result<Vec<BrokerTradeSnapshot>, BrokerError>;
-    fn fetch_positions(&self, now_utc: DateTime<Utc>) -> Result<PositionsSnapshot, BrokerError>;
-    fn fetch_holdings(&self) -> Result<Vec<HoldingSnapshot>, BrokerError>;
+    fn fetch_orders(&self) -> Result<FetchBatch<BrokerOrderSnapshot>, BrokerError>;
+    fn fetch_trades(&self) -> Result<FetchBatch<BrokerTradeSnapshot>, BrokerError>;
+    fn fetch_positions(&self, now_utc: DateTime<Utc>) -> Result<PositionsFetchResult, BrokerError>;
+    fn fetch_holdings(&self) -> Result<FetchBatch<HoldingSnapshot>, BrokerError>;
     fn place_order(&self, req: &PlaceOrderRequest) -> Result<PlaceOrderAck, BrokerError>;
-    fn modify_order(&self, req: &ModifyOrderRequest) -> Result<String, BrokerError>;
-    fn cancel_order(&self, req: &CancelOrderRequest) -> Result<String, BrokerError>;
+    fn modify_order(&self, req: &ModifyOrderRequest) -> Result<OrderMutationAck, BrokerError>;
+    fn cancel_order(&self, req: &CancelOrderRequest) -> Result<OrderMutationAck, BrokerError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_request_and_response_debug_redact_tokens_and_secrets() {
+        let req = HttpRequest {
+            method: HttpMethod::Post,
+            url: "https://api.kite.trade/session/token".into(),
+            headers: vec![
+                ("X-Kite-Version".into(), "3".into()),
+                (
+                    "Authorization".into(),
+                    "token my_key:super_secret_token".into(),
+                ),
+            ],
+            form_body: vec![
+                ("api_key".into(), "my_key".into()),
+                ("request_token".into(), "req_tok_xyz".into()),
+                ("checksum".into(), "deadbeef_checksum".into()),
+                ("exchange".into(), "NSE".into()),
+            ],
+        };
+        let req_dbg = format!("{req:?}");
+        assert!(!req_dbg.contains("super_secret_token"));
+        assert!(!req_dbg.contains("my_key"));
+        assert!(!req_dbg.contains("req_tok_xyz"));
+        assert!(!req_dbg.contains("deadbeef_checksum"));
+        assert!(req_dbg.contains("[REDACTED]"));
+        assert!(req_dbg.contains("NSE"));
+
+        let resp = HttpResponse {
+            status: 200,
+            body: br#"{"status":"success","data":{"access_token":"tok_top_secret"}}"#.to_vec(),
+        };
+        let resp_dbg = format!("{resp:?}");
+        assert!(!resp_dbg.contains("tok_top_secret"));
+        assert!(resp_dbg.contains("[REDACTED]"));
+    }
 }

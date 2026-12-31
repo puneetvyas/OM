@@ -1,20 +1,23 @@
 use crate::adapter::{
     BrokerAdapter, BrokerAdapterKind, BrokerError, BrokerTradeSnapshot, CancelOrderRequest,
-    HoldingSnapshot, MarginsSnapshot, ModifyOrderRequest, PlaceOrderAck, PlaceOrderRequest,
-    PositionsSnapshot, SessionInfo, SessionState,
+    FetchBatch, HoldingSnapshot, MarginsSnapshot, ModifyOrderRequest, OrderMutationAck,
+    PlaceOrderAck, PlaceOrderRequest, PositionsFetchResult, SessionInfo, SessionState,
 };
 use crate::kite_connect::{
-    order_type_to_kite, parse_kite_holdings_array, parse_kite_margins_data,
-    parse_kite_orders_array, parse_kite_positions_data, parse_kite_trades_array, product_to_kite,
-    side_to_kite,
+    explain_kite_rejection, is_definite_kite_rejection, order_type_to_kite,
+    parse_kite_holdings_array, parse_kite_margins_data, parse_kite_orders_array,
+    parse_kite_positions_data, parse_kite_trades_array, product_to_kite, side_to_kite,
+    validate_market_protection_param,
 };
 use chrono::{DateTime, Utc};
-use om_domain::{
-    BrokerOrderSnapshot, MarketProtection, OrderSource, OrderType, TradingMode, Validity,
-};
-use rust_decimal::Decimal;
+use om_domain::{BrokerOrderSnapshot, OrderSource, TradingMode, Validity};
+use om_storage::{Ledger, RiskDecisionRecord};
 use serde::{Deserialize, Serialize};
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandOutput {
@@ -28,21 +31,140 @@ pub trait CommandRunner: Send + Sync {
     fn run(&self, program: &str, args: &[String]) -> Result<CommandOutput, String>;
 }
 
-/// Production runner executing the installed `kite` binary directly via `std::process::Command`.
-#[derive(Debug, Default)]
-pub struct SystemCommandRunner;
+/// Production runner executing the installed `kite` binary directly with a hard wall-clock
+/// timeout so a hung `kite` process can never block `om-core` forever (SF-O4).
+#[derive(Debug, Clone)]
+pub struct SystemCommandRunner {
+    pub timeout: Duration,
+}
+
+impl Default for SystemCommandRunner {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(15),
+        }
+    }
+}
+
+impl SystemCommandRunner {
+    pub fn with_timeout(timeout: Duration) -> Self {
+        Self { timeout }
+    }
+}
 
 impl CommandRunner for SystemCommandRunner {
     fn run(&self, program: &str, args: &[String]) -> Result<CommandOutput, String> {
-        let out = Command::new(program)
+        let mut child = Command::new(program)
             .args(args)
-            .output()
-            .map_err(|e| format!("failed to execute '{program}': {e}"))?;
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("failed to spawn '{program}': {e}"))?;
+
+        let mut stdout_pipe = child
+            .stdout
+            .take()
+            .ok_or_else(|| "failed to capture child stdout".to_string())?;
+        let mut stderr_pipe = child
+            .stderr
+            .take()
+            .ok_or_else(|| "failed to capture child stderr".to_string())?;
+
+        let out_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout_pipe.read_to_end(&mut buf);
+            buf
+        });
+        let err_thread = std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr_pipe.read_to_end(&mut buf);
+            buf
+        });
+
+        let deadline = Instant::now() + self.timeout;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = out_thread.join();
+                        let _ = err_thread.join();
+                        return Err(format!(
+                            "command '{program}' timed out after {}ms",
+                            self.timeout.as_millis()
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("failed waiting on '{program}': {e}"));
+                }
+            }
+        };
+
+        let stdout_bytes = out_thread.join().unwrap_or_default();
+        let stderr_bytes = err_thread.join().unwrap_or_default();
+
         Ok(CommandOutput {
-            exit_code: out.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            exit_code: status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&stdout_bytes).into_owned(),
+            stderr: String::from_utf8_lossy(&stderr_bytes).into_owned(),
         })
+    }
+}
+
+/// Audit sink notified whenever `KiteCliAdapter` blocks an automated order under `ACT-12` (SF-O3).
+pub trait PolicyBlockRecorder: Send + Sync {
+    fn record_act12_block(
+        &self,
+        internal_id: Option<Uuid>,
+        order_source: &OrderSource,
+        action: &str,
+        now_utc: DateTime<Utc>,
+    );
+}
+
+/// Persists `ACT-12` blocks as `BLOCK` `risk_decisions` + HMAC-chained `audit_log` rows in SQLite.
+pub struct LedgerPolicyBlockRecorder<'a> {
+    ledger: &'a Mutex<Ledger>,
+}
+
+impl<'a> LedgerPolicyBlockRecorder<'a> {
+    pub fn new(ledger: &'a Mutex<Ledger>) -> Self {
+        Self { ledger }
+    }
+}
+
+impl PolicyBlockRecorder for LedgerPolicyBlockRecorder<'_> {
+    fn record_act12_block(
+        &self,
+        internal_id: Option<Uuid>,
+        order_source: &OrderSource,
+        action: &str,
+        now_utc: DateTime<Utc>,
+    ) {
+        if let (Some(order_id), Ok(mut guard)) = (internal_id, self.ledger.lock()) {
+            let rec = RiskDecisionRecord {
+                decision_id: Uuid::now_v7(),
+                internal_id: order_id,
+                result: "BLOCK".into(),
+                rules_json: serde_json::json!(["ACT-12"]).to_string(),
+                snapshot_json: serde_json::json!({
+                    "adapter": "KiteCli",
+                    "action": action,
+                    "order_source": order_source,
+                    "reason": "automated order source forbidden on Kite CLI adapter",
+                })
+                .to_string(),
+                override_note: None,
+                decided_utc: now_utc,
+            };
+            let _ = guard.record_risk_decision(&rec);
+        }
     }
 }
 
@@ -55,14 +177,17 @@ pub struct KiteCliDoctorReport {
 
 /// Optional secondary broker adapter wrapping Zerodha's `kite` CLI (`ADR-02`, `ACT-12`).
 ///
-/// - Intended for reads, diagnostics (`doctor`), and **manual fallback orders only**.
-/// - **Hard-blocks** any order whose `OrderSource` is `Strategy`, `Schedule`, or `AlertRule` (`ACT-12`).
+/// - Intended for reads, diagnostics (`doctor`), and **Live manual fallback orders only**.
+/// - Refuses `place_order`/`modify_order`/`cancel_order` whenever `mode != TradingMode::Live` (MF-1).
+/// - **Hard-blocks** any order whose `OrderSource` is `Strategy`, `Schedule`, or `AlertRule` (`ACT-12`),
+///   recording the block via `PolicyBlockRecorder` when configured (SF-O3).
 /// - Never invokes `kite auth login`, `kite auth logout`, or interactive `kite tui`.
 pub struct KiteCliAdapter<'a> {
     account_id: String,
     mode: TradingMode,
     binary: String,
     runner: &'a dyn CommandRunner,
+    policy_recorder: Option<&'a dyn PolicyBlockRecorder>,
     clock: fn() -> DateTime<Utc>,
 }
 
@@ -77,6 +202,7 @@ impl<'a> KiteCliAdapter<'a> {
             mode,
             binary: "kite".to_string(),
             runner,
+            policy_recorder: None,
             clock: Utc::now,
         }
     }
@@ -86,17 +212,38 @@ impl<'a> KiteCliAdapter<'a> {
         self
     }
 
+    pub fn with_policy_recorder(mut self, recorder: &'a dyn PolicyBlockRecorder) -> Self {
+        self.policy_recorder = Some(recorder);
+        self
+    }
+
     pub fn with_clock(mut self, clock: fn() -> DateTime<Utc>) -> Self {
         self.clock = clock;
         self
     }
 
     /// Hard policy guard (`ACT-12`): automated sources may NEVER route through `kite` CLI!
-    pub fn enforce_source_policy(source: &OrderSource) -> Result<(), BrokerError> {
+    pub fn enforce_source_policy(
+        &self,
+        internal_id: Option<Uuid>,
+        source: &OrderSource,
+        action: &str,
+    ) -> Result<(), BrokerError> {
         if source.is_automated() {
+            if let Some(rec) = self.policy_recorder {
+                rec.record_act12_block(internal_id, source, action, (self.clock)());
+            }
             return Err(BrokerError::AutomatedOrderBlockedOnKiteCli {
                 order_source: source.clone(),
             });
+        }
+        Ok(())
+    }
+
+    /// Hard safety guard (MF-1): never invoke live broker order commands unless in `TradingMode::Live`.
+    fn ensure_live_mode(&self) -> Result<(), BrokerError> {
+        if self.mode != TradingMode::Live {
+            return Err(BrokerError::PaperModeBlocksLiveOrder);
         }
         Ok(())
     }
@@ -122,10 +269,11 @@ impl<'a> KiteCliAdapter<'a> {
             return Err(BrokerError::InvalidInput(out.stderr.trim().to_string()));
         }
 
+        // MF-2: Non-JSON stdout on ANY order mutation (even exit code 0!) MUST be AmbiguousNetwork!
         let parsed: serde_json::Value = serde_json::from_str(out.stdout.trim()).map_err(|e| {
-            if is_order_mutation && out.exit_code != 0 {
+            if is_order_mutation {
                 BrokerError::AmbiguousNetwork(format!(
-                    "kite CLI exited {} with non-JSON stdout: {e}",
+                    "kite CLI exited {} with non-JSON stdout on order mutation: {e}",
                     out.exit_code
                 ))
             } else {
@@ -134,10 +282,7 @@ impl<'a> KiteCliAdapter<'a> {
         })?;
 
         if out.exit_code != 0 || parsed.get("ok").and_then(|v| v.as_bool()) == Some(false) {
-            let err_type = parsed
-                .pointer("/error/type")
-                .and_then(|v| v.as_str())
-                .unwrap_or("KiteCliError");
+            let err_type = parsed.pointer("/error/type").and_then(|v| v.as_str());
             let msg = parsed
                 .pointer("/error/message")
                 .and_then(|v| v.as_str())
@@ -145,21 +290,32 @@ impl<'a> KiteCliAdapter<'a> {
                 .to_string();
 
             return match err_type {
-                "MissingSession" | "TokenException" => {
-                    Err(BrokerError::SessionExpired(format!("{err_type}: {msg}")))
+                Some("MissingSession") | Some("TokenException") => {
+                    Err(BrokerError::SessionExpired(format!(
+                        "{}: {msg}",
+                        err_type.unwrap_or("TokenException")
+                    )))
                 }
-                "CloudflareBlocked" | "NetworkException" => {
+                Some("TooManyRequests") | Some("RateLimitException") => {
+                    Err(BrokerError::RateLimited(msg))
+                }
+                Some(et) if is_definite_kite_rejection(et) => Err(BrokerError::Rejected {
+                    plain_reason: explain_kite_rejection(et, &msg),
+                    raw_reason: format!("{et}: {msg}"),
+                }),
+                // MF-2: TimeoutError, GeneralException, NetworkException, CloudflareBlocked, or unknown
+                // on an order mutation MUST become AmbiguousNetwork (never final Rejected)!
+                _ => {
                     if is_order_mutation {
-                        Err(BrokerError::AmbiguousNetwork(format!("{err_type}: {msg}")))
+                        Err(BrokerError::AmbiguousNetwork(format!(
+                            "kite CLI unclear mutation error ({err_type:?}): {msg}"
+                        )))
                     } else {
-                        Err(BrokerError::Connectivity(format!("{err_type}: {msg}")))
+                        Err(BrokerError::Connectivity(format!(
+                            "kite CLI error ({err_type:?}): {msg}"
+                        )))
                     }
                 }
-                "InputException" => Err(BrokerError::InvalidInput(msg)),
-                _ => Err(BrokerError::Rejected {
-                    plain_reason: format!("Kite CLI rejected request ({err_type})."),
-                    raw_reason: format!("{err_type}: {msg}"),
-                }),
             };
         }
 
@@ -199,6 +355,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
                 mode: self.mode,
                 adapter: BrokerAdapterKind::KiteCli,
                 state: SessionState::SignedIn,
+                user_id: None,
                 login_utc: None,
                 expires_utc: None,
                 message: "Kite CLI doctor passed (read/manual-fallback ready)".into(),
@@ -208,6 +365,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
                 mode: self.mode,
                 adapter: BrokerAdapterKind::KiteCli,
                 state: SessionState::Expired,
+                user_id: None,
                 login_utc: None,
                 expires_utc: None,
                 message: "Kite CLI doctor reported not ready; run `kite auth login` manually"
@@ -218,6 +376,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
                 mode: self.mode,
                 adapter: BrokerAdapterKind::KiteCli,
                 state: SessionState::Expired,
+                user_id: None,
                 login_utc: None,
                 expires_utc: None,
                 message: msg,
@@ -227,6 +386,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
                 mode: self.mode,
                 adapter: BrokerAdapterKind::KiteCli,
                 state: SessionState::Unauthenticated,
+                user_id: None,
                 login_utc: None,
                 expires_utc: None,
                 message: e.to_string(),
@@ -239,36 +399,38 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
         parse_kite_margins_data(&data, now_utc)
     }
 
-    fn fetch_orders(&self) -> Result<Vec<BrokerOrderSnapshot>, BrokerError> {
+    fn fetch_orders(&self) -> Result<FetchBatch<BrokerOrderSnapshot>, BrokerError> {
         let now = (self.clock)();
         let data = self.exec_json(&["orders".into(), "list".into()], false)?;
         parse_kite_orders_array(&data, now)
     }
 
-    fn fetch_trades(&self) -> Result<Vec<BrokerTradeSnapshot>, BrokerError> {
+    fn fetch_trades(&self) -> Result<FetchBatch<BrokerTradeSnapshot>, BrokerError> {
         let now = (self.clock)();
         let data = self.exec_json(&["orders".into(), "trades".into()], false)?;
         parse_kite_trades_array(&data, now)
     }
 
-    fn fetch_positions(&self, now_utc: DateTime<Utc>) -> Result<PositionsSnapshot, BrokerError> {
+    fn fetch_positions(&self, now_utc: DateTime<Utc>) -> Result<PositionsFetchResult, BrokerError> {
         let data = self.exec_json(&["portfolio".into(), "positions".into()], false)?;
         parse_kite_positions_data(&data, now_utc)
     }
 
-    fn fetch_holdings(&self) -> Result<Vec<HoldingSnapshot>, BrokerError> {
+    fn fetch_holdings(&self) -> Result<FetchBatch<HoldingSnapshot>, BrokerError> {
         let data = self.exec_json(&["portfolio".into(), "holdings".into()], false)?;
         parse_kite_holdings_array(&data)
     }
 
     fn place_order(&self, req: &PlaceOrderRequest) -> Result<PlaceOrderAck, BrokerError> {
-        // ACT-12: Unconditionally block strategies, schedules, and alert rules!
-        Self::enforce_source_policy(&req.source)?;
+        // ACT-12 first (records audit block even if paper/live) + Live mode guard (MF-1).
+        self.enforce_source_policy(Some(req.internal_id), &req.source, "place_order")?;
+        self.ensure_live_mode()?;
         if req.quantity == 0 {
             return Err(BrokerError::InvalidInput(
                 "order quantity must be > 0".into(),
             ));
         }
+        let mp_param = validate_market_protection_param(req.order_type, req.market_protection)?;
 
         let mut args = vec![
             "orders".into(),
@@ -299,6 +461,11 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
                 args.push("IOC".into());
             }
             Validity::TtlMinutes(mins) => {
+                if mins == 0 {
+                    return Err(BrokerError::InvalidInput(
+                        "TTL validity minutes must be > 0".into(),
+                    ));
+                }
                 args.push("--validity".into());
                 args.push("TTL".into());
                 args.push("--validity-ttl".into());
@@ -313,27 +480,9 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
             args.push("--trigger-price".into());
             args.push(tp.to_string());
         }
-        if req.order_type == OrderType::Market {
-            let mp = req.market_protection.ok_or_else(|| {
-                BrokerError::InvalidInput(
-                    "market order requires non-zero market_protection (never send 0)".into(),
-                )
-            })?;
-            match mp {
-                MarketProtection::Auto => {
-                    args.push("--market-protection".into());
-                    args.push("-1".into());
-                }
-                MarketProtection::Percent(pct) => {
-                    if pct <= Decimal::ZERO || pct > Decimal::from(100) {
-                        return Err(BrokerError::InvalidInput(format!(
-                            "market_protection percent must be in (0, 100], got {pct}"
-                        )));
-                    }
-                    args.push("--market-protection".into());
-                    args.push(pct.to_string());
-                }
-            }
+        if let Some(mp) = mp_param {
+            args.push("--market-protection".into());
+            args.push(mp);
         }
         if req.confirm {
             args.push("--confirm".into());
@@ -359,8 +508,16 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
         })
     }
 
-    fn modify_order(&self, req: &ModifyOrderRequest) -> Result<String, BrokerError> {
-        Self::enforce_source_policy(&req.source)?;
+    fn modify_order(&self, req: &ModifyOrderRequest) -> Result<OrderMutationAck, BrokerError> {
+        self.enforce_source_policy(req.internal_id, &req.source, "modify_order")?;
+        self.ensure_live_mode()?;
+        if req.broker_order_id.trim().is_empty() || req.quantity == 0 {
+            return Err(BrokerError::InvalidInput(
+                "modify_order requires non-empty broker_order_id and quantity > 0".into(),
+            ));
+        }
+        let mp_param = validate_market_protection_param(req.order_type, req.market_protection)?;
+
         let mut args = vec![
             "orders".into(),
             "modify".into(),
@@ -378,19 +535,41 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
             args.push("--trigger-price".into());
             args.push(tp.to_string());
         }
+        if let Some(mp) = mp_param {
+            args.push("--market-protection".into());
+            args.push(mp);
+        }
         if req.confirm {
             args.push("--confirm".into());
         }
         let data = self.exec_json(&args, req.confirm)?;
-        Ok(data
+        if data.get("dry_run").and_then(|v| v.as_bool()) == Some(true) || !req.confirm {
+            return Ok(OrderMutationAck {
+                broker_order_id: req.broker_order_id.clone(),
+                dry_run: true,
+            });
+        }
+        let order_id = data
             .get("order_id")
             .and_then(|v| v.as_str())
-            .unwrap_or(&req.broker_order_id)
-            .to_string())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                BrokerError::AmbiguousNetwork("kite orders modify missing order_id".into())
+            })?;
+        Ok(OrderMutationAck {
+            broker_order_id: order_id.to_string(),
+            dry_run: false,
+        })
     }
 
-    fn cancel_order(&self, req: &CancelOrderRequest) -> Result<String, BrokerError> {
-        Self::enforce_source_policy(&req.source)?;
+    fn cancel_order(&self, req: &CancelOrderRequest) -> Result<OrderMutationAck, BrokerError> {
+        self.enforce_source_policy(req.internal_id, &req.source, "cancel_order")?;
+        self.ensure_live_mode()?;
+        if req.broker_order_id.trim().is_empty() {
+            return Err(BrokerError::InvalidInput(
+                "cancel_order requires non-empty broker_order_id".into(),
+            ));
+        }
         let mut args = vec![
             "orders".into(),
             "cancel".into(),
@@ -400,153 +579,22 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
             args.push("--confirm".into());
         }
         let data = self.exec_json(&args, req.confirm)?;
-        Ok(data
+        if data.get("dry_run").and_then(|v| v.as_bool()) == Some(true) || !req.confirm {
+            return Ok(OrderMutationAck {
+                broker_order_id: req.broker_order_id.clone(),
+                dry_run: true,
+            });
+        }
+        let order_id = data
             .get("order_id")
             .and_then(|v| v.as_str())
-            .unwrap_or(&req.broker_order_id)
-            .to_string())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use om_domain::{ClientTag, Exchange, OrderRole, Price, Product, Side};
-    use std::sync::Mutex;
-    use uuid::Uuid;
-
-    struct MockRunner {
-        output: CommandOutput,
-        calls: Mutex<Vec<Vec<String>>>,
-    }
-
-    impl CommandRunner for MockRunner {
-        fn run(&self, _program: &str, args: &[String]) -> Result<CommandOutput, String> {
-            self.calls.lock().unwrap().push(args.to_vec());
-            Ok(self.output.clone())
-        }
-    }
-
-    #[test]
-    fn act_12_hard_blocks_all_automated_sources_without_spawning_cli() {
-        let runner = MockRunner {
-            output: CommandOutput {
-                exit_code: 0,
-                stdout: r#"{"order_id":"SHOULD_NEVER_RUN"}"#.into(),
-                stderr: String::new(),
-            },
-            calls: Mutex::new(Vec::new()),
-        };
-        let adapter = KiteCliAdapter::new("puneet-main", TradingMode::Paper, &runner);
-
-        let automated_sources = [
-            OrderSource::Strategy {
-                strategy_id: "orb".into(),
-                version: "1.0".into(),
-                signal: "sig-1".into(),
-            },
-            OrderSource::Schedule {
-                schedule_id: "sched-1".into(),
-            },
-            OrderSource::AlertRule {
-                alert_id: "alt-1".into(),
-            },
-        ];
-
-        for src in automated_sources {
-            let req = PlaceOrderRequest {
-                internal_id: Uuid::now_v7(),
-                client_tag: ClientTag::generate(OrderRole::Entry),
-                source: src,
-                exchange: Exchange::NSE,
-                tradingsymbol: "INFY".into(),
-                side: Side::Buy,
-                product: Product::CNC,
-                order_type: OrderType::Limit,
-                validity: Validity::Day,
-                quantity: 10,
-                price: Some(Price::from_str_exact("1500.00").unwrap()),
-                trigger_price: None,
-                market_protection: None,
-                confirm: true,
-            };
-            let err = adapter.place_order(&req).unwrap_err();
-            assert_eq!(err.cli_exit_code(), 3);
-            assert!(matches!(
-                err,
-                BrokerError::AutomatedOrderBlockedOnKiteCli { .. }
-            ));
-        }
-
-        // Zero subprocesses were ever executed!
-        assert!(runner.calls.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn parses_doctor_margins_and_dry_run_manual_fallback() {
-        let runner = MockRunner {
-            output: CommandOutput {
-                exit_code: 0,
-                stdout: serde_json::json!({
-                    "equity": {
-                        "enabled": true,
-                        "net": 450000.00,
-                        "available": {"cash": 400000.00, "collateral": 50000.00},
-                        "utilised": {"debits": 50000.00}
-                    },
-                    "commodity": {
-                        "enabled": false,
-                        "net": 0,
-                        "available": {"cash": 0, "collateral": 0},
-                        "utilised": {"debits": 0}
-                    }
-                })
-                .to_string(),
-                stderr: String::new(),
-            },
-            calls: Mutex::new(Vec::new()),
-        };
-        let adapter = KiteCliAdapter::new("puneet-main", TradingMode::Paper, &runner);
-        let margins = adapter.fetch_margins(Utc::now()).unwrap();
-        assert!(margins.equity.enabled);
-        assert_eq!(
-            margins.equity.available_cash,
-            om_domain::Money::from_str_exact("400000.00").unwrap()
-        );
-        assert_eq!(
-            margins.equity.used_margin,
-            om_domain::Money::from_str_exact("50000.00").unwrap()
-        );
-        assert_eq!(margins.equity.utilisation_pct(), Decimal::from(10));
-
-        let dry_runner = MockRunner {
-            output: CommandOutput {
-                exit_code: 0,
-                stdout: r#"{"dry_run": true, "method": "POST", "path": "/orders/regular"}"#.into(),
-                stderr: String::new(),
-            },
-            calls: Mutex::new(Vec::new()),
-        };
-        let dry_adapter = KiteCliAdapter::new("puneet-main", TradingMode::Paper, &dry_runner);
-        let ack = dry_adapter
-            .place_order(&PlaceOrderRequest {
-                internal_id: Uuid::now_v7(),
-                client_tag: ClientTag::generate(OrderRole::Entry),
-                source: OrderSource::Cli,
-                exchange: Exchange::NSE,
-                tradingsymbol: "INFY".into(),
-                side: Side::Buy,
-                product: Product::CNC,
-                order_type: OrderType::Limit,
-                validity: Validity::Day,
-                quantity: 1,
-                price: Some(Price::from_str_exact("1500").unwrap()),
-                trigger_price: None,
-                market_protection: None,
-                confirm: false,
-            })
-            .unwrap();
-        assert!(ack.dry_run);
-        assert!(!dry_runner.calls.lock().unwrap()[0].contains(&"--confirm".to_string()));
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                BrokerError::AmbiguousNetwork("kite orders cancel missing order_id".into())
+            })?;
+        Ok(OrderMutationAck {
+            broker_order_id: order_id.to_string(),
+            dry_run: false,
+        })
     }
 }

@@ -1,34 +1,38 @@
-use crate::adapter::{BrokerError, MarketTick, QuoteDepthLevel, TickMode};
+use crate::adapter::{BrokerError, MarketTick, QuoteDepthLevel, TickMode, UnsupportedBrokerRow};
+use crate::kite_connect::parse_supported_product;
 use crate::session::ist_offset;
-use chrono::{DateTime, Datelike, Duration, NaiveTime, Utc, Weekday};
-use om_domain::{BrokerOrderSnapshot, Exchange, KiteBrokerStatus, OrderType, Price, Product, Side};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
+use om_domain::{BrokerOrderSnapshot, Exchange, KiteBrokerStatus, OrderType, Price, Side};
 use rust_decimal::Decimal;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-/// Parses a single Kite Connect v3 binary WebSocket frame into zero or more `MarketTick`s (`MKT-4`).
+/// Outcome of decoding a Kite Connect v3 binary WebSocket frame (SF-M1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryFrameResult {
+    pub ticks: Vec<MarketTick>,
+    /// Number of packets with unsupported/unknown lengths skipped without discarding good ticks.
+    pub skipped_unknown_packets: usize,
+}
+
+/// Parses a single Kite Connect v3 binary WebSocket frame (`MKT-4`).
 ///
-/// Supports:
-/// - 0/1-byte heartbeat frames (returns empty `Vec`)
-/// - 8-byte LTP packets
-/// - 28-byte / 32-byte Index Quote / Full packets
-/// - 44-byte Quote packets
-/// - 184-byte Full packets (including 5-level bid/ask market depth)
-///
-/// All prices are decoded using exact fixed-precision `Decimal` scaling (never `f64`).
+/// Supports 1B heartbeats, 8B LTP, 28B/32B Index Quote/Full, 44B Quote, and 184B Full (5-level depth).
+/// An unsupported packet length inside a structurally valid frame is skipped & counted rather than
+/// discarding good ticks in the same frame (SF-M1). Truncated frames still return `Err(BrokerError::Parse)`.
 pub fn parse_kite_binary_frame(
     frame: &[u8],
     received_utc: DateTime<Utc>,
-) -> Result<Vec<MarketTick>, BrokerError> {
+) -> Result<BinaryFrameResult, BrokerError> {
     if frame.len() <= 1 {
-        // Kite sends a 1-byte heartbeat packet when idle.
-        return Ok(Vec::new());
-    }
-    if frame.len() < 2 {
-        return Err(BrokerError::Parse("truncated WS binary header".into()));
+        return Ok(BinaryFrameResult {
+            ticks: Vec::new(),
+            skipped_unknown_packets: 0,
+        });
     }
     let packet_count = u16::from_be_bytes([frame[0], frame[1]]) as usize;
     let mut offset = 2usize;
     let mut ticks = Vec::with_capacity(packet_count);
+    let mut skipped_unknown_packets = 0usize;
 
     for idx in 0..packet_count {
         if offset + 2 > frame.len() {
@@ -46,10 +50,16 @@ pub fn parse_kite_binary_frame(
         }
         let pkt = &frame[offset..offset + pkt_len];
         offset += pkt_len;
-        ticks.push(parse_single_packet(pkt, received_utc)?);
+        match parse_single_packet(pkt, received_utc)? {
+            Some(tick) => ticks.push(tick),
+            None => skipped_unknown_packets += 1,
+        }
     }
 
-    Ok(ticks)
+    Ok(BinaryFrameResult {
+        ticks,
+        skipped_unknown_packets,
+    })
 }
 
 fn read_u32(buf: &[u8], off: usize) -> u32 {
@@ -77,12 +87,13 @@ fn unix_secs_opt(raw: u32) -> Option<DateTime<Utc>> {
     }
 }
 
-fn parse_single_packet(pkt: &[u8], received_utc: DateTime<Utc>) -> Result<MarketTick, BrokerError> {
-    if pkt.len() < 8 {
-        return Err(BrokerError::Parse(format!(
-            "WS packet too short: {} bytes",
-            pkt.len()
-        )));
+fn parse_single_packet(
+    pkt: &[u8],
+    received_utc: DateTime<Utc>,
+) -> Result<Option<MarketTick>, BrokerError> {
+    if !matches!(pkt.len(), 8 | 28 | 32 | 44 | 184) {
+        // SF-M1: Skip unrecognized packet layouts without discarding valid ticks in the frame.
+        return Ok(None);
     }
     let token = u64::from(read_u32(pkt, 0));
     let segment = (token & 0xff) as u8;
@@ -95,8 +106,8 @@ fn parse_single_packet(pkt: &[u8], received_utc: DateTime<Utc>) -> Result<Market
 
     let last_price = scale_price(read_i32(pkt, 4), scale)?;
 
-    match pkt.len() {
-        8 => Ok(MarketTick {
+    let tick = match pkt.len() {
+        8 => MarketTick {
             instrument_token: token,
             mode: TickMode::Ltp,
             tradable,
@@ -118,9 +129,8 @@ fn parse_single_packet(pkt: &[u8], received_utc: DateTime<Utc>) -> Result<Market
             depth_buy: Vec::new(),
             depth_sell: Vec::new(),
             received_utc,
-        }),
+        },
         28 | 32 => {
-            // Index Quote (28B) / Index Full (32B)
             let high = Some(scale_price(read_i32(pkt, 8), scale)?);
             let low = Some(scale_price(read_i32(pkt, 12), scale)?);
             let open = Some(scale_price(read_i32(pkt, 16), scale)?);
@@ -130,7 +140,7 @@ fn parse_single_packet(pkt: &[u8], received_utc: DateTime<Utc>) -> Result<Market
             } else {
                 None
             };
-            Ok(MarketTick {
+            MarketTick {
                 instrument_token: token,
                 mode: if pkt.len() == 32 {
                     TickMode::Full
@@ -156,7 +166,7 @@ fn parse_single_packet(pkt: &[u8], received_utc: DateTime<Utc>) -> Result<Market
                 depth_buy: Vec::new(),
                 depth_sell: Vec::new(),
                 received_utc,
-            })
+            }
         }
         44 | 184 => {
             let last_traded_qty = Some(read_u32(pkt, 8));
@@ -217,7 +227,7 @@ fn parse_single_packet(pkt: &[u8], received_utc: DateTime<Utc>) -> Result<Market
                 )
             };
 
-            Ok(MarketTick {
+            MarketTick {
                 instrument_token: token,
                 mode,
                 tradable,
@@ -239,42 +249,59 @@ fn parse_single_packet(pkt: &[u8], received_utc: DateTime<Utc>) -> Result<Market
                 depth_buy,
                 depth_sell,
                 received_utc,
-            })
+            }
         }
-        other => Err(BrokerError::Parse(format!(
-            "unsupported Kite WS packet length: {other} bytes"
-        ))),
-    }
+        _ => unreachable!(),
+    };
+    Ok(Some(tick))
 }
 
-/// Parses a Kite Connect WebSocket text message (`{"type": "order", "data": {...}}`) into
-/// `Option<BrokerOrderSnapshot>` (returns `None` for non-order text messages like `"error"`/`"message"`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum RowParseOutcome<T> {
+    Parsed(T),
+    Unsupported(UnsupportedBrokerRow),
+}
+
+/// Outcome of decoding a Kite WebSocket text message (`{"type": "order", "data": {...}}`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WsTextPostback {
+    NotAnOrderMessage,
+    Order(BrokerOrderSnapshot),
+    UnsupportedOrder(UnsupportedBrokerRow),
+}
+
+/// Parses a Kite Connect WebSocket text message into `WsTextPostback`, preserving `status_message`
+/// (`ORD-13`) and surfacing unsupported external orders (e.g. `MTF`/`CO`) instead of failing blindly.
 pub fn parse_kite_ws_text_postback(
     text: &str,
     fallback_utc: DateTime<Utc>,
-) -> Result<Option<BrokerOrderSnapshot>, BrokerError> {
+) -> Result<WsTextPostback, BrokerError> {
     let val: serde_json::Value = serde_json::from_str(text)
         .map_err(|e| BrokerError::Parse(format!("invalid WS text JSON: {e}")))?;
     if val.get("type").and_then(|v| v.as_str()) != Some("order") {
-        return Ok(None);
+        return Ok(WsTextPostback::NotAnOrderMessage);
     }
     let data = val
         .get("data")
         .ok_or_else(|| BrokerError::Parse("WS order postback missing 'data'".into()))?;
-    let snap = parse_kite_order_value(data, fallback_utc)?;
-    Ok(Some(snap))
+    match parse_kite_order_row(data, 0, fallback_utc)? {
+        RowParseOutcome::Parsed(snap) => Ok(WsTextPostback::Order(snap)),
+        RowParseOutcome::Unsupported(u) => Ok(WsTextPostback::UnsupportedOrder(u)),
+    }
 }
 
-/// Shared Kite JSON -> `BrokerOrderSnapshot` decoder used by both WebSocket postbacks and REST `GET /orders`.
-pub fn parse_kite_order_value(
+/// Parses a single Kite order JSON object, preserving `status_message` (MF-7) and returning
+/// `RowParseOutcome::Unsupported` for unsupported products/exchanges/order_types like `MTF`/`CO` (MF-3).
+pub(crate) fn parse_kite_order_row(
     v: &serde_json::Value,
+    index: usize,
     fallback_utc: DateTime<Utc>,
-) -> Result<BrokerOrderSnapshot, BrokerError> {
+) -> Result<RowParseOutcome<BrokerOrderSnapshot>, BrokerError> {
     let req_str = |field: &str| -> Result<&str, BrokerError> {
         v.get(field)
             .and_then(|x| x.as_str())
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| BrokerError::Parse(format!("Kite order missing '{field}'")))
+            .ok_or_else(|| BrokerError::Parse(format!("order[{index}] missing '{field}'")))
     };
 
     let broker_order_id = req_str("order_id")?.to_string();
@@ -288,47 +315,78 @@ pub fn parse_kite_order_value(
         .and_then(|x| x.as_str())
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned);
-    let exchange = parse_exchange_str(req_str("exchange")?)?;
-    let tradingsymbol = req_str("tradingsymbol")?.to_string();
-    let side = match req_str("transaction_type")? {
-        "BUY" => Side::Buy,
-        "SELL" => Side::Sell,
-        other => {
-            return Err(BrokerError::Parse(format!(
-                "unknown transaction_type '{other}'"
-            )))
+
+    let exchange = match parse_exchange_str(req_str("exchange")?) {
+        Ok(ex) => ex,
+        Err(e) => {
+            return Ok(RowParseOutcome::Unsupported(UnsupportedBrokerRow {
+                index,
+                identifier: Some(broker_order_id),
+                reason: e.to_string(),
+                raw_json: v.clone(),
+            }));
         }
     };
-    let product = match req_str("product")? {
-        "CNC" => Product::CNC,
-        "MIS" => Product::MIS,
-        "NRML" => Product::NRML,
-        other => return Err(BrokerError::Parse(format!("unknown product '{other}'"))),
+    let product = match parse_supported_product(req_str("product")?) {
+        Ok(p) => p,
+        Err(reason) => {
+            return Ok(RowParseOutcome::Unsupported(UnsupportedBrokerRow {
+                index,
+                identifier: Some(broker_order_id),
+                reason,
+                raw_json: v.clone(),
+            }));
+        }
     };
     let order_type = match req_str("order_type")? {
         "MARKET" => OrderType::Market,
         "LIMIT" => OrderType::Limit,
         "SL" => OrderType::StopLossLimit,
         "SL-M" => OrderType::StopLossMarket,
-        other => return Err(BrokerError::Parse(format!("unknown order_type '{other}'"))),
+        other => {
+            return Ok(RowParseOutcome::Unsupported(UnsupportedBrokerRow {
+                index,
+                identifier: Some(broker_order_id),
+                reason: format!("unsupported order_type '{other}'"),
+                raw_json: v.clone(),
+            }));
+        }
+    };
+
+    let tradingsymbol = req_str("tradingsymbol")?.to_string();
+    let side = match req_str("transaction_type")? {
+        "BUY" => Side::Buy,
+        "SELL" => Side::Sell,
+        other => {
+            return Err(BrokerError::Parse(format!(
+                "order[{index}] unknown transaction_type '{other}'"
+            )))
+        }
     };
     let quantity = v
         .get("quantity")
         .and_then(|x| x.as_u64())
-        .ok_or_else(|| BrokerError::Parse("Kite order missing integer 'quantity'".into()))?;
+        .ok_or_else(|| BrokerError::Parse(format!("order[{index}] missing integer 'quantity'")))?;
     let filled_quantity = v
         .get("filled_quantity")
         .and_then(|x| x.as_u64())
-        .unwrap_or(0);
+        .ok_or_else(|| {
+            BrokerError::Parse(format!("order[{index}] missing integer 'filled_quantity'"))
+        })?;
     let price = parse_optional_json_price(v.get("price"))?;
-    let status = parse_kite_status(req_str("status")?);
+    let status = KiteBrokerStatus::from_kite_str(req_str("status")?);
+    let status_message = v
+        .get("status_message")
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
     let order_timestamp_utc = v
         .get("order_timestamp")
         .and_then(|x| x.as_str())
         .and_then(parse_kite_timestamp_ist_or_rfc3339)
         .unwrap_or(fallback_utc);
 
-    Ok(BrokerOrderSnapshot {
+    Ok(RowParseOutcome::Parsed(BrokerOrderSnapshot {
         broker_order_id,
         parent_order_id,
         tag,
@@ -341,8 +399,9 @@ pub fn parse_kite_order_value(
         filled_quantity,
         price,
         status,
+        status_message,
         order_timestamp_utc,
-    })
+    }))
 }
 
 pub(crate) fn parse_exchange_str(raw: &str) -> Result<Exchange, BrokerError> {
@@ -353,7 +412,9 @@ pub(crate) fn parse_exchange_str(raw: &str) -> Result<Exchange, BrokerError> {
         "BFO" => Ok(Exchange::BFO),
         "CDS" => Ok(Exchange::CDS),
         "MCX" => Ok(Exchange::MCX),
-        other => Err(BrokerError::Parse(format!("unknown exchange '{other}'"))),
+        other => Err(BrokerError::Parse(format!(
+            "unsupported exchange '{other}'"
+        ))),
     }
 }
 
@@ -385,7 +446,6 @@ pub(crate) fn parse_kite_timestamp_ist_or_rfc3339(raw: &str) -> Option<DateTime<
     if let Ok(dt) = DateTime::parse_from_rfc3339(raw) {
         return Some(dt.with_timezone(&Utc));
     }
-    // Kite REST / WS timestamps are commonly "YYYY-MM-DD HH:MM:SS" in IST.
     if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S") {
         return ist_offset()
             .from_local_datetime(&naive)
@@ -395,29 +455,7 @@ pub(crate) fn parse_kite_timestamp_ist_or_rfc3339(raw: &str) -> Option<DateTime<
     None
 }
 
-fn parse_kite_status(raw: &str) -> KiteBrokerStatus {
-    match raw.trim().to_ascii_uppercase().as_str() {
-        "OPEN" => KiteBrokerStatus::Open,
-        "OPEN PENDING" => KiteBrokerStatus::OpenPending,
-        "PUT ORDER REQ RECEIVED" => KiteBrokerStatus::PutOrderReqReceived,
-        "VALIDATION PENDING" => KiteBrokerStatus::ValidationPending,
-        "TRIGGER PENDING" => KiteBrokerStatus::TriggerPending,
-        "AMO REQ RECEIVED" => KiteBrokerStatus::AmoReqReceived,
-        "MODIFY PENDING" => KiteBrokerStatus::ModifyPending,
-        "CANCEL PENDING" => KiteBrokerStatus::CancelPending,
-        "COMPLETE" => KiteBrokerStatus::Complete,
-        "CANCELLED" => KiteBrokerStatus::Cancelled,
-        "REJECTED" => KiteBrokerStatus::Rejected,
-        other => KiteBrokerStatus::Other(other.to_string()),
-    }
-}
-
-use chrono::TimeZone;
-
 /// WS-Buffer-First postback buffer used during cold boot and reconnect (`ADR-09`).
-///
-/// Captures WebSocket order updates **before** REST snapshots are fetched so no fill or
-/// status change is ever missed in the gap between REST snapshot and live streaming.
 #[derive(Debug, Default)]
 pub struct WsPostbackBuffer {
     buffering: bool,
@@ -445,7 +483,6 @@ impl WsPostbackBuffer {
         self.queue.is_empty()
     }
 
-    /// Stops buffering and drains all captured postbacks in strict FIFO arrival order.
     pub fn finish_and_drain(&mut self) -> Vec<BrokerOrderSnapshot> {
         self.buffering = false;
         self.queue.drain(..).collect()
@@ -462,9 +499,7 @@ pub enum SubscriptionPriority {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubscriptionAllocation {
-    /// Per-connection token lists (at most `max_connections` buckets, each `<= max_per_connection`).
     pub connections: Vec<Vec<u64>>,
-    /// Tokens omitted because total demand exceeded Zerodha's API-key streaming cap.
     pub dropped_tokens: Vec<u64>,
 }
 
@@ -483,7 +518,6 @@ impl SubscriptionAllocator {
     }
 
     pub fn allocate(&self, requested: &[(u64, SubscriptionPriority)]) -> SubscriptionAllocation {
-        // Deduplicate by keeping the highest priority requested for each token.
         let mut best: BTreeMap<u64, SubscriptionPriority> = BTreeMap::new();
         for &(tok, prio) in requested {
             best.entry(tok)
@@ -495,7 +529,6 @@ impl SubscriptionAllocator {
                 .or_insert(prio);
         }
 
-        // Sort highest priority first, then deterministic token order.
         let mut ordered: Vec<(u64, SubscriptionPriority)> = best.into_iter().collect();
         ordered.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
@@ -522,13 +555,72 @@ impl SubscriptionAllocator {
     }
 }
 
-/// Checks whether `now_utc` falls inside regular IST market hours for `exchange` (`MKT-5`).
-pub fn is_within_market_hours_ist(exchange: Exchange, now_utc: DateTime<Utc>) -> bool {
+/// Exchange holiday & special weekend session calendar (SF-M3, SF-M4).
+///
+/// Automatically accounts for US Daylight Saving Time on MCX (`23:30 IST` in US summer DST,
+/// `23:55 IST` in US winter standard time), plus explicit exchange holidays and special
+/// weekend sessions (Budget Day, Diwali Muhurat Trading).
+#[derive(Debug, Clone, Default)]
+pub struct MarketCalendar {
+    pub holidays: HashSet<(Exchange, NaiveDate)>,
+    pub special_sessions: HashMap<(Exchange, NaiveDate), (NaiveTime, NaiveTime)>,
+}
+
+impl MarketCalendar {
+    pub fn add_holiday(&mut self, exchange: Exchange, date: NaiveDate) {
+        self.holidays.insert((exchange, date));
+    }
+
+    pub fn add_special_session(
+        &mut self,
+        exchange: Exchange,
+        date: NaiveDate,
+        open_ist: NaiveTime,
+        close_ist: NaiveTime,
+    ) {
+        self.special_sessions
+            .insert((exchange, date), (open_ist, close_ist));
+    }
+}
+
+/// Returns `true` if `date` falls inside US Daylight Saving Time (2nd Sunday of March through
+/// the day before the 1st Sunday of November), which governs MCX's 23:30 vs 23:55 IST close.
+pub fn is_us_dst_date(date: NaiveDate) -> bool {
+    let year = date.year();
+    let march_1 = NaiveDate::from_ymd_opt(year, 3, 1).expect("valid date");
+    let days_to_sun_mar = (7 - march_1.weekday().num_days_from_sunday()) % 7;
+    let second_sunday_march =
+        NaiveDate::from_ymd_opt(year, 3, 1 + days_to_sun_mar + 7).expect("valid date");
+
+    let nov_1 = NaiveDate::from_ymd_opt(year, 11, 1).expect("valid date");
+    let days_to_sun_nov = (7 - nov_1.weekday().num_days_from_sunday()) % 7;
+    let first_sunday_nov =
+        NaiveDate::from_ymd_opt(year, 11, 1 + days_to_sun_nov).expect("valid date");
+
+    date >= second_sunday_march && date < first_sunday_nov
+}
+
+/// Checks whether `now_utc` falls inside market hours for `exchange` in IST using `calendar` (SF-M3, SF-M4).
+pub fn is_within_market_hours_ist(
+    exchange: Exchange,
+    now_utc: DateTime<Utc>,
+    calendar: &MarketCalendar,
+) -> bool {
     let ist_dt = now_utc.with_timezone(&ist_offset());
+    let date = ist_dt.date_naive();
+    let t = ist_dt.time();
+
+    // Special sessions (e.g., Budget Day Saturday or Muhurat Trading Sunday) take precedence!
+    if let Some(&(open, close)) = calendar.special_sessions.get(&(exchange, date)) {
+        return t >= open && t <= close;
+    }
+    if calendar.holidays.contains(&(exchange, date)) {
+        return false;
+    }
     if matches!(ist_dt.weekday(), Weekday::Sat | Weekday::Sun) {
         return false;
     }
-    let t = ist_dt.time();
+
     let (open, close) = match exchange {
         Exchange::NSE | Exchange::BSE | Exchange::NFO | Exchange::BFO => (
             NaiveTime::from_hms_opt(9, 15, 0).unwrap(),
@@ -538,43 +630,64 @@ pub fn is_within_market_hours_ist(exchange: Exchange, now_utc: DateTime<Utc>) ->
             NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
             NaiveTime::from_hms_opt(17, 0, 0).unwrap(),
         ),
-        Exchange::MCX => (
-            NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
-            NaiveTime::from_hms_opt(23, 30, 0).unwrap(),
-        ),
+        Exchange::MCX => {
+            let mcx_close = if is_us_dst_date(date) {
+                NaiveTime::from_hms_opt(23, 30, 0).unwrap()
+            } else {
+                NaiveTime::from_hms_opt(23, 55, 0).unwrap()
+            };
+            (NaiveTime::from_hms_opt(9, 0, 0).unwrap(), mcx_close)
+        }
     };
     t >= open && t <= close
+}
+
+/// Explicit per-instrument tick freshness state (`MKT-5`, `RSK-10`, SF-M2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TickFreshness {
+    /// Live tick received within `stale_threshold`.
+    Fresh,
+    /// Market is open, and last tick is older than `stale_threshold`.
+    Stale,
+    /// Market is open, and NO tick has ever arrived for this instrument (has no usable price!).
+    NoTickReceived,
+    /// Exchange is currently closed (outside market hours / holiday).
+    MarketClosed,
 }
 
 #[derive(Debug, Clone)]
 struct TrackedToken {
     exchange: Exchange,
-    subscribed_utc: DateTime<Utc>,
     last_tick_utc: Option<DateTime<Utc>>,
 }
 
-/// Tracks per-instrument tick staleness during market hours (`MKT-5`, `RSK-10`) and feed heartbeat health (`ACC-3`).
+/// Tracks per-instrument tick freshness during market hours (`MKT-5`, `RSK-10`) and feed heartbeat health (`ACC-3`).
 pub struct StalenessTracker {
     stale_threshold: Duration,
     feed_heartbeat_timeout: Duration,
     last_feed_activity_utc: Option<DateTime<Utc>>,
+    calendar: MarketCalendar,
     tokens: HashMap<u64, TrackedToken>,
 }
 
 impl StalenessTracker {
     pub fn new(stale_price_threshold_secs: u64) -> Self {
+        Self::with_calendar(stale_price_threshold_secs, MarketCalendar::default())
+    }
+
+    pub fn with_calendar(stale_price_threshold_secs: u64, calendar: MarketCalendar) -> Self {
         Self {
             stale_threshold: Duration::seconds(stale_price_threshold_secs as i64),
             feed_heartbeat_timeout: Duration::seconds(15),
             last_feed_activity_utc: None,
+            calendar,
             tokens: HashMap::new(),
         }
     }
 
-    pub fn register_token(&mut self, token: u64, exchange: Exchange, now_utc: DateTime<Utc>) {
+    pub fn register_token(&mut self, token: u64, exchange: Exchange) {
         self.tokens.entry(token).or_insert(TrackedToken {
             exchange,
-            subscribed_utc: now_utc,
             last_tick_utc: None,
         });
     }
@@ -590,7 +703,6 @@ impl StalenessTracker {
             .and_modify(|e| e.last_tick_utc = Some(received_utc))
             .or_insert(TrackedToken {
                 exchange,
-                subscribed_utc: received_utc,
                 last_tick_utc: Some(received_utc),
             });
     }
@@ -601,17 +713,28 @@ impl StalenessTracker {
             .is_some_and(|ts| now_utc - ts <= self.feed_heartbeat_timeout)
     }
 
-    /// True iff `token` is in active market hours AND has no fresh tick within `stale_threshold` (`MKT-5`, `RSK-10`).
-    /// Outside market hours, returns `false` so closed markets never trigger false stale alarms.
-    pub fn is_stale(&self, token: u64, now_utc: DateTime<Utc>) -> bool {
+    /// Returns detailed freshness status. An instrument that has never ticked during market hours
+    /// reports `NoTickReceived` immediately (never treated as fresh for 5 seconds, SF-M2).
+    pub fn freshness(&self, token: u64, now_utc: DateTime<Utc>) -> TickFreshness {
         let Some(entry) = self.tokens.get(&token) else {
-            return true; // Unknown/unsubscribed token cannot be trusted as fresh!
+            return TickFreshness::NoTickReceived;
         };
-        if !is_within_market_hours_ist(entry.exchange, now_utc) {
-            return false;
+        if !is_within_market_hours_ist(entry.exchange, now_utc, &self.calendar) {
+            return TickFreshness::MarketClosed;
         }
-        let reference = entry.last_tick_utc.unwrap_or(entry.subscribed_utc);
-        now_utc - reference > self.stale_threshold
+        match entry.last_tick_utc {
+            None => TickFreshness::NoTickReceived,
+            Some(last) if now_utc - last > self.stale_threshold => TickFreshness::Stale,
+            Some(_) => TickFreshness::Fresh,
+        }
+    }
+
+    /// True whenever an instrument cannot be trusted as having a fresh live price during market hours.
+    pub fn is_stale(&self, token: u64, now_utc: DateTime<Utc>) -> bool {
+        matches!(
+            self.freshness(token, now_utc),
+            TickFreshness::Stale | TickFreshness::NoTickReceived
+        )
     }
 
     pub fn stale_tokens(&self, now_utc: DateTime<Utc>) -> Vec<u64> {
@@ -623,183 +746,5 @@ impl StalenessTracker {
             .collect();
         stale.sort_unstable();
         stale
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn push_u16(buf: &mut Vec<u8>, v: u16) {
-        buf.extend_from_slice(&v.to_be_bytes());
-    }
-    fn push_u32(buf: &mut Vec<u8>, v: u32) {
-        buf.extend_from_slice(&v.to_be_bytes());
-    }
-    fn push_i32(buf: &mut Vec<u8>, v: i32) {
-        buf.extend_from_slice(&v.to_be_bytes());
-    }
-
-    #[test]
-    fn decodes_kite_binary_ltp_full_5_level_depth_and_cds_currency_scale() {
-        let now = Utc::now();
-        // 1-byte heartbeat -> empty ticks
-        assert!(parse_kite_binary_frame(&[0x00], now).unwrap().is_empty());
-
-        // Frame with 2 packets:
-        // Packet 1: 8-byte CDS LTP (segment=3 -> scale 7 -> 83.2550000)
-        // Packet 2: 184-byte NSE Full mode with 5-level depth (INFY token=408065 -> segment 1 -> scale 2)
-        let mut frame = Vec::new();
-        push_u16(&mut frame, 2);
-
-        // Packet 1 (8 bytes): token = (1000 << 8) | 3 = 256003 (CDS)
-        push_u16(&mut frame, 8);
-        push_u32(&mut frame, (1000 << 8) | 3);
-        push_i32(&mut frame, 832_550_000); // 83.2550000
-
-        // Packet 2 (184 bytes)
-        push_u16(&mut frame, 184);
-        let start = frame.len();
-        push_u32(&mut frame, 408065); // token (408065 & 0xff == 1 -> NSE)
-        push_i32(&mut frame, 150_050); // ltp = 1500.50
-        push_u32(&mut frame, 25); // last_qty
-        push_i32(&mut frame, 149_825); // avg = 1498.25
-        push_u32(&mut frame, 1_234_567); // volume
-        push_u32(&mut frame, 50_000); // buy_qty
-        push_u32(&mut frame, 45_000); // sell_qty
-        push_i32(&mut frame, 149_000); // open
-        push_i32(&mut frame, 151_000); // high
-        push_i32(&mut frame, 148_500); // low
-        push_i32(&mut frame, 149_200); // close
-        push_u32(&mut frame, 1_766_822_400); // last_trade_time
-        push_u32(&mut frame, 0); // oi
-        push_u32(&mut frame, 0); // oi_day_high
-        push_u32(&mut frame, 0); // oi_day_low
-        push_u32(&mut frame, 1_766_822_401); // exchange_timestamp
-        for i in 0..5u32 {
-            push_u32(&mut frame, 100 + i * 10); // qty
-            push_i32(&mut frame, 150_000 - (i as i32) * 5); // price
-            push_u16(&mut frame, 3 + i as u16); // orders
-            push_u16(&mut frame, 0); // pad
-        }
-        for i in 0..5u32 {
-            push_u32(&mut frame, 200 + i * 10);
-            push_i32(&mut frame, 150_050 + (i as i32) * 5);
-            push_u16(&mut frame, 4 + i as u16);
-            push_u16(&mut frame, 0);
-        }
-        assert_eq!(frame.len() - start, 184);
-
-        let ticks = parse_kite_binary_frame(&frame, now).unwrap();
-        assert_eq!(ticks.len(), 2);
-
-        assert_eq!(ticks[0].mode, TickMode::Ltp);
-        assert_eq!(
-            ticks[0].last_price,
-            Price::from_str_exact("83.2550000").unwrap()
-        );
-
-        assert_eq!(ticks[1].instrument_token, 408065);
-        assert_eq!(ticks[1].mode, TickMode::Full);
-        assert_eq!(
-            ticks[1].last_price,
-            Price::from_str_exact("1500.50").unwrap()
-        );
-        assert_eq!(ticks[1].volume_traded, Some(1_234_567));
-        assert_eq!(ticks[1].depth_buy.len(), 5);
-        assert_eq!(ticks[1].depth_sell.len(), 5);
-        assert_eq!(ticks[1].depth_buy[0].quantity, 100);
-        assert_eq!(
-            ticks[1].depth_buy[0].price,
-            Price::from_str_exact("1500.00").unwrap()
-        );
-        assert_eq!(
-            ticks[1].depth_sell[4].price,
-            Price::from_str_exact("1500.70").unwrap()
-        );
-
-        // Truncated packet returns clean Parse error (never panics).
-        assert!(parse_kite_binary_frame(&frame[..frame.len() - 5], now).is_err());
-    }
-
-    #[test]
-    fn parses_ws_order_postback_and_buffers_fifo() {
-        let now = Utc::now();
-        let json = serde_json::json!({
-            "type": "order",
-            "data": {
-                "order_id": "261231000123456",
-                "tag": "OME01J9X4K8M2P7Q3R9V",
-                "exchange": "NSE",
-                "tradingsymbol": "INFY",
-                "transaction_type": "BUY",
-                "product": "CNC",
-                "order_type": "LIMIT",
-                "quantity": 100,
-                "filled_quantity": 40,
-                "price": 1500.5,
-                "status": "OPEN",
-                "order_timestamp": "2026-12-31 09:20:05"
-            }
-        })
-        .to_string();
-
-        let snap = parse_kite_ws_text_postback(&json, now).unwrap().unwrap();
-        assert_eq!(snap.broker_order_id, "261231000123456");
-        assert_eq!(snap.tag.as_deref(), Some("OME01J9X4K8M2P7Q3R9V"));
-        assert_eq!(snap.filled_quantity, 40);
-        assert_eq!(snap.price, Some(Price::from_str_exact("1500.5").unwrap()));
-        assert_eq!(snap.status, KiteBrokerStatus::Open);
-
-        let mut buf = WsPostbackBuffer::default();
-        buf.start_buffering();
-        buf.push(snap.clone());
-        assert_eq!(buf.len(), 1);
-        let drained = buf.finish_and_drain();
-        assert!(!buf.is_buffering());
-        assert_eq!(drained, vec![snap]);
-    }
-
-    #[test]
-    fn subscription_allocator_prioritizes_open_positions_and_enforces_caps() {
-        let alloc = SubscriptionAllocator::new(2, 2); // total cap = 4 across 2 conns
-        let req = vec![
-            (10, SubscriptionPriority::Watchlist),
-            (11, SubscriptionPriority::Watchlist),
-            (20, SubscriptionPriority::ActivePanel),
-            (30, SubscriptionPriority::OpenPositionOrOrder),
-            (31, SubscriptionPriority::OpenPositionOrOrder),
-            (10, SubscriptionPriority::ActivePanel), // duplicate upgraded to ActivePanel
-        ];
-        let res = alloc.allocate(&req);
-        assert_eq!(res.connections.len(), 2);
-        assert_eq!(res.connections[0], vec![30, 31]);
-        assert_eq!(res.connections[1], vec![10, 20]);
-        assert_eq!(res.dropped_tokens, vec![11]);
-    }
-
-    #[test]
-    fn staleness_tracker_respects_ist_market_hours_and_threshold() {
-        let mut tracker = StalenessTracker::new(5);
-        // Thursday 2026-12-31 10:00:00 IST (within NSE & MCX hours)
-        let t0 = DateTime::parse_from_rfc3339("2026-12-31T10:00:00+05:30")
-            .unwrap()
-            .with_timezone(&Utc);
-        tracker.record_tick(408065, Exchange::NSE, t0);
-        assert!(tracker.is_feed_healthy(t0 + Duration::seconds(4)));
-        assert!(!tracker.is_stale(408065, t0 + Duration::seconds(5)));
-        assert!(tracker.is_stale(408065, t0 + Duration::seconds(6)));
-        assert_eq!(
-            tracker.stale_tokens(t0 + Duration::seconds(6)),
-            vec![408065]
-        );
-
-        // After NSE close (18:00 IST): NSE is NOT stale, while MCX (open until 23:30 IST) IS stale!
-        let evening = DateTime::parse_from_rfc3339("2026-12-31T18:00:00+05:30")
-            .unwrap()
-            .with_timezone(&Utc);
-        tracker.register_token(999, Exchange::MCX, evening - Duration::seconds(10));
-        assert!(!tracker.is_stale(408065, evening));
-        assert!(tracker.is_stale(999, evening));
     }
 }

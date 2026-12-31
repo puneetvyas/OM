@@ -57,6 +57,12 @@ pub struct Instrument {
     pub exchange: Exchange,
     pub tradingsymbol: String,
     pub name: Option<String>,
+    /// Zerodha instrument type (`"EQ"`, `"FUT"`, `"CE"`, `"PE"`, etc.) for exact search filtering (MKT-2).
+    #[serde(default)]
+    pub instrument_type: String,
+    /// Zerodha segment (`"NSE"`, `"NFO-OPT"`, `"INDICES"`, etc.); `"INDICES"` rows may have 0 tick/lot size.
+    #[serde(default)]
+    pub segment: String,
     pub expiry: Option<NaiveDate>,
     #[serde(with = "rust_decimal::serde::str_option")]
     pub strike: Option<Decimal>,
@@ -64,6 +70,12 @@ pub struct Instrument {
     #[serde(with = "rust_decimal::serde::str")]
     pub tick_size: Decimal,
     pub valid_date: NaiveDate,
+}
+
+impl Instrument {
+    pub fn is_index(&self) -> bool {
+        self.segment.eq_ignore_ascii_case("INDICES")
+    }
 }
 
 /// Changes flagged during daily instrument master refresh (MKT-1).
