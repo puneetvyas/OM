@@ -1266,8 +1266,8 @@
 
         <!-- Complete Transition Matrix -->
         <div style="display:flex; align-items:center; justify-content:space-between; margin-top:20px; gap:12px; flex-wrap:wrap;">
-          <h3 style="margin:0; font-size:15.5px;">Complete Transition Matrix (24 Transitions)</h3>
-          <span id="matrixFilterNote" style="font-size:12px; color:var(--text-muted);">Showing all 24 transitions — click a scenario pill or state box to filter</span>
+          <h3 style="margin:0; font-size:15.5px;">Complete Transition Matrix (25 Transitions)</h3>
+          <span id="matrixFilterNote" style="font-size:12px; color:var(--text-muted);">Showing all 25 transitions — click a scenario pill or state box to filter</span>
         </div>
         <div class="matrix-wrap">
           <table class="matrix" id="transitionMatrix">
@@ -2016,7 +2016,7 @@
         states: allStates,
         edges: allEdges,
         rows: null,
-        text: '<strong>All 10 States + In-Flight Overlays &amp; 24 Transitions (ADR-07..13):</strong> Live <code>PartiallyFilled</code> separated from terminal <code>Filled</code> &amp; <code>PartiallyCancelled</code>, <code>PendingReplace</code>/<code>PendingCancel</code> overlays with <code>Flatten</code> barrier, non-terminal escalated <code>Unknown</code>, monotonic WS correlation, and 3-tier Kite <code>tag</code> reconciliation.'
+        text: '<strong>All 10 States + In-Flight Overlays &amp; 25 Transitions (ADR-07..13):</strong> Live <code>PartiallyFilled</code> separated from terminal <code>Filled</code> &amp; <code>PartiallyCancelled</code>, <code>PendingReplace</code>/<code>PendingCancel</code> overlays with <code>Flatten</code> barrier, non-terminal escalated <code>Unknown</code>, monotonic WS correlation, and 3-tier Kite <code>tag</code> reconciliation.'
       },
       ws_race: {
         states: ['s-draft', 's-risk', 's-sub', 's-ack', 's-fill', 's-pcanc'],
@@ -2108,7 +2108,7 @@
       if (key === 'all') {
         resetEdgeStyles();
         matrixRows.forEach(r => { r.classList.remove('row-hi', 'row-hidden'); });
-        matrixNote.textContent = 'Showing all 24 transitions — click a scenario pill or state box to filter';
+        matrixNote.textContent = 'Showing all 25 transitions — click a scenario pill or state box to filter';
       } else {
         allEdges.forEach(id => {
           const el = document.getElementById(id);
