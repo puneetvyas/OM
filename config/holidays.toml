@@ -1,60 +1,673 @@
-# OM — Indian Exchange Holiday & Special Session Calendar (2026)
+# OM — Indian Exchange Holiday & Special Session Calendar (2026–2027)
 # Loaded by `MarketCalendar::from_toml_str` for accurate MKT-5 / RSK-10 staleness checks.
-# Refresh annually from NSE / BSE / MCX official holiday circulars.
+# Sources:
+#   - NSE/BSE Equity & F&O 2026: Circular NSE/CMTR/71775 (15 weekday closures + Diwali Muhurat 2026-11-08)
+#   - NSE Currency Derivatives (CDS) 2026: Circular CD71962 / NCL/CD/71921 (19 weekday closures)
+#   - MCX 2026: Official MCX circular (4 full-day closures, Jan 1 morning-only, 11 evening-only sessions)
+#   - NSE/BSE/MCX 2027: Official 2027 exchange circulars (10 weekday closures + Diwali Muhurat 2027-10-29)
+# Note: Verify exact Muhurat trading window and any ad-hoc local election closures against live circulars.
 
+[meta]
+covered_years = [2026, 2027]
+
+# ============================================================================
+# 2026 — Full-Day Weekday Holidays: NSE, NFO, BSE, BFO (15 closures)
+# ============================================================================
+
+# 2026-01-26: Republic Day
 [[holidays]]
 exchange = "NSE"
-date = "2026-01-26" # Republic Day
-
+date = "2026-01-26"
 [[holidays]]
 exchange = "NFO"
 date = "2026-01-26"
-
 [[holidays]]
 exchange = "BSE"
 date = "2026-01-26"
-
+[[holidays]]
+exchange = "BFO"
+date = "2026-01-26"
+[[holidays]]
+exchange = "CDS"
+date = "2026-01-26"
 [[holidays]]
 exchange = "MCX"
 date = "2026-01-26"
 
+# 2026-02-19: Chhatrapati Shivaji Maharaj Jayanti (CDS only)
+[[holidays]]
+exchange = "CDS"
+date = "2026-02-19"
+
+# 2026-03-03: Holi (Equity/F&O/CDS full-day closed; MCX evening-only below)
 [[holidays]]
 exchange = "NSE"
-date = "2026-08-15" # Independence Day
+date = "2026-03-03"
+[[holidays]]
+exchange = "NFO"
+date = "2026-03-03"
+[[holidays]]
+exchange = "BSE"
+date = "2026-03-03"
+[[holidays]]
+exchange = "BFO"
+date = "2026-03-03"
+[[holidays]]
+exchange = "CDS"
+date = "2026-03-03"
 
+# 2026-03-19: Gudhi Padwa (CDS only)
+[[holidays]]
+exchange = "CDS"
+date = "2026-03-19"
+
+# 2026-03-26: Shri Ram Navami (Equity/F&O/CDS full-day closed; MCX evening-only below)
 [[holidays]]
 exchange = "NSE"
-date = "2026-10-02" # Mahatma Gandhi Jayanti
+date = "2026-03-26"
+[[holidays]]
+exchange = "NFO"
+date = "2026-03-26"
+[[holidays]]
+exchange = "BSE"
+date = "2026-03-26"
+[[holidays]]
+exchange = "BFO"
+date = "2026-03-26"
+[[holidays]]
+exchange = "CDS"
+date = "2026-03-26"
 
+# 2026-03-31: Shri Mahavir Jayanti (Equity/F&O/CDS full-day closed; MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2026-03-31"
+[[holidays]]
+exchange = "NFO"
+date = "2026-03-31"
+[[holidays]]
+exchange = "BSE"
+date = "2026-03-31"
+[[holidays]]
+exchange = "BFO"
+date = "2026-03-31"
+[[holidays]]
+exchange = "CDS"
+date = "2026-03-31"
+
+# 2026-04-01: Annual Bank Closing (CDS only)
+[[holidays]]
+exchange = "CDS"
+date = "2026-04-01"
+
+# 2026-04-03: Good Friday (All exchanges full-day closed)
+[[holidays]]
+exchange = "NSE"
+date = "2026-04-03"
+[[holidays]]
+exchange = "NFO"
+date = "2026-04-03"
+[[holidays]]
+exchange = "BSE"
+date = "2026-04-03"
+[[holidays]]
+exchange = "BFO"
+date = "2026-04-03"
+[[holidays]]
+exchange = "CDS"
+date = "2026-04-03"
+[[holidays]]
+exchange = "MCX"
+date = "2026-04-03"
+
+# 2026-04-14: Dr. Baba Saheb Ambedkar Jayanti (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2026-04-14"
+[[holidays]]
+exchange = "NFO"
+date = "2026-04-14"
+[[holidays]]
+exchange = "BSE"
+date = "2026-04-14"
+[[holidays]]
+exchange = "BFO"
+date = "2026-04-14"
+[[holidays]]
+exchange = "CDS"
+date = "2026-04-14"
+
+# 2026-05-01: Maharashtra Day / Buddha Purnima (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2026-05-01"
+[[holidays]]
+exchange = "NFO"
+date = "2026-05-01"
+[[holidays]]
+exchange = "BSE"
+date = "2026-05-01"
+[[holidays]]
+exchange = "BFO"
+date = "2026-05-01"
+[[holidays]]
+exchange = "CDS"
+date = "2026-05-01"
+
+# 2026-05-28: Bakri Id (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2026-05-28"
+[[holidays]]
+exchange = "NFO"
+date = "2026-05-28"
+[[holidays]]
+exchange = "BSE"
+date = "2026-05-28"
+[[holidays]]
+exchange = "BFO"
+date = "2026-05-28"
+[[holidays]]
+exchange = "CDS"
+date = "2026-05-28"
+
+# 2026-06-26: Muharram (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2026-06-26"
+[[holidays]]
+exchange = "NFO"
+date = "2026-06-26"
+[[holidays]]
+exchange = "BSE"
+date = "2026-06-26"
+[[holidays]]
+exchange = "BFO"
+date = "2026-06-26"
+[[holidays]]
+exchange = "CDS"
+date = "2026-06-26"
+
+# 2026-08-26: Id-E-Milad (CDS only)
+[[holidays]]
+exchange = "CDS"
+date = "2026-08-26"
+
+# 2026-09-14: Ganesh Chaturthi (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2026-09-14"
+[[holidays]]
+exchange = "NFO"
+date = "2026-09-14"
+[[holidays]]
+exchange = "BSE"
+date = "2026-09-14"
+[[holidays]]
+exchange = "BFO"
+date = "2026-09-14"
+[[holidays]]
+exchange = "CDS"
+date = "2026-09-14"
+
+# 2026-10-02: Mahatma Gandhi Jayanti (All exchanges full-day closed)
+[[holidays]]
+exchange = "NSE"
+date = "2026-10-02"
 [[holidays]]
 exchange = "NFO"
 date = "2026-10-02"
-
+[[holidays]]
+exchange = "BSE"
+date = "2026-10-02"
+[[holidays]]
+exchange = "BFO"
+date = "2026-10-02"
+[[holidays]]
+exchange = "CDS"
+date = "2026-10-02"
 [[holidays]]
 exchange = "MCX"
 date = "2026-10-02"
 
+# 2026-10-20: Dussehra (MCX evening-only below)
 [[holidays]]
 exchange = "NSE"
-date = "2026-12-25" # Christmas
+date = "2026-10-20"
+[[holidays]]
+exchange = "NFO"
+date = "2026-10-20"
+[[holidays]]
+exchange = "BSE"
+date = "2026-10-20"
+[[holidays]]
+exchange = "BFO"
+date = "2026-10-20"
+[[holidays]]
+exchange = "CDS"
+date = "2026-10-20"
 
+# 2026-11-10: Diwali-Balipratipada (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2026-11-10"
+[[holidays]]
+exchange = "NFO"
+date = "2026-11-10"
+[[holidays]]
+exchange = "BSE"
+date = "2026-11-10"
+[[holidays]]
+exchange = "BFO"
+date = "2026-11-10"
+[[holidays]]
+exchange = "CDS"
+date = "2026-11-10"
+
+# 2026-11-24: Prakash Gurpurb Sri Guru Nanak Dev (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2026-11-24"
+[[holidays]]
+exchange = "NFO"
+date = "2026-11-24"
+[[holidays]]
+exchange = "BSE"
+date = "2026-11-24"
+[[holidays]]
+exchange = "BFO"
+date = "2026-11-24"
+[[holidays]]
+exchange = "CDS"
+date = "2026-11-24"
+
+# 2026-12-25: Christmas (All exchanges full-day closed)
+[[holidays]]
+exchange = "NSE"
+date = "2026-12-25"
 [[holidays]]
 exchange = "NFO"
 date = "2026-12-25"
-
+[[holidays]]
+exchange = "BSE"
+date = "2026-12-25"
+[[holidays]]
+exchange = "BFO"
+date = "2026-12-25"
+[[holidays]]
+exchange = "CDS"
+date = "2026-12-25"
 [[holidays]]
 exchange = "MCX"
 date = "2026-12-25"
 
-# Special weekend trading sessions (e.g. Union Budget Day / Diwali Muhurat Trading)
+# ============================================================================
+# 2026 — Special Sessions (Budget Day, Diwali Muhurat, MCX Partial Sessions)
+# ============================================================================
+
+# 2026-01-01: MCX New Year Day (Morning 09:00–17:00 open, Evening closed)
+[[special_sessions]]
+exchange = "MCX"
+date = "2026-01-01"
+open_ist = "09:00"
+close_ist = "17:00"
+
+# 2026-02-01: Union Budget Day (Sunday special full trading session)
 [[special_sessions]]
 exchange = "NSE"
 date = "2026-02-01"
 open_ist = "09:15"
 close_ist = "15:30"
-
 [[special_sessions]]
 exchange = "NFO"
 date = "2026-02-01"
 open_ist = "09:15"
 close_ist = "15:30"
+[[special_sessions]]
+exchange = "BSE"
+date = "2026-02-01"
+open_ist = "09:15"
+close_ist = "15:30"
+[[special_sessions]]
+exchange = "BFO"
+date = "2026-02-01"
+open_ist = "09:15"
+close_ist = "15:30"
+
+# 2026 MCX Evening-Only Sessions (Morning closed, Evening open; 23:55 winter / 23:30 US-DST summer)
+[[special_sessions]]
+exchange = "MCX"
+date = "2026-03-03"
+open_ist = "17:00"
+close_ist = "23:55"
+[[special_sessions]]
+exchange = "MCX"
+date = "2026-03-26"
+open_ist = "17:00"
+close_ist = "23:30"
+[[special_sessions]]
+exchange = "MCX"
+date = "2026-03-31"
+open_ist = "17:00"
+close_ist = "23:30"
+[[special_sessions]]
+exchange = "MCX"
+date = "2026-04-14"
+open_ist = "17:00"
+close_ist = "23:30"
+[[special_sessions]]
+exchange = "MCX"
+date = "2026-05-01"
+open_ist = "17:00"
+close_ist = "23:30"
+[[special_sessions]]
+exchange = "MCX"
+date = "2026-05-28"
+open_ist = "17:00"
+close_ist = "23:30"
+[[special_sessions]]
+exchange = "MCX"
+date = "2026-06-26"
+open_ist = "17:00"
+close_ist = "23:30"
+[[special_sessions]]
+exchange = "MCX"
+date = "2026-09-14"
+open_ist = "17:00"
+close_ist = "23:30"
+[[special_sessions]]
+exchange = "MCX"
+date = "2026-10-20"
+open_ist = "17:00"
+close_ist = "23:30"
+[[special_sessions]]
+exchange = "MCX"
+date = "2026-11-10"
+open_ist = "17:00"
+close_ist = "23:55"
+[[special_sessions]]
+exchange = "MCX"
+date = "2026-11-24"
+open_ist = "17:00"
+close_ist = "23:55"
+
+# 2026-11-08: Diwali Laxmi Pujan — Sunday Special Muhurat Trading Session
+# (Standard 18:00–19:00 IST window; update if exchange circular specifies shifted timings)
+[[special_sessions]]
+exchange = "NSE"
+date = "2026-11-08"
+open_ist = "18:00"
+close_ist = "19:00"
+[[special_sessions]]
+exchange = "NFO"
+date = "2026-11-08"
+open_ist = "18:00"
+close_ist = "19:00"
+[[special_sessions]]
+exchange = "BSE"
+date = "2026-11-08"
+open_ist = "18:00"
+close_ist = "19:00"
+[[special_sessions]]
+exchange = "BFO"
+date = "2026-11-08"
+open_ist = "18:00"
+close_ist = "19:00"
+[[special_sessions]]
+exchange = "CDS"
+date = "2026-11-08"
+open_ist = "18:00"
+close_ist = "19:00"
+[[special_sessions]]
+exchange = "MCX"
+date = "2026-11-08"
+open_ist = "18:00"
+close_ist = "19:00"
+
+# ============================================================================
+# 2027 — Full-Day Weekday Holidays: NSE, NFO, BSE, BFO, CDS, MCX (10 closures)
+# ============================================================================
+
+# 2027-01-26: Republic Day (All exchanges closed)
+[[holidays]]
+exchange = "NSE"
+date = "2027-01-26"
+[[holidays]]
+exchange = "NFO"
+date = "2027-01-26"
+[[holidays]]
+exchange = "BSE"
+date = "2027-01-26"
+[[holidays]]
+exchange = "BFO"
+date = "2027-01-26"
+[[holidays]]
+exchange = "CDS"
+date = "2027-01-26"
+[[holidays]]
+exchange = "MCX"
+date = "2027-01-26"
+
+# 2027-03-10: Id-Ul-Fitr (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2027-03-10"
+[[holidays]]
+exchange = "NFO"
+date = "2027-03-10"
+[[holidays]]
+exchange = "BSE"
+date = "2027-03-10"
+[[holidays]]
+exchange = "BFO"
+date = "2027-03-10"
+[[holidays]]
+exchange = "CDS"
+date = "2027-03-10"
+
+# 2027-03-22: Holi (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2027-03-22"
+[[holidays]]
+exchange = "NFO"
+date = "2027-03-22"
+[[holidays]]
+exchange = "BSE"
+date = "2027-03-22"
+[[holidays]]
+exchange = "BFO"
+date = "2027-03-22"
+[[holidays]]
+exchange = "CDS"
+date = "2027-03-22"
+
+# 2027-03-26: Good Friday (All exchanges full-day closed)
+[[holidays]]
+exchange = "NSE"
+date = "2027-03-26"
+[[holidays]]
+exchange = "NFO"
+date = "2027-03-26"
+[[holidays]]
+exchange = "BSE"
+date = "2027-03-26"
+[[holidays]]
+exchange = "BFO"
+date = "2027-03-26"
+[[holidays]]
+exchange = "CDS"
+date = "2027-03-26"
+[[holidays]]
+exchange = "MCX"
+date = "2027-03-26"
+
+# 2027-04-01: Annual Bank Closing (CDS only)
+[[holidays]]
+exchange = "CDS"
+date = "2027-04-01"
+
+# 2027-04-14: Dr. Baba Saheb Ambedkar Jayanti (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2027-04-14"
+[[holidays]]
+exchange = "NFO"
+date = "2027-04-14"
+[[holidays]]
+exchange = "BSE"
+date = "2027-04-14"
+[[holidays]]
+exchange = "BFO"
+date = "2027-04-14"
+[[holidays]]
+exchange = "CDS"
+date = "2027-04-14"
+
+# 2027-04-15: Shri Ram Navami (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2027-04-15"
+[[holidays]]
+exchange = "NFO"
+date = "2027-04-15"
+[[holidays]]
+exchange = "BSE"
+date = "2027-04-15"
+[[holidays]]
+exchange = "BFO"
+date = "2027-04-15"
+[[holidays]]
+exchange = "CDS"
+date = "2027-04-15"
+
+# 2027-04-19: Shri Mahavir Jayanti (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2027-04-19"
+[[holidays]]
+exchange = "NFO"
+date = "2027-04-19"
+[[holidays]]
+exchange = "BSE"
+date = "2027-04-19"
+[[holidays]]
+exchange = "BFO"
+date = "2027-04-19"
+[[holidays]]
+exchange = "CDS"
+date = "2027-04-19"
+
+# 2027-05-17: Bakri Id (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2027-05-17"
+[[holidays]]
+exchange = "NFO"
+date = "2027-05-17"
+[[holidays]]
+exchange = "BSE"
+date = "2027-05-17"
+[[holidays]]
+exchange = "BFO"
+date = "2027-05-17"
+[[holidays]]
+exchange = "CDS"
+date = "2027-05-17"
+
+# 2027-06-16: Muharram (MCX evening-only below)
+[[holidays]]
+exchange = "NSE"
+date = "2027-06-16"
+[[holidays]]
+exchange = "NFO"
+date = "2027-06-16"
+[[holidays]]
+exchange = "BSE"
+date = "2027-06-16"
+[[holidays]]
+exchange = "BFO"
+date = "2027-06-16"
+[[holidays]]
+exchange = "CDS"
+date = "2027-06-16"
+
+# ============================================================================
+# 2027 — Special Sessions (MCX Partial Sessions & Diwali Muhurat Trading)
+# ============================================================================
+
+# 2027-01-01: MCX New Year Day (Morning 09:00–17:00 open, Evening closed)
+[[special_sessions]]
+exchange = "MCX"
+date = "2027-01-01"
+open_ist = "09:00"
+close_ist = "17:00"
+
+# 2027 MCX Evening-Only Sessions
+[[special_sessions]]
+exchange = "MCX"
+date = "2027-03-10"
+open_ist = "17:00"
+close_ist = "23:55"
+[[special_sessions]]
+exchange = "MCX"
+date = "2027-03-22"
+open_ist = "17:00"
+close_ist = "23:30"
+[[special_sessions]]
+exchange = "MCX"
+date = "2027-04-14"
+open_ist = "17:00"
+close_ist = "23:30"
+[[special_sessions]]
+exchange = "MCX"
+date = "2027-04-15"
+open_ist = "17:00"
+close_ist = "23:30"
+[[special_sessions]]
+exchange = "MCX"
+date = "2027-04-19"
+open_ist = "17:00"
+close_ist = "23:30"
+[[special_sessions]]
+exchange = "MCX"
+date = "2027-05-17"
+open_ist = "17:00"
+close_ist = "23:30"
+[[special_sessions]]
+exchange = "MCX"
+date = "2027-06-16"
+open_ist = "17:00"
+close_ist = "23:30"
+
+# 2027-10-29: Diwali Laxmi Pujan (Regular daytime closed; Muhurat session only)
+[[special_sessions]]
+exchange = "NSE"
+date = "2027-10-29"
+open_ist = "18:00"
+close_ist = "19:00"
+[[special_sessions]]
+exchange = "NFO"
+date = "2027-10-29"
+open_ist = "18:00"
+close_ist = "19:00"
+[[special_sessions]]
+exchange = "BSE"
+date = "2027-10-29"
+open_ist = "18:00"
+close_ist = "19:00"
+[[special_sessions]]
+exchange = "BFO"
+date = "2027-10-29"
+open_ist = "18:00"
+close_ist = "19:00"
+[[special_sessions]]
+exchange = "CDS"
+date = "2027-10-29"
+open_ist = "18:00"
+close_ist = "19:00"
+[[special_sessions]]
+exchange = "MCX"
+date = "2027-10-29"
+open_ist = "18:00"
+close_ist = "19:00"

@@ -68,6 +68,16 @@ impl OAuthCallbackListener {
 
     /// Waits up to `timeout` for Zerodha's `/callback?status=success&request_token=...` redirect.
     pub fn wait_for_request_token(&self, timeout: Duration) -> Result<String, BrokerError> {
+        self.wait_for_request_token_with_state(timeout, None)
+    }
+
+    /// Waits up to `timeout` for Zerodha's `/callback?status=success&request_token=...` redirect,
+    /// optionally enforcing a per-login `state` token passed via Kite's `redirect_params` (R3-M2).
+    pub fn wait_for_request_token_with_state(
+        &self,
+        timeout: Duration,
+        expected_state: Option<&str>,
+    ) -> Result<String, BrokerError> {
         let deadline = Instant::now() + timeout;
         loop {
             if Instant::now() >= deadline {
@@ -128,7 +138,7 @@ impl OAuthCallbackListener {
                         continue;
                     }
 
-                    match parse_oauth_callback_target(target) {
+                    match parse_oauth_callback_target_with_state(target, expected_state) {
                         Ok(token) => {
                             let html = "<!doctype html><html><body><h2>OM sign-in received</h2><p>You may close this tab and return to OM.</p></body></html>";
                             let resp = format!(
@@ -182,6 +192,15 @@ impl OAuthCallbackListener {
 /// Strictly validates an OAuth redirect target: requires path `"/callback"`, explicit `status=success`,
 /// and a non-empty `request_token` (R2-SF3).
 pub fn parse_oauth_callback_target(target: &str) -> Result<String, BrokerError> {
+    parse_oauth_callback_target_with_state(target, None)
+}
+
+/// Strictly validates an OAuth redirect target with optional CSRF/session-binding `state` check
+/// echoed back via Zerodha's `redirect_params` (R2-SF3, R3-M2).
+pub fn parse_oauth_callback_target_with_state(
+    target: &str,
+    expected_state: Option<&str>,
+) -> Result<String, BrokerError> {
     let (path, query) = target
         .split_once('?')
         .ok_or_else(|| BrokerError::InvalidInput("OAuth callback missing query string".into()))?;
@@ -192,13 +211,30 @@ pub fn parse_oauth_callback_target(target: &str) -> Result<String, BrokerError> 
     }
     let mut request_token: Option<String> = None;
     let mut status: Option<String> = None;
+    let mut state: Option<String> = None;
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             let decoded = percent_decode(v);
             match k {
                 "request_token" if !decoded.is_empty() => request_token = Some(decoded),
                 "status" => status = Some(decoded),
+                "state" if !decoded.is_empty() => state = Some(decoded),
                 _ => {}
+            }
+        }
+    }
+    if let Some(exp_state) = expected_state {
+        match state.as_deref() {
+            Some(actual) if actual == exp_state => {}
+            Some(_) => {
+                return Err(BrokerError::InvalidInput(
+                    "OAuth callback state mismatch (possible cross-session/CSRF redirect)".into(),
+                ));
+            }
+            None => {
+                return Err(BrokerError::InvalidInput(
+                    "OAuth callback missing required state parameter".into(),
+                ));
             }
         }
     }
@@ -244,7 +280,11 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Measured RFC 4330 SNTP clock result compensating for network round-trip delay (R2-SF7).
+/// Maximum SNTP round-trip delay accepted as a trustworthy clock measurement (R3-2).
+/// An asymmetric RTT above 1000ms introduces >±500ms offset uncertainty.
+pub const MAX_SNTP_ROUND_TRIP_DELAY_MS: u64 = 1_000;
+
+/// Measured RFC 4330 SNTP clock result compensating for network round-trip delay (R2-SF7, R3-2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SntpMeasurement {
     /// Estimated authoritative UTC clock at T4 (`local_t4 + offset_ms`).
@@ -254,6 +294,22 @@ pub struct SntpMeasurement {
     /// RFC 4330 round-trip delay `delta = (T4 - T1) - (T3 - T2)` in milliseconds.
     pub round_trip_delay_ms: u64,
     pub stratum: u8,
+}
+
+impl SntpMeasurement {
+    /// Convenience constructor for callers/tests building a measurement from a measured offset.
+    pub fn from_offset_ms(
+        offset_ms: i64,
+        round_trip_delay_ms: u64,
+        measured_at_utc: DateTime<Utc>,
+    ) -> Self {
+        Self {
+            reference_utc: measured_at_utc + chrono::Duration::milliseconds(offset_ms),
+            offset_ms,
+            round_trip_delay_ms,
+            stratum: 2,
+        }
+    }
 }
 
 /// Pure-Rust RFC 4330 SNTP UDP client for `NFR-8` pre-market clock drift checks (zero external deps).
@@ -562,7 +618,7 @@ impl CurlHttpTransport {
             HttpMethod::Put => "PUT",
             HttpMethod::Delete => "DELETE",
         };
-        cfg.push_str("silent\nshow-error\ncompressed\nretry = 0\n");
+        cfg.push_str("silent\nshow-error\ncompressed\ngloboff\nretry = 0\n");
         cfg.push_str(&format!("max-time = {}\n", self.timeout.as_secs().max(1)));
         cfg.push_str(&format!("request = {method}\n"));
         cfg.push_str(&format!("url = {}\n", escape_curl_config_value(&req.url)));

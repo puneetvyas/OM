@@ -1,7 +1,9 @@
 use crate::adapter::{BrokerError, MarginsSnapshot, SessionInfo, SessionState};
 use crate::instruments::InstrumentMasterDiff;
+use crate::kite_ws::MarketCalendar;
+use crate::net::{SntpMeasurement, MAX_SNTP_ROUND_TRIP_DELAY_MS};
 use crate::session::ist_offset;
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use om_domain::{Money, OmConfig, TradingMode};
 use serde::{Deserialize, Serialize};
 
@@ -67,21 +69,26 @@ pub struct PreMarketInputs<'a> {
     pub observed_egress_ip: Option<&'a str>,
     /// User's registered Zerodha static IPs (up to 2).
     pub registered_static_ips: &'a [String],
-    /// Authoritative reference UTC time (e.g., NTP / exchange server clock) for `NFR-8` drift check.
-    pub reference_clock_utc: Option<DateTime<Utc>>,
+    /// Measured RFC 4330 SNTP offset & RTT for `NFR-8` drift check (R3-2).
+    /// Using `offset_ms` directly ensures elapsed time between measurement and check never counts as drift.
+    pub clock_measurement: Option<SntpMeasurement>,
     /// Latest `valid_date` persisted in SQLite `instruments` table (`MKT-1`).
     pub instrument_master_valid_date: Option<NaiveDate>,
     /// Optional diff from today's instrument master refresh (`MKT-1`).
     pub instrument_diff: Option<&'a InstrumentMasterDiff>,
+    /// Conflicting duplicate instrument tokens quarantined during refresh (`R3-5`).
+    pub instrument_conflicting_duplicates: &'a [u64],
+    /// Loaded exchange holiday & special-session calendar (warn if current year has no entries, `R3-3`).
+    pub calendar: Option<&'a MarketCalendar>,
     /// Whether the WebSocket feed has received a recent heartbeat or tick (`MKT-5`).
     pub feed_healthy: bool,
     /// Outcome of live margin fetch (`ACC-3`, `POS-6`).
     pub margins: Result<&'a MarginsSnapshot, &'a BrokerError>,
 }
 
-/// Evaluates all 6 `ACC-3` pre-market readiness checks deterministically.
+/// Evaluates all `ACC-3` pre-market readiness checks deterministically.
 pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
-    let mut checks = Vec::with_capacity(6);
+    let mut checks = Vec::with_capacity(7);
     let mut halt_automation = false;
 
     // 1. Session validity + mode consistency (ACC-2, ACC-6, SF-P1)
@@ -168,8 +175,8 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
     };
     checks.push(ip_check);
 
-    // 3. NTP / Reference clock drift (NFR-8, SF-P2: unverifiable clock in Live halts automation!)
-    let clock_check = match inputs.reference_clock_utc {
+    // 3. NTP / Reference clock drift using measured SNTP offset & RTT guard (NFR-8, SF-P2, R3-2)
+    let clock_check = match inputs.clock_measurement {
         None => {
             if inputs.mode == TradingMode::Live {
                 halt_automation = true;
@@ -188,8 +195,32 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
                 )
             }
         }
-        Some(ref_utc) => {
-            let drift_ms = (inputs.now_utc - ref_utc).num_milliseconds().unsigned_abs();
+        Some(meas) if meas.round_trip_delay_ms > MAX_SNTP_ROUND_TRIP_DELAY_MS => {
+            if inputs.mode == TradingMode::Live {
+                halt_automation = true;
+                PreMarketCheckItem::new(
+                    "clock_drift",
+                    "System Clock Drift",
+                    CheckStatus::Fail,
+                    format!(
+                        "SNTP round-trip delay {}ms exceeds {}ms reliability limit in Live mode — automation HALTED (NFR-8)",
+                        meas.round_trip_delay_ms, MAX_SNTP_ROUND_TRIP_DELAY_MS
+                    ),
+                )
+            } else {
+                PreMarketCheckItem::new(
+                    "clock_drift",
+                    "System Clock Drift",
+                    CheckStatus::Warn,
+                    format!(
+                        "SNTP round-trip delay {}ms exceeds {}ms reliability limit; clock measurement unreliable",
+                        meas.round_trip_delay_ms, MAX_SNTP_ROUND_TRIP_DELAY_MS
+                    ),
+                )
+            }
+        }
+        Some(meas) => {
+            let drift_ms = meas.offset_ms.unsigned_abs();
             let warn_ms = inputs.config.operations.clock_warn_drift_ms;
             let halt_ms = inputs.config.operations.clock_halt_automation_drift_ms;
             if drift_ms > halt_ms {
@@ -199,7 +230,8 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
                     "System Clock Drift",
                     CheckStatus::Fail,
                     format!(
-                        "Clock drift {drift_ms}ms exceeds {halt_ms}ms limit — automation HALTED (NFR-8)"
+                        "Clock offset {}ms (|drift|={drift_ms}ms, rtt={}ms) exceeds {halt_ms}ms limit — automation HALTED (NFR-8)",
+                        meas.offset_ms, meas.round_trip_delay_ms
                     ),
                 )
             } else if drift_ms >= warn_ms {
@@ -207,35 +239,53 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
                     "clock_drift",
                     "System Clock Drift",
                     CheckStatus::Warn,
-                    format!("Clock drift {drift_ms}ms exceeds {warn_ms}ms warning threshold"),
+                    format!(
+                        "Clock offset {}ms (|drift|={drift_ms}ms, rtt={}ms) exceeds {warn_ms}ms warning threshold",
+                        meas.offset_ms, meas.round_trip_delay_ms
+                    ),
                 )
             } else {
                 PreMarketCheckItem::new(
                     "clock_drift",
                     "System Clock Drift",
                     CheckStatus::Pass,
-                    format!("Clock drift {drift_ms}ms within {warn_ms}ms threshold"),
+                    format!(
+                        "Clock offset {}ms (rtt={}ms) within {warn_ms}ms threshold",
+                        meas.offset_ms, meas.round_trip_delay_ms
+                    ),
                 )
             }
         }
     };
     checks.push(clock_check);
 
-    // 4. Instrument master freshness & daily diffs (MKT-1)
+    // 4. Instrument master freshness, daily diffs, and quarantined conflicting duplicates (MKT-1, R3-5)
     let today_ist = inputs.now_utc.with_timezone(&ist_offset()).date_naive();
     let inst_check = match inputs.instrument_master_valid_date {
         Some(valid_date) if valid_date == today_ist => {
-            if let Some(diff) = inputs.instrument_diff.filter(|d| !d.changed.is_empty()) {
+            let conflict_cnt = inputs.instrument_conflicting_duplicates.len();
+            let diff_changed = inputs.instrument_diff.map_or(0, |d| d.changed.len());
+            if conflict_cnt > 0 || diff_changed > 0 {
+                let mut parts = Vec::new();
+                if conflict_cnt > 0 {
+                    parts.push(format!(
+                        "{conflict_cnt} conflicting duplicate token(s) quarantined & blocked from trading ({:?})",
+                        inputs.instrument_conflicting_duplicates
+                    ));
+                }
+                if let Some(diff) = inputs.instrument_diff.filter(|d| !d.changed.is_empty()) {
+                    parts.push(format!(
+                        "{} lot/tick/expiry changes flagged today ({} added, {} removed)",
+                        diff.changed.len(),
+                        diff.added_tokens.len(),
+                        diff.removed_tokens.len()
+                    ));
+                }
                 PreMarketCheckItem::new(
                     "instruments",
                     "Instrument Master",
                     CheckStatus::Warn,
-                    format!(
-                        "Fresh for {today_ist}; {} lot/tick/expiry changes flagged today ({} added, {} removed)",
-                        diff.changed.len(),
-                        diff.added_tokens.len(),
-                        diff.removed_tokens.len()
-                    ),
+                    format!("Fresh for {today_ist}; {}", parts.join("; ")),
                 )
             } else {
                 PreMarketCheckItem::new(
@@ -334,6 +384,29 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
         ),
     };
     checks.push(margin_check);
+
+    // 7. Exchange holiday & special-session calendar coverage for current IST year (R3-3)
+    if let Some(cal) = inputs.calendar {
+        let year = today_ist.year();
+        let cal_check = if cal.has_coverage_for_year(year) {
+            PreMarketCheckItem::new(
+                "holiday_calendar",
+                "Exchange Holiday Calendar",
+                CheckStatus::Pass,
+                format!("Holiday & special-session calendar loaded for {year}"),
+            )
+        } else {
+            PreMarketCheckItem::new(
+                "holiday_calendar",
+                "Exchange Holiday Calendar",
+                CheckStatus::Warn,
+                format!(
+                    "Holiday calendar has no entries for {year}; refresh config/holidays.toml from NSE/BSE/MCX circulars"
+                ),
+            )
+        };
+        checks.push(cal_check);
+    }
 
     let any_fail = checks.iter().any(|c| c.status == CheckStatus::Fail);
     let any_warn = checks.iter().any(|c| c.status == CheckStatus::Warn);

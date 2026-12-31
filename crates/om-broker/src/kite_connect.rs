@@ -32,6 +32,18 @@ pub(crate) fn is_definite_kite_rejection(error_type: &str) -> bool {
     )
 }
 
+/// Validates a Zerodha `broker_order_id` before interpolating into REST URLs or CLI arguments (R3-1).
+/// Strictly requires non-empty ASCII alphanumeric characters so malformed IDs such as `[1001-1003]`,
+/// `{a,b}`, `../orders`, or whitespace can never trigger curl URL globbing or path traversal.
+pub(crate) fn validate_broker_order_id(broker_order_id: &str) -> Result<&str, BrokerError> {
+    if broker_order_id.is_empty() || !broker_order_id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(BrokerError::InvalidInput(format!(
+            "invalid broker_order_id '{broker_order_id}': must be non-empty ASCII alphanumeric"
+        )));
+    }
+    Ok(broker_order_id)
+}
+
 /// Validates and formats `market_protection` for `Market` and `StopLossMarket` (`SL-M`) orders (MF-5).
 /// Never sends `"0"`; returns `Ok(Some("-1"))` for `Auto` or `Ok(Some(pct))` for positive `%`.
 pub(crate) fn validate_market_protection_param(
@@ -464,9 +476,10 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
                 "KiteConnectAdapter::modify_order requires confirm=true".into(),
             ));
         }
-        if req.broker_order_id.trim().is_empty() || req.quantity == 0 {
+        let broker_order_id = validate_broker_order_id(&req.broker_order_id)?;
+        if req.quantity == 0 {
             return Err(BrokerError::InvalidInput(
-                "modify_order requires non-empty broker_order_id and quantity > 0".into(),
+                "modify_order requires quantity > 0".into(),
             ));
         }
         let mp_param = validate_market_protection_param(req.order_type, req.market_protection)?;
@@ -502,7 +515,7 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
         }
 
         let now = (self.clock)();
-        let path = format!("/orders/regular/{}", req.broker_order_id);
+        let path = format!("/orders/regular/{broker_order_id}");
         let data = self.execute_json(HttpMethod::Put, &path, form, true, now)?;
         let order_id = data
             .get("order_id")
@@ -524,13 +537,9 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
                 "KiteConnectAdapter::cancel_order requires confirm=true".into(),
             ));
         }
-        if req.broker_order_id.trim().is_empty() {
-            return Err(BrokerError::InvalidInput(
-                "cancel_order requires non-empty broker_order_id".into(),
-            ));
-        }
+        let broker_order_id = validate_broker_order_id(&req.broker_order_id)?;
         let now = (self.clock)();
-        let path = format!("/orders/regular/{}", req.broker_order_id);
+        let path = format!("/orders/regular/{broker_order_id}");
         let data = self.execute_json(HttpMethod::Delete, &path, Vec::new(), true, now)?;
         let order_id = data
             .get("order_id")

@@ -3,8 +3,9 @@
 - **Phase:** 1B — Broker Adapters, Market Feed, Instruments & Pre-Market Checks (`ACC-1..3`, `ACC-6`, `MKT-1..2`, `MKT-4..5`, `ACT-12`, `ORD-13`, `NFR-8`)
 - **Baseline Commit:** `de66e3f` (`phase-1b: baseline om-broker adapters, pre-market checks, and phase-1a minor audit fixes`)
 - **Round 1 Commit:** `4af8489` (`phase-1b: apply round 1 review fixes`)
+- **Round 2 Commit:** `b0272cf` (`phase-1b: apply round 2 review fixes and self-review hardening`)
 - **Date:** 2026-12-31
-- **Status:** Rounds 1 & 2 fixes applied & verified (Round 2 uncommitted on top of `4af8489` for review)
+- **Status:** Rounds 1, 2 & 3 fixes applied & verified (Round 3 uncommitted on top of `b0272cf` for review)
 
 ---
 
@@ -88,4 +89,25 @@
 | **R2-SF7** | SNTP Clock | Accepted `LI=3` / `stratum=16` unsynchronized servers, ignored peer IP and network RTT. | Added `SntpMeasurement` with peer-address verification, `LI != 3`, `stratum in 1..=15`, echoed T1 originate-timestamp verification, and RFC 4330 delay-compensated `offset_ms` + `round_trip_delay_ms`. | `net.rs` · `r2_sf7_sntp_rejects_li3_stratum16_originate_mismatch_and_computes_offset`, `real_loopback_oauth_callback_and_sntp_udp_round_trip` |
 | **R2-SF8** | Binary WS Frame | One negative-price packet discarded the entire tick frame. | Added `skipped_invalid_packets` to `BinaryFrameResult`; negative/invalid packets are skipped and counted while preserving all valid ticks in the frame. | `kite_ws.rs` · `r2_sf4_sf5_sf8_per_exchange_drop_duplicates_negative_tick_and_holidays_toml` |
 | **R2-SC1** | Roadmap Scope | `DESIGN.md` still listed live WS streaming under 1B instead of 1D. | Clarified `docs/DESIGN.md` Phase 1B (codecs, buffer, allocator, calendar, HTTP/SNTP/callback) vs Phase 1D (`om-core` live async WS connection driver). | `docs/DESIGN.md` |
-| **R2-SC2** | Holiday Calendar | `MarketCalendar` had no data loader. | Added `MarketCalendar::from_toml_str` + `config/holidays.toml` (2026 Indian exchange holidays & special weekend session). | `kite_ws.rs`, `config/holidays.toml` · `r2_sf4_sf5_sf8_per_exchange_drop_duplicates_negative_tick_and_holidays_toml` |
+| **R2-SC2** | Holiday Calendar | `MarketCalendar` had no data loader. | Added `MarketCalendar::from_toml_str` + `config/holidays.toml` (2026–2027 Indian exchange holidays & special sessions; expanded in Round 3 — see **R3-3**). | `kite_ws.rs`, `config/holidays.toml` · `r2_sf4_sf5_sf8_per_exchange_drop_duplicates_negative_tick_and_holidays_toml`, `r3_3_r3_4_r3_5_holidays_2026_2027_first_download_guards_and_quarantined_duplicates` |
+
+---
+
+## 5. Round 3 Review Findings & Resolutions
+
+### Fix Before 1C (2/2 Resolved)
+
+| # | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- |
+| **R3-1** | `CurlHttpTransport` & Order Adapters | `curl` expanded `[...]` / `{...}` URL globs so cancelling `[1001-1003]` sent 3 DELETEs; `broker_order_id` was interpolated without character validation. | Added `globoff` to `CurlHttpTransport::build_curl_stdin_config` and added shared `validate_broker_order_id` enforcing strictly non-empty ASCII alphanumeric IDs on `modify_order` and `cancel_order` in both `KiteConnectAdapter` and `KiteCliAdapter`. Verified with real loopback `DELETE /orders/regular/[1001-1003]` sending exactly 1 request. | `net.rs`, `kite_connect.rs`, `kite_cli.rs` · `r3_1_curl_globoff_and_broker_order_id_validation_blocks_ranges_and_traversal`, `real_loopback_oauth_callback_and_sntp_udp_round_trip` |
+| **R3-2** | Pre-Market Clock Check (`NFR-8`) | `run_premarket_checks` compared `now_utc - reference_clock_utc`, so elapsed wall time after the SNTP query counted as clock drift (a perfect clock measured 3s earlier returned `HaltAutomation`). | Replaced `reference_clock_utc` with `clock_measurement: Option<SntpMeasurement>` in `PreMarketInputs`, evaluated `meas.offset_ms.unsigned_abs()` directly, and rejected measurements with `round_trip_delay_ms > MAX_SNTP_ROUND_TRIP_DELAY_MS` (1000ms). | `premarket.rs`, `net.rs` · `r3_2_premarket_uses_sntp_offset_not_elapsed_time_and_rejects_high_rtt` |
+
+### Should-Fix & Minor Items (5/5 Resolved)
+
+| # | Area | Review Finding | Resolution | File(s) & Proof Test |
+| --- | --- | --- | --- | --- |
+| **R3-3** | Holiday Calendar | `config/holidays.toml` had only 4 2026 dates, no 2027 dates, no BFO/CDS entries, no Diwali Muhurat session (`2026-11-08`), and no missing-year warning. | Populated `config/holidays.toml` from official 2026 & 2027 NSE (`NSE/CMTR/71775`), CDS (`CD71962`), BSE/BFO, and MCX circulars (including 2026/2027 Diwali Muhurat sessions and MCX partial sessions), added `covered_years` + `has_coverage_for_year(year)` on `MarketCalendar`, and surfaced a `holiday_calendar` pre-market warning when the current year has no coverage. | `config/holidays.toml`, `kite_ws.rs`, `premarket.rs` · `r3_3_r3_4_r3_5_holidays_2026_2027_first_download_guards_and_quarantined_duplicates` |
+| **R3-4** | First Instrument Download Guard | Default `min_instruments = 100` accepted a 100-row NSE-only first download. | Raised production default `min_instruments` to `10_000` and added per-exchange minimums (`min_per_exchange`: NSE ≥ 1000, NFO ≥ 1000, BSE ≥ 500, MCX ≥ 100) checked on every download including the first. | `instruments.rs` · `r3_3_r3_4_r3_5_holidays_2026_2027_first_download_guards_and_quarantined_duplicates` |
+| **R3-5** | Conflicting Duplicate Instruments | Conflicting duplicates (e.g. lot sizes 50 vs 75) kept the first row and saved silently. | Quarantined conflicting duplicate tokens out of `report.instruments` so they are never saved to SQLite or tradable, and surfaced `instrument_conflicting_duplicates` as a visible `instruments` pre-market warning. | `instruments.rs`, `premarket.rs` · `r3_3_r3_4_r3_5_holidays_2026_2027_first_download_guards_and_quarantined_duplicates` |
+| **R3-M1** | `SystemCommandRunner` Stdin | Inherited parent stdin so an interactive prompt hung until timeout. | Set `.stdin(Stdio::null())` on spawned CLI processes so stdin reads hit EOF immediately. | `kite_cli.rs` · `r3_m1_m2_cli_stdin_null_and_oauth_state_binding` |
+| **R3-M2** | OAuth Login `state` & Pinning | Login flow lacked a per-attempt `state` binding parameter. | Added `generate_oauth_state()`, `KiteSessionManager::build_login_url_with_state` (using Kite Connect v3 `redirect_params=state%3D...`), and `OAuthCallbackListener::wait_for_request_token_with_state` / `parse_oauth_callback_target_with_state`, plus documented pre-configuring `expected_user_id` before first sign-in in `config/defaults.toml`. | `session.rs`, `net.rs`, `config/defaults.toml` · `r3_m1_m2_cli_stdin_null_and_oauth_state_binding`, `real_loopback_oauth_callback_and_sntp_udp_round_trip` |

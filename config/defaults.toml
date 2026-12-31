@@ -7,6 +7,8 @@ default_mode = "paper"              # CLI-2: Paper mode is default on new instal
 display_timezone = "Asia/Kolkata"   # UTC persisted internally, IST displayed
 ledger_retention_years = 8          # OD-5: Proposed 8-year ledger/audit retention
 tick_retention_days = 30            # Default rolling retention for raw ticks
+# Security best practice (R3-M2): pin your Zerodha user_id (e.g. "AB1234") via
+# `KiteSessionManager::with_expected_user_id` / account config BEFORE your very first OAuth login.
 
 [broker.zerodha_limits]
 max_orders_per_sec = 10             # SEBI retail algo / Zerodha hard ceiling

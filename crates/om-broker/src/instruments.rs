@@ -20,11 +20,13 @@ pub struct InstrumentParseReport {
 }
 
 /// Guard rails preventing a corrupt, empty, or truncated `/instruments` download from wiping
-/// the cached SQLite instrument master (MF-6, R2-SF4).
+/// the cached SQLite instrument master (MF-6, R2-SF4, R3-4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstrumentRefreshGuard {
-    /// Minimum parsed instruments required before replacing the table (production default: 100).
+    /// Minimum parsed instruments required before replacing the table (production default: 10,000).
     pub min_instruments: usize,
+    /// Minimum required instruments per traded exchange on every download including the first (R3-4).
+    pub min_per_exchange: HashMap<Exchange, usize>,
     /// Maximum tolerated fraction of malformed rows (e.g. `0.05` = 5%).
     pub max_malformed_ratio: Decimal,
     /// Maximum tolerated fractional drop vs existing total SQLite row count (e.g. `0.50` = 50% drop).
@@ -39,8 +41,14 @@ pub struct InstrumentRefreshGuard {
 
 impl Default for InstrumentRefreshGuard {
     fn default() -> Self {
+        let mut min_per_exchange = HashMap::new();
+        min_per_exchange.insert(Exchange::NSE, 1_000);
+        min_per_exchange.insert(Exchange::NFO, 1_000);
+        min_per_exchange.insert(Exchange::BSE, 500);
+        min_per_exchange.insert(Exchange::MCX, 100);
         Self {
-            min_instruments: 100,
+            min_instruments: 10_000,
+            min_per_exchange,
             max_malformed_ratio: Decimal::new(5, 2), // 5%
             max_drop_ratio: Decimal::new(50, 2),     // 50%
             min_existing_for_drop_check: 10,
@@ -51,12 +59,20 @@ impl Default for InstrumentRefreshGuard {
 }
 
 impl InstrumentRefreshGuard {
-    /// Guard preset with a smaller minimum row threshold for unit tests with small fixture CSVs.
+    /// Guard preset with a smaller minimum row threshold and no default per-exchange floor
+    /// for unit tests with compact fixture CSVs.
     pub fn with_min_instruments(min_instruments: usize) -> Self {
         Self {
             min_instruments,
+            min_per_exchange: HashMap::new(),
             ..Self::default()
         }
+    }
+
+    /// Overrides the required minimum instrument count per traded exchange (`R3-4`).
+    pub fn with_min_per_exchange(mut self, min_per_exchange: HashMap<Exchange, usize>) -> Self {
+        self.min_per_exchange = min_per_exchange;
+        self
     }
 }
 
@@ -167,10 +183,10 @@ pub fn parse_kite_instruments_csv(
 
     let mut instruments: Vec<Instrument> = Vec::new();
     let mut seen_tokens: HashMap<u64, usize> = HashMap::new();
+    let mut quarantined_tokens: std::collections::HashSet<u64> = std::collections::HashSet::new();
     let mut skipped_unsupported_exchange = 0usize;
     let mut skipped_malformed = 0usize;
     let mut deduplicated_identical = 0usize;
-    let mut conflicting_duplicates: Vec<u64> = Vec::new();
 
     for raw_line in lines {
         let line = raw_line.trim_end_matches('\r');
@@ -261,13 +277,18 @@ pub fn parse_kite_instruments_csv(
             valid_date,
         };
 
-        // R2-SF5: Collapse identical duplicate tokens (e.g. INDICES appearing twice in Kite CSV)
-        // and report conflicting duplicates without crashing SQLite PRIMARY KEY insert.
+        // R2-SF5 & R3-5: Collapse identical duplicate tokens (e.g. INDICES appearing twice in Kite CSV).
+        // If a token appears with CONFLICTING attributes (e.g. lot size 50 vs 75), QUARANTINE it:
+        // exclude it from `instruments` so it can NEVER be silently traded with a guessed lot/tick
+        // size, and report it in `conflicting_duplicates` for visible pre-market warning!
+        if quarantined_tokens.contains(&instrument_token) {
+            continue;
+        }
         if let Some(&existing_idx) = seen_tokens.get(&instrument_token) {
             if instruments[existing_idx] == inst {
                 deduplicated_identical += 1;
-            } else if !conflicting_duplicates.contains(&instrument_token) {
-                conflicting_duplicates.push(instrument_token);
+            } else {
+                quarantined_tokens.insert(instrument_token);
             }
             continue;
         }
@@ -275,6 +296,10 @@ pub fn parse_kite_instruments_csv(
         instruments.push(inst);
     }
 
+    if !quarantined_tokens.is_empty() {
+        instruments.retain(|inst| !quarantined_tokens.contains(&inst.instrument_token));
+    }
+    let mut conflicting_duplicates: Vec<u64> = quarantined_tokens.into_iter().collect();
     conflicting_duplicates.sort_unstable();
     Ok(InstrumentParseReport {
         instruments,
@@ -375,13 +400,34 @@ pub fn validate_and_save_instruments_to_sqlite(
         }
     }
 
-    // R2-SF4: Per-exchange drop guard (e.g. losing all MCX rows while overall drop is < 50%).
+    // R3-4: Enforce per-exchange minimums on EVERY download (including the very first one!)
+    // so e.g. a truncated 100-row NSE-only file cannot pass as a healthy instrument master.
+    let mut new_counts_by_exchange_enum: HashMap<Exchange, usize> = HashMap::new();
     let mut new_counts_by_exchange: HashMap<String, usize> = HashMap::new();
     for inst in &report.instruments {
+        *new_counts_by_exchange_enum
+            .entry(inst.exchange)
+            .or_insert(0) += 1;
         *new_counts_by_exchange
             .entry(inst.exchange.to_string())
             .or_insert(0) += 1;
     }
+    let mut required_exchanges: Vec<(Exchange, usize)> = guard
+        .min_per_exchange
+        .iter()
+        .map(|(&ex, &min)| (ex, min))
+        .collect();
+    required_exchanges.sort_by_key(|(ex, _)| ex.to_string());
+    for (ex, min_rows) in required_exchanges {
+        let actual = new_counts_by_exchange_enum.get(&ex).copied().unwrap_or(0);
+        if actual < min_rows {
+            return Err(BrokerError::Parse(format!(
+                "refusing to replace instrument master: exchange {ex} has {actual} rows (minimum required {min_rows})"
+            )));
+        }
+    }
+
+    // R2-SF4: Per-exchange drop guard (e.g. losing all MCX rows while overall drop is < 50%).
     let existing_by_exchange: Vec<(String, usize)> = {
         let mut stmt = conn
             .prepare("SELECT exchange, COUNT(*) FROM instruments GROUP BY exchange")

@@ -7,7 +7,7 @@ use crate::kite_connect::{
     explain_kite_rejection, is_definite_kite_rejection, order_type_to_kite,
     parse_kite_holdings_array, parse_kite_margins_data, parse_kite_orders_array,
     parse_kite_positions_data, parse_kite_trades_array, product_to_kite, side_to_kite,
-    validate_market_protection_param,
+    validate_broker_order_id, validate_market_protection_param,
 };
 use crate::net::kill_process_group;
 use chrono::{DateTime, Utc};
@@ -60,7 +60,10 @@ impl SystemCommandRunner {
 impl CommandRunner for SystemCommandRunner {
     fn run(&self, program: &str, args: &[String]) -> Result<CommandOutput, String> {
         let mut cmd = Command::new(program);
-        cmd.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(unix)]
         cmd.process_group(0);
 
@@ -576,9 +579,10 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
     fn modify_order(&self, req: &ModifyOrderRequest) -> Result<OrderMutationAck, BrokerError> {
         self.enforce_source_policy(req.internal_id, &req.source, "modify_order")?;
         self.ensure_live_mode()?;
-        if req.broker_order_id.trim().is_empty() || req.quantity == 0 {
+        let broker_order_id = validate_broker_order_id(&req.broker_order_id)?;
+        if req.quantity == 0 {
             return Err(BrokerError::InvalidInput(
-                "modify_order requires non-empty broker_order_id and quantity > 0".into(),
+                "modify_order requires quantity > 0".into(),
             ));
         }
         let mp_param = validate_market_protection_param(req.order_type, req.market_protection)?;
@@ -586,7 +590,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
         let mut args = vec![
             "orders".into(),
             "modify".into(),
-            req.broker_order_id.clone(),
+            broker_order_id.to_string(),
             "--order-type".into(),
             order_type_to_kite(req.order_type).into(),
             "--quantity".into(),
@@ -637,15 +641,11 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
     fn cancel_order(&self, req: &CancelOrderRequest) -> Result<OrderMutationAck, BrokerError> {
         self.enforce_source_policy(req.internal_id, &req.source, "cancel_order")?;
         self.ensure_live_mode()?;
-        if req.broker_order_id.trim().is_empty() {
-            return Err(BrokerError::InvalidInput(
-                "cancel_order requires non-empty broker_order_id".into(),
-            ));
-        }
+        let broker_order_id = validate_broker_order_id(&req.broker_order_id)?;
         let mut args = vec![
             "orders".into(),
             "cancel".into(),
-            req.broker_order_id.clone(),
+            broker_order_id.to_string(),
         ];
         if req.confirm {
             args.push("--confirm".into());

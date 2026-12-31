@@ -53,6 +53,12 @@ pub fn compute_next_ist_expiry(
     expiry_ist.with_timezone(&Utc)
 }
 
+/// Generates a random per-login OAuth `state` nonce for binding Zerodha's redirect callback
+/// via `redirect_params` (R3-M2).
+pub fn generate_oauth_state() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 /// Computes Kite Connect v3 token-exchange SHA-256 checksum: `hex(sha256(api_key + request_token + api_secret))`.
 pub fn compute_kite_checksum(api_key: &str, request_token: &str, api_secret: &str) -> String {
     let mut hasher = Sha256::new();
@@ -230,6 +236,24 @@ impl<'a> KiteSessionManager<'a> {
             "{KITE_LOGIN_BASE_URL}?v=3&api_key={}",
             api_key.expose_secret()
         ))
+    }
+
+    /// Builds the official Zerodha browser login URL with an OAuth `state` nonce carried via
+    /// Kite Connect v3's `redirect_params` so the loopback callback can verify it belongs to
+    /// this login attempt (R3-M2).
+    pub fn build_login_url_with_state(&self, state: &str) -> Result<String, BrokerError> {
+        let trimmed = state.trim();
+        if trimmed.is_empty()
+            || !trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err(BrokerError::InvalidInput(
+                "OAuth login state must be non-empty ASCII alphanumeric/'-'/'_'".into(),
+            ));
+        }
+        let base = self.build_login_url()?;
+        Ok(format!("{base}&redirect_params=state%3D{trimmed}"))
     }
 
     /// Exchanges a one-time OAuth `request_token` from Zerodha's redirect callback for a daily

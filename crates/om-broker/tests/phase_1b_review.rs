@@ -1,17 +1,19 @@
 use chrono::{DateTime, Duration, NaiveDate, NaiveTime, Utc};
 use om_broker::{
     decode_sntp_measurement, encode_sntp_server_reply, encode_sntp_server_reply_for_request,
-    fetch_egress_ip, is_us_dst_date, is_within_market_hours_ist, load_instruments_from_sqlite,
-    parse_kite_binary_frame, parse_kite_instruments_csv, parse_kite_ws_text_postback,
-    run_premarket_checks, search_instruments, validate_and_save_instruments_to_sqlite,
-    BrokerAdapter, BrokerAdapterKind, BrokerError, CancelOrderRequest, CheckStatus, CommandOutput,
-    CommandRunner, CurlHttpTransport, HttpMethod, HttpRequest, HttpResponse, HttpTransport,
-    HttpTransportError, InstrumentParseReport, InstrumentRefreshGuard, InstrumentSearchQuery,
-    KiteCliAdapter, KiteConnectAdapter, KiteSessionManager, LedgerPolicyBlockRecorder,
-    MarginsSnapshot, MarketCalendar, ModifyOrderRequest, OAuthCallbackListener, PlaceOrderRequest,
+    fetch_egress_ip, generate_oauth_state, is_us_dst_date, is_within_market_hours_ist,
+    load_instruments_from_sqlite, parse_kite_binary_frame, parse_kite_instruments_csv,
+    parse_kite_ws_text_postback, parse_oauth_callback_target_with_state, run_premarket_checks,
+    search_instruments, validate_and_save_instruments_to_sqlite, BrokerAdapter, BrokerAdapterKind,
+    BrokerError, CancelOrderRequest, CheckStatus, CommandOutput, CommandRunner, CurlHttpTransport,
+    HttpMethod, HttpRequest, HttpResponse, HttpTransport, HttpTransportError,
+    InstrumentParseReport, InstrumentRefreshGuard, InstrumentSearchQuery, KiteCliAdapter,
+    KiteConnectAdapter, KiteSessionManager, LedgerPolicyBlockRecorder, MarginsSnapshot,
+    MarketCalendar, ModifyOrderRequest, OAuthCallbackListener, PlaceOrderRequest,
     PolicyBlockRecorder, PreMarketInputs, PreMarketVerdict, SegmentMargin, SessionInfo,
-    SessionState, SntpClockClient, StalenessTracker, SubscriptionAllocator, SubscriptionPriority,
-    SystemCommandRunner, TickFreshness, TickMode, WsPostbackBuffer, WsTextPostback,
+    SessionState, SntpClockClient, SntpMeasurement, StalenessTracker, SubscriptionAllocator,
+    SubscriptionPriority, SystemCommandRunner, TickFreshness, TickMode, WsPostbackBuffer,
+    WsTextPostback, MAX_SNTP_ROUND_TRIP_DELAY_MS,
 };
 use om_domain::{
     ClientTag, Exchange, KiteBrokerStatus, MarketProtection, Money, OmConfig, Order, OrderRole,
@@ -146,7 +148,7 @@ fn sample_place_req(order_type: OrderType, mp: Option<MarketProtection>) -> Plac
 fn sample_modify_req(order_type: OrderType, mp: Option<MarketProtection>) -> ModifyOrderRequest {
     ModifyOrderRequest {
         internal_id: Some(Uuid::now_v7()),
-        broker_order_id: "B-100".into(),
+        broker_order_id: "261231000100".into(),
         source: OrderSource::Cli,
         order_type,
         validity: Validity::Day,
@@ -166,7 +168,7 @@ fn sample_modify_req(order_type: OrderType, mp: Option<MarketProtection>) -> Mod
 fn sample_cancel_req() -> CancelOrderRequest {
     CancelOrderRequest {
         internal_id: Some(Uuid::now_v7()),
-        broker_order_id: "B-100".into(),
+        broker_order_id: "261231000100".into(),
         source: OrderSource::Cli,
         confirm: true,
     }
@@ -977,9 +979,11 @@ fn sf_p1_and_p2_premarket_blocks_mode_mismatch_stale_zero_margins_and_unverifiab
         session: &paper_session,
         observed_egress_ip: Some("198.51.100.10"),
         registered_static_ips: &["198.51.100.10".into()],
-        reference_clock_utc: Some(now),
+        clock_measurement: Some(SntpMeasurement::from_offset_ms(0, 20, now)),
         instrument_master_valid_date: Some(today),
         instrument_diff: None,
+        instrument_conflicting_duplicates: &[],
+        calendar: None,
         feed_healthy: true,
         margins: Ok(&old_zero_margins),
     });
@@ -1014,9 +1018,11 @@ fn sf_p1_and_p2_premarket_blocks_mode_mismatch_stale_zero_margins_and_unverifiab
         session: &live_session,
         observed_egress_ip: Some("198.51.100.10"),
         registered_static_ips: &["198.51.100.10".into()],
-        reference_clock_utc: None,
+        clock_measurement: None,
         instrument_master_valid_date: Some(today),
         instrument_diff: None,
+        instrument_conflicting_duplicates: &[],
+        calendar: None,
         feed_healthy: true,
         margins: Ok(&fresh_live_margins),
     });
@@ -1161,12 +1167,14 @@ fn sf_o1_o3_o4_cli_dry_run_act12_ledger_record_and_subprocess_timeout() {
     let cli_runner = QueuedCli::new(vec![
         Ok(CommandOutput {
             exit_code: 0,
-            stdout: r#"{"dry_run":true,"method":"PUT","path":"/orders/regular/B-100"}"#.into(),
+            stdout: r#"{"dry_run":true,"method":"PUT","path":"/orders/regular/261231000100"}"#
+                .into(),
             stderr: String::new(),
         }),
         Ok(CommandOutput {
             exit_code: 0,
-            stdout: r#"{"dry_run":true,"method":"DELETE","path":"/orders/regular/B-100"}"#.into(),
+            stdout: r#"{"dry_run":true,"method":"DELETE","path":"/orders/regular/261231000100"}"#
+                .into(),
             stderr: String::new(),
         }),
     ]);
@@ -1628,7 +1636,7 @@ fn r2_inc3_inc4_sf6_act12_without_order_grandchild_timeout_and_cli_modify_validi
     let err1 = cli
         .cancel_order(&CancelOrderRequest {
             internal_id: None,
-            broker_order_id: "B-1".into(),
+            broker_order_id: "261231000001".into(),
             source: OrderSource::Schedule {
                 schedule_id: "sched-9".into(),
             },
@@ -1721,7 +1729,7 @@ fn r2_inc3_inc4_sf6_act12_without_order_grandchild_timeout_and_cli_modify_validi
     // 2) R2-SF6: CLI modify_order forwards --validity IOC!
     let mod_runner = QueuedCli::new(vec![Ok(CommandOutput {
         exit_code: 0,
-        stdout: r#"{"order_id":"B-100"}"#.into(),
+        stdout: r#"{"order_id":"261231000100"}"#.into(),
         stderr: String::new(),
     })]);
     let cli_mod = KiteCliAdapter::new("puneet-main", TradingMode::Live, &mod_runner);
@@ -1798,15 +1806,17 @@ fn r2_sf4_sf5_sf8_per_exchange_drop_duplicates_negative_tick_and_holidays_toml()
     assert!(err.to_string().contains("MCX"), "got: {err}");
     assert_eq!(load_instruments_from_sqlite(&conn).unwrap().len(), 20);
 
-    // 3) R2-SF5: Identical duplicate collapsed cleanly; conflicting duplicate flagged without SQLite failure!
+    // 3) R2-SF5 & R3-5: Identical duplicate collapsed cleanly; conflicting duplicate QUARANTINED
+    //    (removed from tradable `instruments` AND flagged in `conflicting_duplicates`)!
     let dup_csv = "\
 instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n\
 256265,1001,NIFTY 50,NIFTY 50,24500,,0,0,0,EQ,INDICES,NSE\n\
 256265,1001,NIFTY 50,NIFTY 50,24500,,0,0,0,EQ,INDICES,NSE\n\
-408065,1594,INFY,INFOSYS,1500,,0,0.05,1,EQ,NSE,NSE\n\
-408065,1594,INFY_ALT,INFOSYS,1500,,0,0.10,1,EQ,NSE,NSE\n";
+408065,1594,INFY,INFOSYS,1500,,0,0.05,50,EQ,NSE,NSE\n\
+408065,1594,INFY,INFOSYS,1500,,0,0.05,75,EQ,NSE,NSE\n";
     let dup_rep = parse_kite_instruments_csv(dup_csv, today).unwrap();
-    assert_eq!(dup_rep.instruments.len(), 2);
+    assert_eq!(dup_rep.instruments.len(), 1);
+    assert_eq!(dup_rep.instruments[0].instrument_token, 256265);
     assert_eq!(dup_rep.deduplicated_identical, 1);
     assert_eq!(dup_rep.conflicting_duplicates, vec![408065]);
 
@@ -1887,6 +1897,388 @@ fn r2_sf7_sntp_rejects_li3_stratum16_originate_mismatch_and_computes_offset() {
     assert!(om_broker::parse_oauth_callback_target("/callback?request_token=x").is_err());
 }
 
+// ===========================================================================
+// ROUND 3 REVIEW REGRESSION TESTS
+// ===========================================================================
+
+#[test]
+fn r3_1_curl_globoff_and_broker_order_id_validation_blocks_ranges_and_traversal() {
+    // 1) CurlHttpTransport stdin config includes `globoff` so `[...]` / `{...}` can never expand!
+    let curl = CurlHttpTransport::default();
+    let cfg = curl.build_curl_stdin_config(&HttpRequest {
+        method: HttpMethod::Delete,
+        url: "https://api.kite.trade/orders/regular/261231000100".into(),
+        headers: Vec::new(),
+        form_body: Vec::new(),
+    });
+    assert!(
+        cfg.contains("globoff\n"),
+        "curl config missing globoff: {cfg}"
+    );
+
+    // 2) Both KiteConnectAdapter and KiteCliAdapter reject any non-alphanumeric broker_order_id
+    //    with InvalidInput and ZERO transport/CLI calls!
+    let store = InMemorySecretStore::default();
+    let http = QueuedHttp::new(vec![]);
+    let session = signed_in_session(&store, TradingMode::Live);
+    let rest = KiteConnectAdapter::new(&http, session).with_clock(fixed_now);
+    let cli_runner = QueuedCli::new(vec![]);
+    let cli = KiteCliAdapter::new("puneet-main", TradingMode::Live, &cli_runner);
+
+    for bad_id in [
+        "[1001-1003]",
+        "{1001,1002}",
+        "../orders",
+        "1001?variety=amo",
+        "1001 1002",
+        "B-100",
+        "--help",
+        "",
+    ] {
+        let mut mreq = sample_modify_req(OrderType::Limit, None);
+        mreq.broker_order_id = bad_id.to_string();
+        assert!(
+            matches!(rest.modify_order(&mreq), Err(BrokerError::InvalidInput(_))),
+            "REST modify must reject bad_id={bad_id:?}"
+        );
+        assert!(
+            matches!(cli.modify_order(&mreq), Err(BrokerError::InvalidInput(_))),
+            "CLI modify must reject bad_id={bad_id:?}"
+        );
+
+        let mut creq = sample_cancel_req();
+        creq.broker_order_id = bad_id.to_string();
+        assert!(
+            matches!(rest.cancel_order(&creq), Err(BrokerError::InvalidInput(_))),
+            "REST cancel must reject bad_id={bad_id:?}"
+        );
+        assert!(
+            matches!(cli.cancel_order(&creq), Err(BrokerError::InvalidInput(_))),
+            "CLI cancel must reject bad_id={bad_id:?}"
+        );
+    }
+    assert_eq!(http.call_count(), 0);
+    assert_eq!(cli_runner.calls.lock().unwrap().len(), 0);
+}
+
+#[test]
+fn r3_2_premarket_uses_sntp_offset_not_elapsed_time_and_rejects_high_rtt() {
+    let cfg = OmConfig::from_toml_str(include_str!("../../../config/defaults.toml")).unwrap();
+    let now = fixed_now();
+    let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+    let cal = MarketCalendar::from_toml_str(include_str!("../../../config/holidays.toml")).unwrap();
+
+    let live_session = SessionInfo {
+        account_id: "puneet-main".into(),
+        mode: TradingMode::Live,
+        adapter: BrokerAdapterKind::KiteConnect,
+        state: SessionState::SignedIn,
+        user_id: Some("AB1234".into()),
+        login_utc: Some(now),
+        expires_utc: Some(now + Duration::hours(20)),
+        message: "Signed in".into(),
+    };
+    let fresh_margins = MarginsSnapshot {
+        equity: SegmentMargin {
+            enabled: true,
+            available_cash: Money::from_str_exact("500000").unwrap(),
+            collateral: Money::ZERO,
+            used_margin: Money::ZERO,
+            net_available: Money::from_str_exact("500000").unwrap(),
+        },
+        commodity: None,
+        fetched_utc: now - Duration::seconds(5),
+    };
+
+    // 1) A perfect clock (offset=0ms, rtt=25ms) measured 3 SECONDS BEFORE run_premarket_checks
+    //    MUST return Ready (elapsed wall time since measurement must NOT count as drift)!
+    let measured_3s_ago = SntpMeasurement::from_offset_ms(0, 25, now - Duration::seconds(3));
+    let r_ok = run_premarket_checks(&PreMarketInputs {
+        now_utc: now,
+        mode: TradingMode::Live,
+        config: &cfg,
+        session: &live_session,
+        observed_egress_ip: Some("198.51.100.10"),
+        registered_static_ips: &["198.51.100.10".into()],
+        clock_measurement: Some(measured_3s_ago),
+        instrument_master_valid_date: Some(today),
+        instrument_diff: None,
+        instrument_conflicting_duplicates: &[],
+        calendar: Some(&cal),
+        feed_healthy: true,
+        margins: Ok(&fresh_margins),
+    });
+    assert_eq!(r_ok.verdict, PreMarketVerdict::Ready);
+    assert!(!r_ok.halt_automation);
+    assert_eq!(
+        r_ok.checks
+            .iter()
+            .find(|c| c.id == "clock_drift")
+            .unwrap()
+            .status,
+        CheckStatus::Pass
+    );
+
+    // 2) High round-trip delay (> MAX_SNTP_ROUND_TRIP_DELAY_MS) MUST be rejected as unreliable
+    //    even if offset_ms looks tiny!
+    let high_rtt = SntpMeasurement::from_offset_ms(5, MAX_SNTP_ROUND_TRIP_DELAY_MS + 500, now);
+    let r_rtt = run_premarket_checks(&PreMarketInputs {
+        now_utc: now,
+        mode: TradingMode::Live,
+        config: &cfg,
+        session: &live_session,
+        observed_egress_ip: Some("198.51.100.10"),
+        registered_static_ips: &["198.51.100.10".into()],
+        clock_measurement: Some(high_rtt),
+        instrument_master_valid_date: Some(today),
+        instrument_diff: None,
+        instrument_conflicting_duplicates: &[],
+        calendar: Some(&cal),
+        feed_healthy: true,
+        margins: Ok(&fresh_margins),
+    });
+    assert_eq!(r_rtt.verdict, PreMarketVerdict::HaltAutomation);
+    assert!(r_rtt.halt_automation);
+
+    // 3) Actual clock offset exceeding clock_halt_automation_drift_ms halts automation cleanly.
+    let bad_offset = SntpMeasurement::from_offset_ms(-2_500, 20, now);
+    let r_drift = run_premarket_checks(&PreMarketInputs {
+        now_utc: now,
+        mode: TradingMode::Live,
+        config: &cfg,
+        session: &live_session,
+        observed_egress_ip: Some("198.51.100.10"),
+        registered_static_ips: &["198.51.100.10".into()],
+        clock_measurement: Some(bad_offset),
+        instrument_master_valid_date: Some(today),
+        instrument_diff: None,
+        instrument_conflicting_duplicates: &[],
+        calendar: Some(&cal),
+        feed_healthy: true,
+        margins: Ok(&fresh_margins),
+    });
+    assert_eq!(r_drift.verdict, PreMarketVerdict::HaltAutomation);
+    assert!(r_drift.halt_automation);
+}
+
+#[test]
+fn r3_3_r3_4_r3_5_holidays_2026_2027_first_download_guards_and_quarantined_duplicates() {
+    // 1) R3-3: config/holidays.toml covers 2026 & 2027 across NSE/NFO/BSE/BFO/CDS/MCX,
+    //    including 2027-01-26 Republic Day, 2026-11-08 Diwali Muhurat, MCX evening-only Holi,
+    //    and CDS Annual Bank Closing!
+    let cal = MarketCalendar::from_toml_str(include_str!("../../../config/holidays.toml")).unwrap();
+    assert!(cal.has_coverage_for_year(2026));
+    assert!(cal.has_coverage_for_year(2027));
+    assert!(!cal.has_coverage_for_year(2028));
+
+    let rep_2027 = DateTime::parse_from_rfc3339("2027-01-26T11:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    for ex in [
+        Exchange::NSE,
+        Exchange::NFO,
+        Exchange::BSE,
+        Exchange::BFO,
+        Exchange::CDS,
+        Exchange::MCX,
+    ] {
+        assert!(
+            !is_within_market_hours_ist(ex, rep_2027, &cal),
+            "{ex} must be closed on 2027-01-26"
+        );
+    }
+
+    // 2026-11-08 Sunday Diwali Muhurat Trading must be OPEN during 18:00-19:00 IST (so stale prices ARE flagged!)
+    let muhurat_2026 = DateTime::parse_from_rfc3339("2026-11-08T18:30:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert!(is_within_market_hours_ist(
+        Exchange::NSE,
+        muhurat_2026,
+        &cal
+    ));
+    assert!(is_within_market_hours_ist(
+        Exchange::MCX,
+        muhurat_2026,
+        &cal
+    ));
+    assert!(is_within_market_hours_ist(
+        Exchange::BFO,
+        muhurat_2026,
+        &cal
+    ));
+
+    // 2026-03-03 Holi: NSE closed, MCX morning closed (11:00 IST), MCX evening open (19:00 IST)
+    let holi_am = DateTime::parse_from_rfc3339("2026-03-03T11:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    let holi_pm = DateTime::parse_from_rfc3339("2026-03-03T19:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert!(!is_within_market_hours_ist(Exchange::NSE, holi_am, &cal));
+    assert!(!is_within_market_hours_ist(Exchange::MCX, holi_am, &cal));
+    assert!(is_within_market_hours_ist(Exchange::MCX, holi_pm, &cal));
+
+    // 2026-04-01 Annual Bank Closing: CDS closed, NSE open
+    let bank_close = DateTime::parse_from_rfc3339("2026-04-01T11:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert!(!is_within_market_hours_ist(Exchange::CDS, bank_close, &cal));
+    assert!(is_within_market_hours_ist(Exchange::NSE, bank_close, &cal));
+
+    // Missing-year coverage triggers a visible pre-market warning in 2028!
+    let cfg = OmConfig::from_toml_str(include_str!("../../../config/defaults.toml")).unwrap();
+    let now_2028 = DateTime::parse_from_rfc3339("2028-01-10T10:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    let today_2028 = NaiveDate::from_ymd_opt(2028, 1, 10).unwrap();
+    let paper_session = SessionInfo {
+        account_id: "puneet-main".into(),
+        mode: TradingMode::Paper,
+        adapter: BrokerAdapterKind::KiteConnect,
+        state: SessionState::SignedIn,
+        user_id: Some("AB1234".into()),
+        login_utc: Some(now_2028),
+        expires_utc: Some(now_2028 + Duration::hours(20)),
+        message: "Signed in".into(),
+    };
+    let fresh_margins = MarginsSnapshot {
+        equity: SegmentMargin {
+            enabled: true,
+            available_cash: Money::from_str_exact("100000").unwrap(),
+            collateral: Money::ZERO,
+            used_margin: Money::ZERO,
+            net_available: Money::from_str_exact("100000").unwrap(),
+        },
+        commodity: None,
+        fetched_utc: now_2028 - Duration::seconds(5),
+    };
+    let rep_2028 = run_premarket_checks(&PreMarketInputs {
+        now_utc: now_2028,
+        mode: TradingMode::Paper,
+        config: &cfg,
+        session: &paper_session,
+        observed_egress_ip: None,
+        registered_static_ips: &[],
+        clock_measurement: Some(SntpMeasurement::from_offset_ms(0, 15, now_2028)),
+        instrument_master_valid_date: Some(today_2028),
+        instrument_diff: None,
+        instrument_conflicting_duplicates: &[408065],
+        calendar: Some(&cal),
+        feed_healthy: true,
+        margins: Ok(&fresh_margins),
+    });
+    assert_eq!(rep_2028.verdict, PreMarketVerdict::ReadyWithWarnings);
+    assert_eq!(
+        rep_2028
+            .checks
+            .iter()
+            .find(|c| c.id == "holiday_calendar")
+            .unwrap()
+            .status,
+        CheckStatus::Warn
+    );
+    // R3-5: Conflicting duplicates also trigger a visible pre-market warning!
+    let inst_check = rep_2028
+        .checks
+        .iter()
+        .find(|c| c.id == "instruments")
+        .unwrap();
+    assert_eq!(inst_check.status, CheckStatus::Warn);
+    assert!(inst_check.detail.contains("408065"));
+
+    // 2) R3-4: Default InstrumentRefreshGuard rejects a 100-row NSE-only first download
+    //    AND rejects a download missing required traded exchanges!
+    let today = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+    let mut csv_100_nse = String::from(
+        "instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n",
+    );
+    for i in 1..=100u64 {
+        csv_100_nse.push_str(&format!("{i},{i},NSE{i},NSE{i},100,,0,0.05,1,EQ,NSE,NSE\n"));
+    }
+    let r100 = parse_kite_instruments_csv(&csv_100_nse, today).unwrap();
+    let mut conn = Connection::open_in_memory().unwrap();
+    om_storage::migrations::run_migrations(&mut conn).unwrap();
+    assert!(validate_and_save_instruments_to_sqlite(
+        &mut conn,
+        &r100,
+        &InstrumentRefreshGuard::default(),
+    )
+    .is_err());
+
+    // Even if total threshold is lowered to 50, requiring MCX >= 5 rejects NSE-only first download!
+    let mut req_ex = std::collections::HashMap::new();
+    req_ex.insert(Exchange::NSE, 10);
+    req_ex.insert(Exchange::MCX, 5);
+    let ex_guard = InstrumentRefreshGuard::with_min_instruments(50).with_min_per_exchange(req_ex);
+    let err = validate_and_save_instruments_to_sqlite(&mut conn, &r100, &ex_guard).unwrap_err();
+    assert!(err.to_string().contains("MCX"), "got: {err}");
+
+    // 3) R3-5: Conflicting duplicate token (lot size 50 vs 75) is NEVER saved to SQLite!
+    let conflict_csv = "\
+instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange\n\
+738561,2885,RELIANCE,RELIANCE,2500,,0,0.05,1,EQ,NSE,NSE\n\
+408065,1594,INFY,INFOSYS,1500,,0,0.05,50,EQ,NSE,NSE\n\
+408065,1594,INFY,INFOSYS,1500,,0,0.05,75,EQ,NSE,NSE\n";
+    let conflict_rep = parse_kite_instruments_csv(conflict_csv, today).unwrap();
+    assert_eq!(conflict_rep.conflicting_duplicates, vec![408065]);
+    let saved = validate_and_save_instruments_to_sqlite(
+        &mut conn,
+        &conflict_rep,
+        &InstrumentRefreshGuard::with_min_instruments(1),
+    )
+    .unwrap();
+    assert_eq!(saved, 1);
+    let loaded = load_instruments_from_sqlite(&conn).unwrap();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].instrument_token, 738561);
+}
+
+#[test]
+fn r3_m1_m2_cli_stdin_null_and_oauth_state_binding() {
+    // 1) R3-M1: SystemCommandRunner uses Stdio::null() so a command waiting on stdin exits immediately!
+    let start = std::time::Instant::now();
+    let runner = SystemCommandRunner::with_timeout(StdDuration::from_secs(5));
+    let out = runner
+        .run("/bin/sh", &["-c".into(), "read line; echo done".into()])
+        .unwrap();
+    assert!(
+        start.elapsed() < StdDuration::from_secs(1),
+        "stdin prompt should hit EOF immediately, took {:?}",
+        start.elapsed()
+    );
+    assert_eq!(out.stdout.trim(), "done");
+
+    // 2) R3-M2: OAuth login URL carries `redirect_params=state%3D...` and callback validates state!
+    let store = InMemorySecretStore::default();
+    let mgr = KiteSessionManager::new("puneet-main", TradingMode::Paper, "06:00", &store).unwrap();
+    mgr.store_app_credentials(&SecretString::new("api_k"), &SecretString::new("api_s"))
+        .unwrap();
+    let state = generate_oauth_state();
+    assert!(state.len() >= 16);
+    let login_url = mgr.build_login_url_with_state(&state).unwrap();
+    assert!(login_url.contains(&format!("redirect_params=state%3D{state}")));
+
+    assert_eq!(
+        parse_oauth_callback_target_with_state(
+            &format!("/callback?request_token=tok9&status=success&state={state}"),
+            Some(&state)
+        )
+        .unwrap(),
+        "tok9"
+    );
+    assert!(parse_oauth_callback_target_with_state(
+        "/callback?request_token=tok9&status=success&state=wrong_state",
+        Some(&state)
+    )
+    .is_err());
+    assert!(parse_oauth_callback_target_with_state(
+        "/callback?request_token=tok9&status=success",
+        Some(&state)
+    )
+    .is_err());
+}
+
 #[test]
 #[ignore = "requires loopback TCP/UDP sockets outside sandbox"]
 fn real_loopback_oauth_callback_and_sntp_udp_round_trip() {
@@ -1926,13 +2318,22 @@ fn real_loopback_oauth_callback_and_sntp_udp_round_trip() {
         let _ = s2b.read(&mut sink);
         drop(s2b);
 
-        // Real Zerodha OAuth redirect split across two TCP writes
+        // Callback with wrong OAuth state gets 400 and keeps waiting (R3-M2)
+        let mut s2c = TcpStream::connect(addr).unwrap();
+        s2c.write_all(
+            b"GET /callback?request_token=evil&status=success&state=wrong_nonce HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        )
+        .unwrap();
+        let _ = s2c.read(&mut sink);
+        drop(s2c);
+
+        // Real Zerodha OAuth redirect split across two TCP writes with matching state
         let mut s3 = TcpStream::connect(addr).unwrap();
         s3.write_all(b"GET /call").unwrap();
         s3.flush().unwrap();
         std::thread::sleep(StdDuration::from_millis(15));
         s3.write_all(
-            b"back?request_token=tok_from_browser_99&status=success HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+            b"back?request_token=tok_from_browser_99&status=success&state=expected_nonce_42 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         )
         .unwrap();
         let mut resp = String::new();
@@ -1940,7 +2341,7 @@ fn real_loopback_oauth_callback_and_sntp_udp_round_trip() {
         assert!(resp.contains("200 OK"));
     });
     let tok = listener
-        .wait_for_request_token(StdDuration::from_secs(3))
+        .wait_for_request_token_with_state(StdDuration::from_secs(3), Some("expected_nonce_42"))
         .unwrap();
     client_thread.join().unwrap();
     assert_eq!(tok, "tok_from_browser_99");
@@ -2013,5 +2414,42 @@ fn real_loopback_oauth_callback_and_sntp_udp_round_trip() {
         post_count.load(Ordering::SeqCst),
         1,
         "hostile .curlrc retry=2 must never resend a POST order!"
+    );
+
+    // 4) R3-1: CurlHttpTransport `globoff` prevents `[1001-1003]` URL range expansion (sends 1 request, not 3)!
+    let glob_count = Arc::new(AtomicUsize::new(0));
+    let glob_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let glob_addr = glob_listener.local_addr().unwrap();
+    let gc = Arc::clone(&glob_count);
+    let glob_server = std::thread::spawn(move || {
+        let _ = glob_listener.set_nonblocking(true);
+        let deadline = std::time::Instant::now() + StdDuration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if let Ok((mut stream, _)) = glob_listener.accept() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                gc.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                );
+            } else {
+                std::thread::sleep(StdDuration::from_millis(10));
+            }
+        }
+    });
+    let glob_resp = curl
+        .execute(&HttpRequest {
+            method: HttpMethod::Delete,
+            url: format!("http://{glob_addr}/orders/regular/[1001-1003]"),
+            headers: Vec::new(),
+            form_body: Vec::new(),
+        })
+        .unwrap();
+    glob_server.join().unwrap();
+    assert_eq!(glob_resp.status, 400);
+    assert_eq!(
+        glob_count.load(Ordering::SeqCst),
+        1,
+        "curl globoff must prevent [1001-1003] range expansion into 3 DELETEs!"
     );
 }

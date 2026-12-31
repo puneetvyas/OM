@@ -562,19 +562,23 @@ impl SubscriptionAllocator {
     }
 }
 
-/// Exchange holiday & special weekend session calendar (SF-M3, SF-M4).
+/// Exchange holiday & special weekend session calendar (SF-M3, SF-M4, R3-3).
 ///
 /// Automatically accounts for US Daylight Saving Time on MCX (`23:30 IST` in US summer DST,
-/// `23:55 IST` in US winter standard time), plus explicit exchange holidays and special
-/// weekend sessions (Budget Day, Diwali Muhurat Trading).
+/// `23:55 IST` in US winter standard time), plus explicit exchange holidays, special
+/// sessions (Budget Day, Diwali Muhurat Trading, MCX evening-only sessions), and
+/// per-year coverage tracking so stale/expired calendars trigger pre-market warnings.
 #[derive(Debug, Clone, Default)]
 pub struct MarketCalendar {
     pub holidays: HashSet<(Exchange, NaiveDate)>,
     pub special_sessions: HashMap<(Exchange, NaiveDate), (NaiveTime, NaiveTime)>,
+    /// Calendar years explicitly covered by loaded circulars/entries (`R3-3`).
+    pub covered_years: HashSet<i32>,
 }
 
 impl MarketCalendar {
     pub fn add_holiday(&mut self, exchange: Exchange, date: NaiveDate) {
+        self.covered_years.insert(date.year());
         self.holidays.insert((exchange, date));
     }
 
@@ -585,12 +589,23 @@ impl MarketCalendar {
         open_ist: NaiveTime,
         close_ist: NaiveTime,
     ) {
+        self.covered_years.insert(date.year());
         self.special_sessions
             .insert((exchange, date), (open_ist, close_ist));
     }
 
-    /// Loads exchange holidays and special weekend sessions from a TOML file (`config/holidays.toml`, R2-SC2).
+    /// Returns `true` iff this calendar contains holiday/circular coverage for `year` (R3-3).
+    pub fn has_coverage_for_year(&self, year: i32) -> bool {
+        self.covered_years.contains(&year)
+    }
+
+    /// Loads exchange holidays and special sessions from a TOML file (`config/holidays.toml`, R2-SC2, R3-3).
     pub fn from_toml_str(raw: &str) -> Result<Self, BrokerError> {
+        #[derive(serde::Deserialize, Default)]
+        struct MetaSection {
+            #[serde(default)]
+            covered_years: Vec<i32>,
+        }
         #[derive(serde::Deserialize)]
         struct HolidayEntry {
             exchange: String,
@@ -606,6 +621,8 @@ impl MarketCalendar {
         #[derive(serde::Deserialize)]
         struct HolidayFile {
             #[serde(default)]
+            meta: MetaSection,
+            #[serde(default)]
             holidays: Vec<HolidayEntry>,
             #[serde(default)]
             special_sessions: Vec<SpecialSessionEntry>,
@@ -614,6 +631,9 @@ impl MarketCalendar {
         let parsed: HolidayFile = toml::from_str(raw)
             .map_err(|e| BrokerError::Parse(format!("invalid holidays TOML: {e}")))?;
         let mut cal = Self::default();
+        for y in parsed.meta.covered_years {
+            cal.covered_years.insert(y);
+        }
 
         for h in parsed.holidays {
             let ex = parse_exchange_str(&h.exchange)?;

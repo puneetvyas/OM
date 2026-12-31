@@ -34,13 +34,14 @@ pub use kite_ws::{
 pub use net::{
     decode_sntp_measurement, decode_sntp_transmit_utc, encode_sntp_server_reply,
     encode_sntp_server_reply_for_request, fetch_egress_ip, parse_oauth_callback_target,
-    CurlHttpTransport, OAuthCallbackListener, SntpClockClient, SntpMeasurement,
+    parse_oauth_callback_target_with_state, CurlHttpTransport, OAuthCallbackListener,
+    SntpClockClient, SntpMeasurement, MAX_SNTP_ROUND_TRIP_DELAY_MS,
 };
 pub use premarket::{
     run_premarket_checks, CheckStatus, PreMarketCheckItem, PreMarketInputs, PreMarketReport,
     PreMarketVerdict, MAX_MARGIN_SNAPSHOT_AGE_SECS,
 };
 pub use session::{
-    compute_kite_checksum, compute_next_ist_expiry, ist_offset, parse_ist_hhmm, KiteSessionManager,
-    KITE_API_BASE_URL, KITE_LOGIN_BASE_URL,
+    compute_kite_checksum, compute_next_ist_expiry, generate_oauth_state, ist_offset,
+    parse_ist_hhmm, KiteSessionManager, KITE_API_BASE_URL, KITE_LOGIN_BASE_URL,
 };
