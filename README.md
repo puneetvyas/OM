@@ -1,44 +1,87 @@
-# OM — Zerodha Order Management & Trading Terminal
+# OM · Order management for Zerodha
 
-A keyboard-first desktop trading terminal and companion CLI (`tt`) for Zerodha accounts across equity, derivatives, currency, and commodities.
+[Architecture](#architecture) · [Code map](docs/CODE-MAP.md) · [Run the tests](#run-the-tests) · [Project status](docs/IMPLEMENTATION-STATUS.md) · [NSE and Kite resources](#nse-and-kite-resources)
 
-Built around a single **Core Service** with a fail-closed **Risk Gate**, tamper-evident **SQLite ledger**, and **paper-first** execution parity.
+OM is a Rust order management engine for a keyboard-driven trading terminal. Its central design question is simple. **If the process stops after sending an order, how can it restart without placing that order twice?**
 
-## Current Status (`v0.4`: Phases 1A–1C Complete)
+OM records order transitions in SQLite, gives each order a client tag and uses broker evidence to resolve uncertain outcomes. The planned desktop terminal and `tt` command line will share one core service.
 
-- **Phase 1A (`v0.02` / `phase1A`) — ✅ Complete:** `crates/om-domain` (decimal money, 10-state order FSM, 3-tier reconciliation matcher, risk config + `RSK-11` IST `restricted_hours` + mixed tightening split & baseline tightening merge) and `crates/om-storage` (atomic SQLite Migrations 001–003, chronological 1-tx admission & batched Halt transitions, HMAC-SHA256 hash-chained audit log + signed external anchor, native macOS Keychain).
-- **Phase 1B (`v0.3` / `v0.3.1` / `phase1B`) — ✅ Signed off for Phase 1C:** `crates/om-broker` (Kite Connect REST & state-bound OAuth, hardened `/usr/bin/curl` transport, RFC 4330 SNTP, daily instrument guards & diffs, binary WS codecs, dual-clock staleness & 5s/15s `FeedHealth`, 2026–2027 holiday calendar, account-verified `kite` CLI fallback + binary contract test, 7-point pre-market checks).
-- **Phase 1C (`v0.4` / `phase1C`) — ✅ Signed off for Phase 1D:** `crates/om-risk` holds the fail-closed Risk Gate (`RSK-1..11`), the account-owned `AccountExecutor` with a full re-check before every send, restart recovery, batched Halt, durable per-leg Flatten, and the offline Paper Engine. Release latency: confirmation to broker entry 8–15 ms median, 16–19 ms p99 (excludes IPC and live HTTPS).
-- **Phase 1D — ⏳ Next:** `om-core` daemon, live WS driver, reconciliation loop, and `tt` CLI.
-- **Versioning & Verification:** Git release tags (`v0.01`, `v0.02`, `v0.3`, `v0.3.1`, `v0.4`) track project milestones while internal workspace crates remain `0.1.0` until R1 (`v1.0.0`). Suite: `133 passed, 0 failed, 2 ignored` (`cargo fmt`, `cargo clippy -- -D warnings`, `cargo doc`, `OM_REQUIRE_KITE_CLI=1`, and release `perf_nfr` benchmarks passing).
+> **v0.4 · Phase 1C** — This branch contains four Rust libraries, including an offline Paper engine. Phase 1D adds the running service, live feed driver, reconciliation loop and `tt`. Live trading remains gated by the [pre-live checks](docs/DECISIONS.md).
 
-## Documentation
+## Start here
 
-- **[Implementation Status](docs/IMPLEMENTATION-STATUS.md)** — Live capability-by-capability matrix distinguishing implemented Phase 1A–1C modules from planned Phase 1D–1F / R3 work.
-- **[Developer & Verification Guide](docs/DEVELOPMENT.md)** — Verified `cargo` commands, offline/locked checks, ignored integration tests, and release verification checklist (`OM_REQUIRE_KITE_CLI=1`).
-- **[Execution Invariants](docs/EXECUTION-INVARIANTS.md)** — Rules the execution pipeline must always keep, each with its test, and the duties of its callers.
-- **[Recovery Matrix](docs/RECOVERY-MATRIX.md)** — What a restart does to every order state, Flatten leg and paper save.
-- **[Pre-Market Checks Reference](docs/PREMARKET-CHECKS.md)** — Complete 7-check contract (`ACC-3`, `NFR-8`): inputs, thresholds, Paper vs. Live verdicts, and holiday/provisional calendar matrix.
-- **[Visual Architecture Blueprint](docs/design-visual.html)** — Self-contained interactive HTML blueprint (open directly in any browser) with clickable system architecture, hardened 10-state order FSM simulator, 3-tier Kite `tag` reconciliation, WS-buffer-first rebuild pipeline, filterable risk gate cards, and SQLite ER diagram.
-- **[Technical Architecture & Design](docs/DESIGN.md)** — Full system architecture, current & planned repository layout, hardened 10-state order lifecycle + in-flight overlays (`PendingCancel`/`PendingReplace`) and transition matrix, 3-tier Kite reconciliation, risk gate & account-owned `AccountExecutor` + modular paper engine design, physical SQLite schema (Migrations 001–003), `tt` CLI contract, and R1 build roadmap.
-- **[Decisions & Pre-Build Checklist](docs/DECISIONS.md)** — Settled ADRs (`ADR-01`–`ADR-22`), signed-off owner decisions (`OD-1`–`OD-6`), Zerodha API verification items (`Z-1`–`Z-8`), and pre-Live verification gate (`L-1`–`L-5`).
-- **[Business & Functional Specification](docs/spec/functional-specification.md)** — Original business & functional spec (`ACC`, `WSP`, `MKT`, `CHT`, `ORD`, `POS`, `OPT`, `ALT`, `STR`, `REP`, `CLI`, `RSK`, `STP`, `INT`, `NFR`, `SEC`, `ACT-1`–`ACT-12`) plus diagrams under `docs/spec/images/`.
-- **Phase Code Reviews**
-  - **[Phase 1A Review & Resolution Log](docs/reviews/phase-1a-review.md)** — Complete 8-round audit log (`v0.02`, Phase 1A signed off): all blockers, should-fix items, failure-handling matrix, and 35 automated proof tests.
-  - **[Phase 1B Review & Resolution Log](docs/reviews/phase-1b-review.md)** — Complete 8-round audit log (`v0.3` / `v0.3.1` / `phase1B`, signed off for Phase 1C): broker adapters (`KiteConnectAdapter` & `KiteCliAdapter`), `curl`/`globoff`/SNTP/OAuth networking, instrument guards, dual-clock staleness & 2026–2027 holiday calendar, pre-market checks, and 67 passing workspace tests + 2 integration tests.
-  - **[Phase 1C Review & Resolution Log](docs/reviews/phase-1c-review.md)** — Round 1–4 audit log with findings, fixes, proof tests, latency measurements and what is not yet verified.
+| I want to… | Where to go |
+| --- | --- |
+| Understand the product | [Functional specification](docs/spec/functional-specification.md) · [Implemented capabilities](docs/IMPLEMENTATION-STATUS.md) |
+| Explore the design | [Architecture and data model](docs/DESIGN.md) · [Decision records](docs/DECISIONS.md) · [Interactive blueprint](docs/design-visual.html) |
+| Follow an order through the code | [Source walkthrough](docs/CODE-MAP.md) · [Order states](crates/om-domain/src/order.rs) · [Ledger](crates/om-storage/src/ledger.rs) |
+| Review execution safety | [Execution invariants](docs/EXECUTION-INVARIANTS.md) · [Recovery matrix](docs/RECOVERY-MATRIX.md) · [Regression tests](crates/om-risk/tests/execution_invariants.rs) |
+| Check market readiness | [Seven pre-market checks](docs/PREMARKET-CHECKS.md) · [Trading calendar](config/holidays.toml) · [Risk settings](config/defaults.toml) |
+| Build or review a change | [Developer guide](docs/DEVELOPMENT.md) · [Workspace manifest](Cargo.toml) · [Review history](#delivery-history) |
 
-## Planned Architecture
+## Architecture
 
-- **Core Service & CLI (`tt`)**: Rust
-- **Desktop Terminal**: Tauri + TypeScript (React)
-- **Strategies & Backtesting**: Python
-- **Ledger & Audit Log**: SQLite (WAL + hash-chained audit trail)
-- **Market History**: Parquet + DuckDB
+The diagram follows a placement in the current libraries. The caller supplies portfolio and market snapshots. An executor owns the queue for one account and trading mode.
 
-## Release Roadmap
+```mermaid
+flowchart TD
+    C[Order command] --> E[AccountExecutor]
+    E --> G{Risk Gate}
+    G -->|Block or warn| R[Return decision to caller]
+    G -->|Pass| Q[Persist approval and queue]
+    Q --> V{Recheck terms, deadline and risk}
+    V -->|Ineligible| D[Close unsent order]
+    V -->|Eligible| S[Record Submitting in SQLite]
+    S --> A[BrokerAdapter]
+    A --> P[Paper engine]
+    A --> K[Kite Connect or Kite CLI adapter]
+    P --> L[Record outcome in ledger]
+    K --> L
+```
 
-1. **R1 — Paper & Monitoring**: Live market data, watchlists, charts, paper trading engine, risk gate, pre-market checks, `tt` CLI.
-2. **R2 — Live Manual Trading**: Real orders via Kite Connect, depth ladder, option chain & Greeks, baskets, GTTs, journal, EOD reconciliation.
-3. **R3 — Automation**: Isolated Python strategy runtime, backtests, local script API, private server mode.
-4. **R4 — Advanced Analysis**: Scanner, market replay, option stress testing, no-code rule builder, Console imports & exports.
+**Why the write before the broker call matters.** A saved `RiskCheck` means the order was never sent. A saved `Submitting` means the broker may have received it. On restart, OM rechecks the first and flags the second for reconciliation. See the [recovery matrix](docs/RECOVERY-MATRIX.md) for the other states.
+
+For the interactive order simulator, risk rules and schema diagrams, open [the HTML blueprint](docs/design-visual.html) locally. On macOS, run `open docs/design-visual.html` from the repository root. The blueprint also shows planned components.
+
+## Run the tests
+
+Use a recent stable Rust toolchain. The development target is macOS. From a checkout, run the following commands to fetch locked dependencies, then exercise the workspace offline.
+
+```sh
+cargo fetch --locked
+cargo test --workspace --locked --offline
+```
+
+To focus on execution and latency, run these two tests.
+
+```sh
+cargo test -p om-risk --test execution_invariants --locked --offline
+cargo test -p om-risk --test perf_nfr --release --locked --offline -- --nocapture
+```
+
+The [performance tests](crates/om-risk/tests/perf_nfr.rs) measure local execution. Confirmation-to-adapter latency excludes live HTTPS and desktop IPC.
+
+The [developer guide](docs/DEVELOPMENT.md) covers macOS dependencies, ignored integration tests and release checks. The installed Zerodha `kite` CLI is optional for routine development and required for the release contract test. OM’s planned `tt` is a separate program.
+
+## NSE and Kite resources
+
+| Source | Use it for | Related OM artefact |
+| --- | --- | --- |
+| NSE [market timings and holidays](https://www.nseindia.com/resources/exchange-communication-holidays) · [exchange circulars](https://www.nseindia.com/resources/exchange-communication-circulars) | Verify trading sessions, holidays and exceptional dates | [Calendar](config/holidays.toml) · [Pre-market checks](docs/PREMARKET-CHECKS.md) |
+| Kite Connect [instruments and quotes](https://kite.trade/docs/connect/v3/market-quotes/) · [WebSocket streaming](https://kite.trade/docs/connect/v3/websocket/) | Check instrument fields and tick formats | [Instrument loader](crates/om-broker/src/instruments.rs) · [Feed decoder](crates/om-broker/src/kite_ws.rs) |
+| Kite Connect [orders](https://kite.trade/docs/connect/v3/orders/) · [official Kite CLI](https://github.com/zerodha/kite-cli) | Compare order parameters, responses and CLI behaviour | [REST adapter](crates/om-broker/src/kite_connect.rs) · [CLI adapter](crates/om-broker/src/kite_cli.rs) |
+| Zerodha [charges](https://zerodha.com/charges/) | Review assumptions used for simulated fills | [Charge configuration](config/charges.toml) · [Paper calculations](crates/om-risk/src/paper/charges.rs) |
+
+**Community forums** · Use the [Kite Connect developer forum](https://kite.trade/forum/) for API integration discussions and [TradingQ&A](https://tradingqna.com/) for trading and platform questions. Check forum advice against the exchange circulars and broker documentation before changing behaviour.
+
+## Delivery history
+
+| Milestone | Delivered | Review record |
+| --- | --- | --- |
+| 1A · v0.02 | [Order model](crates/om-domain/) and [audited storage](crates/om-storage/) | [Domain and storage review](docs/reviews/phase-1a-review.md) |
+| 1B · v0.3–v0.3.1 | [Broker adapters, market data and pre-market checks](crates/om-broker/) | [Broker review](docs/reviews/phase-1b-review.md) |
+| 1C · v0.4 | [Risk Gate, execution, Halt, Flatten and Paper](crates/om-risk/) | [Execution review](docs/reviews/phase-1c-review.md) |
+
+Git tags identify milestones. The versions in [Cargo.toml](Cargo.toml) track the Rust packages separately.
+
+**Roadmap** · R1 targets Paper trading and monitoring. R2 adds manual live execution after verification. R3 introduces strategy automation and backtesting. R4 covers replay, scanning and advanced analysis. See the [design roadmap](docs/DESIGN.md) and [capability matrix](docs/IMPLEMENTATION-STATUS.md) for scope and dependencies.
