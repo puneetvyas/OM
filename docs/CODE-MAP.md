@@ -16,12 +16,14 @@ flowchart LR
     B --> S
     B --> D
     S --> D
+    MH[om-market-history] --> D
 ```
 
 | Library | Owns | Starting points |
 | --- | --- | --- |
 | [om-domain](../crates/om-domain/src/lib.rs) | Values and rules independent of external I/O | [Money](../crates/om-domain/src/money.rs), [order transitions](../crates/om-domain/src/order.rs), [tags](../crates/om-domain/src/tag.rs), [matching](../crates/om-domain/src/reconcile.rs) |
-| [om-storage](../crates/om-storage/src/lib.rs) | Persistence and audit integrity | [Ledger transactions](../crates/om-storage/src/ledger.rs), [schema migrations](../crates/om-storage/src/migrations.rs), [audit chain](../crates/om-storage/src/audit.rs), [Keychain](../crates/om-storage/src/keychain.rs) |
+| [om-storage](../crates/om-storage/src/lib.rs) | Transactional persistence and audit integrity | [Ledger core](../crates/om-storage/src/ledger/mod.rs), [orders](../crates/om-storage/src/ledger/orders.rs), [fills](../crates/om-storage/src/ledger/fills.rs), [state blobs](../crates/om-storage/src/ledger/state_blobs.rs), [schema migrations](../crates/om-storage/src/migrations.rs), [audit chain](../crates/om-storage/src/audit.rs), [Keychain](../crates/om-storage/src/keychain.rs) |
+| [om-market-history](../crates/om-market-history/src/lib.rs) | Analytical market-history storage contract (`ADR-23`) | [Store contract](../crates/om-market-history/src/store.rs), [in-memory adapter](../crates/om-market-history/src/memory.rs), [contract tests](../crates/om-market-history/src/contract_tests.rs) |
 | [om-broker](../crates/om-broker/src/lib.rs) | Broker contracts, data and session checks | [Adapter contract](../crates/om-broker/src/adapter.rs), [Kite Connect](../crates/om-broker/src/kite_connect.rs), [Kite CLI](../crates/om-broker/src/kite_cli.rs), [sessions](../crates/om-broker/src/session.rs) |
 | [om-risk](../crates/om-risk/src/lib.rs) | Risk policy, order execution, emergency controls and simulation | [Gate](../crates/om-risk/src/gate/), [executor](../crates/om-risk/src/execution/), [controls](../crates/om-risk/src/controls/), [Paper](../crates/om-risk/src/paper/) |
 
@@ -37,7 +39,7 @@ flowchart LR
 
 | Change | Start with | Verify alongside |
 | --- | --- | --- |
-| Add an order state | [State transitions](../crates/om-domain/src/order.rs) | [Ledger representation](../crates/om-storage/src/ledger.rs) and [schema](../crates/om-storage/src/migrations.rs) |
+| Add an order state | [State transitions](../crates/om-domain/src/order.rs) | [Ledger orders](../crates/om-storage/src/ledger/orders.rs) and [schema](../crates/om-storage/src/migrations.rs) |
 | Change broker behaviour | [Adapter contract](../crates/om-broker/src/adapter.rs) | [Broker contract tests](../crates/om-broker/tests/phase_1b_review.rs) and [external references](../README.md#nse-and-kite-resources) |
 | Change a session or holiday | [Calendar](../config/holidays.toml) and [pre-market logic](../crates/om-broker/src/premarket.rs) | [Pre-market contract](PREMARKET-CHECKS.md) |
 | Add a risk rule | [Configuration](../crates/om-domain/src/config.rs), [defaults](../config/defaults.toml) and [rules](../crates/om-risk/src/gate/rules.rs) | Admission, queued rechecks and restart under changed policy |

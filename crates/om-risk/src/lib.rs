@@ -26,8 +26,8 @@ pub use controls::{
 pub use execution::{
     AccountExecutionContext, AccountExecutor, AdmissionMismatch, CancelDispatchResult,
     CancelOrderCommand, DequeueDropReason, DispatchBatch, DispatchInterruption, ExecutionCommand,
-    ExecutionError, ExecutionEvent, ExecutionLatency, ExecutionStateProvider, OrderRecovery,
-    ReplaceOrderCommand, ReplaceOutcome, ReplaceReconciliation, SubmissionReceipt,
+    ExecutionError, ExecutionEvent, ExecutionLatency, ExecutionStateProvider, InstrumentMeta,
+    OrderRecovery, ReplaceOrderCommand, ReplaceOutcome, ReplaceReconciliation, SubmissionReceipt,
     REPLACE_SETTLE_SECS,
 };
 pub use gate::{

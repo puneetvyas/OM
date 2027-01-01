@@ -102,6 +102,17 @@ pub enum ExecutionError {
     Transition(#[from] TransitionError),
 }
 
+/// Authoritative instrument metadata supplied by the core daemon's daily instrument master
+/// (`G-5.3`), eliminating symbol-suffix option guessing and fixed `contract_multiplier = 1`
+/// for F&O, CDS, and MCX contracts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstrumentMeta {
+    pub underlying: String,
+    pub is_option: bool,
+    pub contract_multiplier: rust_decimal::Decimal,
+    pub tick_size: rust_decimal::Decimal,
+}
+
 /// Live portfolio and market state, read by the executor at admission and again before sending.
 ///
 /// Contract: `portfolio_snapshot` must include every order from `RiskCheck` onwards in
@@ -115,6 +126,12 @@ pub trait ExecutionStateProvider {
         now_utc: DateTime<Utc>,
         now_mono: Instant,
     ) -> RiskMarketSnapshot;
+
+    /// Returns authoritative contract metadata (underlying, option flag, multiplier, tick size)
+    /// when known from the instrument master (`G-5.3`).
+    fn instrument_meta(&self, _exchange: Exchange, _tradingsymbol: &str) -> Option<InstrumentMeta> {
+        None
+    }
 }
 
 /// Validated binding between an account, its `TradingMode` and a compatible broker adapter.

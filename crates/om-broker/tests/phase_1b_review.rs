@@ -2577,6 +2577,27 @@ fn r5_2_cli_account_identity_blocks_missing_unpinned_or_mismatched_user() {
         SessionState::Unauthenticated
     );
 
+    // R8-1: Unpinned Paper-mode CLI adapter MUST ALSO report Unauthenticated in session_info(),
+    // consistent with account reads requiring a pinned expected_user_id!
+    let unpinned_paper_runner = QueuedCli::new(vec![
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"ok":true}"#.into(),
+            stderr: String::new(),
+        }),
+        Ok(CommandOutput {
+            exit_code: 0,
+            stdout: r#"{"user_id":"AB1234"}"#.into(),
+            stderr: String::new(),
+        }),
+    ]);
+    let cli_unpinned_paper =
+        KiteCliAdapter::new("puneet-main", TradingMode::Paper, &unpinned_paper_runner);
+    assert_eq!(
+        cli_unpinned_paper.session_info(fixed_now()).state,
+        SessionState::Unauthenticated
+    );
+
     // 2) Live mutations without expected_user_id pinned are refused with ZERO CLI calls!
     let unpinned_runner = QueuedCli::new(vec![]);
     let cli_unpinned = KiteCliAdapter::new("puneet-main", TradingMode::Live, &unpinned_runner);

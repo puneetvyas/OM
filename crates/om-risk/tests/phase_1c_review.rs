@@ -2236,3 +2236,136 @@ fn stp4_auto_halt_and_nfr7_early_5s_feed_warning_and_tier1_paper_tag_recovery() 
     let mapped = map_kite_status(&KiteBrokerStatus::Cancelled, 100, 40);
     assert_eq!(mapped.state, OrderState::PartiallyCancelled);
 }
+
+#[test]
+fn g5_3_flatten_uses_instrument_meta_for_mcx_underlying_and_multiplier() {
+    struct McxProvider {
+        portfolio: om_risk::RiskPortfolioSnapshot,
+    }
+    impl om_risk::ExecutionStateProvider for McxProvider {
+        fn portfolio_snapshot(
+            &self,
+            _now_utc: chrono::DateTime<Utc>,
+        ) -> om_risk::RiskPortfolioSnapshot {
+            self.portfolio.clone()
+        }
+        fn market_snapshot(
+            &self,
+            _exchange: Exchange,
+            _tradingsymbol: &str,
+            _now_utc: chrono::DateTime<Utc>,
+            _now_mono: Instant,
+        ) -> RiskMarketSnapshot {
+            fresh_market("6500")
+        }
+        fn instrument_meta(
+            &self,
+            exchange: Exchange,
+            tradingsymbol: &str,
+        ) -> Option<om_risk::InstrumentMeta> {
+            (exchange == Exchange::MCX && tradingsymbol == "CRUDEOIL26JULFUT").then(|| {
+                om_risk::InstrumentMeta {
+                    underlying: "CRUDEOIL".into(),
+                    is_option: false,
+                    contract_multiplier: Decimal::from(100),
+                    tick_size: Decimal::ONE,
+                }
+            })
+        }
+    }
+
+    let now = sample_utc();
+    let now_mono = Instant::now();
+    let cfg = default_config();
+    let mut ledger = open_test_ledger_with_account("ACC1");
+    let mut pcfg = PaperEngineConfig::with_capital("ACC1", money("1000000"));
+    pcfg.commodity_cash = Some(money("5000000"));
+    let paper = PaperBrokerAdapter::new(pcfg, now);
+    paper.register_instrument_with_multiplier(
+        Exchange::MCX,
+        "CRUDEOIL26JULFUT",
+        3001,
+        false,
+        Decimal::ONE,
+        Decimal::from(100),
+    );
+    paper.on_market_tick(
+        Exchange::MCX,
+        "CRUDEOIL26JULFUT",
+        make_tick(3001, "6500", now),
+    );
+    paper
+        .place_order(&PlaceOrderRequest {
+            internal_id: Uuid::now_v7(),
+            client_tag: ClientTag::generate(OrderRole::Entry),
+            source: OrderSource::Ui,
+            exchange: Exchange::MCX,
+            tradingsymbol: "CRUDEOIL26JULFUT".into(),
+            side: Side::Buy,
+            product: Product::NRML,
+            order_type: OrderType::Market,
+            validity: Validity::Day,
+            quantity: 2,
+            price: None,
+            trigger_price: None,
+            market_protection: Some(MarketProtection::Auto),
+            confirm: true,
+        })
+        .unwrap();
+
+    let positions = paper.fetch_positions(now).unwrap().positions.net;
+    let mut port = base_portfolio();
+    port.is_halted = true;
+    port.net_positions.push(SymbolPositionSummary {
+        exchange: Exchange::MCX,
+        tradingsymbol: "CRUDEOIL26JULFUT".into(),
+        underlying: "CRUDEOIL".into(),
+        product: Product::NRML,
+        net_qty: 2,
+        exposure: money("1300000"),
+    });
+    let provider = McxProvider { portfolio: port };
+    let mut exec = AccountExecutor::new(
+        AccountExecutionContext::new("ACC1", TradingMode::Paper, &paper, now).unwrap(),
+        &cfg,
+    )
+    .unwrap();
+    om_risk::recover_account(&mut exec, &mut ledger, &provider, &cfg, now, now_mono).unwrap();
+
+    let mut session = FlattenSession::initiate(
+        true,
+        FlattenTarget::AllPositions,
+        &mut exec,
+        &mut ledger,
+        &[],
+        &positions,
+        &[],
+        now,
+        now_mono,
+    )
+    .unwrap();
+    let summary = session
+        .submit_ready_legs(
+            &mut exec,
+            &mut ledger,
+            &positions,
+            &provider,
+            &cfg,
+            &FlattenPricing::Market {
+                market_protection: MarketProtection::Auto,
+            },
+            now,
+            now_mono,
+        )
+        .unwrap();
+    assert_eq!(summary.queued_legs.len(), 1);
+    let close_id = summary.queued_legs[0].1;
+    let snap = ledger
+        .load_admission_snapshot(close_id)
+        .unwrap()
+        .expect("saved admission snapshot");
+    let v: serde_json::Value = serde_json::from_str(&snap).unwrap();
+    assert_eq!(v["request"]["underlying"], "CRUDEOIL");
+    assert_eq!(v["contract_multiplier"], "100");
+    assert_eq!(v["request"]["is_option"], false);
+}

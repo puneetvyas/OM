@@ -454,7 +454,7 @@ impl FlattenSession {
                 self.persist(ledger, now_utc)?;
                 continue;
             }
-            let req = self.close_request(&key, &leg, net_qty, pricing, now_utc)?;
+            let req = self.close_request(&key, &leg, net_qty, pricing, state_provider, now_utc)?;
             let (id, side, quantity) = (req.internal_id, req.side, req.quantity);
 
             // Saved first, so a crash at any later point still knows which order to look for.
@@ -691,6 +691,7 @@ impl FlattenSession {
         leg: &FlattenLegState,
         net_qty: i64,
         pricing: &FlattenPricing,
+        state_provider: &dyn ExecutionStateProvider,
         now_utc: DateTime<Utc>,
     ) -> Result<RiskEvaluationRequest, StopControlError> {
         let (order_type, price, market_protection, overrides) = match pricing {
@@ -731,6 +732,23 @@ impl FlattenSession {
                 )
             }
         };
+        let meta = state_provider.instrument_meta(leg.exchange, &leg.tradingsymbol);
+        let (underlying, is_option, contract_multiplier) = match meta {
+            Some(m) => (
+                m.underlying,
+                m.is_option,
+                if m.contract_multiplier > Decimal::ZERO {
+                    m.contract_multiplier
+                } else {
+                    Decimal::ONE
+                },
+            ),
+            None => (
+                leg.tradingsymbol.clone(),
+                leg.tradingsymbol.ends_with("CE") || leg.tradingsymbol.ends_with("PE"),
+                Decimal::ONE,
+            ),
+        };
         let internal_id = Uuid::now_v7();
         Ok(RiskEvaluationRequest {
             internal_id,
@@ -742,9 +760,9 @@ impl FlattenSession {
             exchange: leg.exchange,
             tradingsymbol: leg.tradingsymbol.clone(),
             instrument_token: leg.instrument_token,
-            underlying: leg.tradingsymbol.clone(),
-            is_option: leg.tradingsymbol.ends_with("CE") || leg.tradingsymbol.ends_with("PE"),
-            contract_multiplier: Decimal::ONE,
+            underlying,
+            is_option,
+            contract_multiplier,
             side: if net_qty > 0 { Side::Sell } else { Side::Buy },
             product: leg.product,
             order_type,
