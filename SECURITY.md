@@ -38,4 +38,4 @@ OM is provided **"AS IS"** under the [Apache License, Version 2.0](LICENSE), wit
 
 ## Dependencies
 
-CI checks advisories, licences and sources with `cargo deny`. Accepted advisories, each with a reason, are in [deny.toml](deny.toml).
+Advisories, licences and sources can be checked locally with `cargo deny`. Accepted advisories, each with a reason, are in [deny.toml](deny.toml).

@@ -10,7 +10,7 @@ Finding numbers are those of the new team member's feedback: `B` is openness, `C
 
 | Finding | Change |
 | --- | --- |
-| B2, B6 No automatic checks | [CI](../../.github/workflows/ci.yml) for format, lint, tests, DuckDB, documents, dependencies and secrets. Linux and latency run for information |
+| B2, B6 No automatic checks | CI (`.github/workflows/ci.yml`, later removed) for format, lint, tests, DuckDB, documents, dependencies and secrets. Linux and latency run for information |
 | B3, B4 No guidance for contributors or security reports | [CONTRIBUTING.md](../../CONTRIBUTING.md), [SECURITY.md](../../SECURITY.md), [CODE_OF_CONDUCT.md](../../CODE_OF_CONDUCT.md), issue and pull request templates |
 | B5, B8 No fixed toolchain or crate details | [rust-toolchain.toml](../../rust-toolchain.toml), `rust-version`, descriptions, `publish = false` |
 | B7 A real-looking name in test data | Replaced with `test-account` |
