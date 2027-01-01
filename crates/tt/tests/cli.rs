@@ -70,12 +70,17 @@ async fn tt_cli_end_to_end_preview_idempotency_exit_codes_halt_resume_flatten_do
         mem_store as Arc<dyn MarketHistoryStore>,
         128,
     ));
-    let hub = Arc::new(MarketHub::new(
-        5,
-        MarketCalendar::default(),
-        Some(Arc::clone(&sink)),
-    ));
-    hub.load_instruments(vec![infy_inst()], Some(Utc::now().date_naive()));
+    let now = Utc::now();
+    let mut calendar = MarketCalendar::default();
+    let today = now.with_timezone(&om_broker::ist_offset()).date_naive();
+    let last = chrono::NaiveTime::from_hms_nano_opt(23, 59, 59, 999_999_999).unwrap();
+    for date in today.iter_days().take(2) {
+        calendar.holidays.remove(&(Exchange::NSE, date));
+        calendar.add_special_session(Exchange::NSE, date, chrono::NaiveTime::MIN, last);
+    }
+
+    let hub = Arc::new(MarketHub::new(5, calendar.clone(), Some(Arc::clone(&sink))));
+    hub.load_instruments(vec![infy_inst()], Some(today));
 
     let mut ledger = Ledger::open(
         dir.join("ledger.db"),
@@ -83,7 +88,6 @@ async fn tt_cli_end_to_end_preview_idempotency_exit_codes_halt_resume_flatten_do
         Box::new(FileAuditAnchor::new(dir.join("audit.anchor"))),
     )
     .unwrap();
-    let now = Utc::now();
     ledger
         .upsert_account(&AccountRecord {
             account_id: account.into(),
@@ -97,8 +101,9 @@ async fn tt_cli_end_to_end_preview_idempotency_exit_codes_halt_resume_flatten_do
         })
         .unwrap();
 
-    let paper = Arc::new(PaperBrokerAdapter::new(
+    let paper = Arc::new(PaperBrokerAdapter::with_calendar(
         PaperEngineConfig::with_capital(account, Money::from_str_exact("1000000.00").unwrap()),
+        calendar.clone(),
         now,
     ));
     paper.register_instrument(Exchange::NSE, "INFY", 408065, false, Decimal::new(5, 2));
@@ -140,7 +145,10 @@ async fn tt_cli_end_to_end_preview_idempotency_exit_codes_halt_resume_flatten_do
     );
 
     let (actor_guard, _) = spawn_account_actor(
-        AccountActorConfig::paper_default(account, test_config()),
+        AccountActorConfig {
+            calendar,
+            ..AccountActorConfig::paper_default(account, test_config())
+        },
         ledger,
         Arc::clone(&paper) as Arc<dyn om_broker::BrokerAdapter>,
         Arc::clone(&hub),

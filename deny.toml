@@ -23,7 +23,7 @@ allow = [
     "Unicode-3.0",
     "Zlib",
 ]
-# OM's own crates are not published and carry no licence yet.
+# OM's own crates are licensed under Apache-2.0 and are not published to crates.io yet.
 private = { ignore = true }
 
 [bans]

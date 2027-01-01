@@ -1,10 +1,14 @@
 # OM · Order management for Zerodha
 
-[![CI](https://github.com/puneetvyas/OM/actions/workflows/ci.yml/badge.svg)](https://github.com/puneetvyas/OM/actions/workflows/ci.yml)
+[![CI](https://github.com/puneetvyas/OM/actions/workflows/ci.yml/badge.svg)](https://github.com/puneetvyas/OM/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
+[Try it](#try-it-in-five-minutes) · [How it fits together](#how-it-fits-together) · [Where to go next](#where-to-go-next) · [Visual blueprint](#visual-blueprint) · [Status](#status-at-a-glance) · [Architecture & state machine](#architecture-and-order-lifecycle) · [Safety & limits](#safety-foundations-and-known-limits) · [Run the tests](#run-the-tests) · [Roadmap](#phasing-and-roadmap) · [NSE & Kite resources](#nse-and-kite-resources)
 
 OM is a Rust service and command line for placing and tracking orders at Zerodha. It checks every order against your risk limits, records it before sending it, and never sends an order twice when a reply is lost.
 
 **It trades on paper only.** No part of OM has traded through a real Zerodha session. Live trading stays off until the [pre-live checks](docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live) pass. [What is built and what is not](docs/IMPLEMENTATION-STATUS.md).
+
+> **Open-source licence & disclaimer:** You are free to use, modify, and distribute this code under the [Apache License, Version 2.0](LICENSE). The author accepts **no responsibility or liability** for how you choose to use this software, including any trading losses or regulatory obligations—see [Scope, Licence & Disclaimer](#scope-and-use).
 
 If you are a human and would rather go through old school documentation including design, architecture and other artefacts : https://puneetvyas.github.io/OM/design-visual.html
 
@@ -67,6 +71,198 @@ All of them are in [execution invariants](docs/EXECUTION-INVARIANTS.md).
 | Check exchange or broker facts | [NSE circulars](https://www.nseindia.com/resources/exchange-communication-circulars), [Kite Connect forum](https://kite.trade/forum/), [all references](docs/THIRD-PARTY.md#reference) |
 | Work on it with a coding agent | [AGENTS.md](AGENTS.md) |
 
+---
+
+## Detailed Design, State Machine & Reference
+
+Below is the full architecture, 10-state order lifecycle, crate status, safety guarantees, test commands, phasing roadmap, and exchange/broker reference links. If you prefer an interactive visual map, open [**OM (Order Manager) — Visual Blueprint ↗**](https://puneetvyas.github.io/OM/design-visual.html).
+
+### Visual blueprint
+
+[**Open the interactive visual blueprint ↗**](https://puneetvyas.github.io/OM/design-visual.html) · [Current Phase](https://puneetvyas.github.io/OM/design-visual.html#current-phase) · [Phases & decisions](https://puneetvyas.github.io/OM/design-visual.html#phases) · [Requirements & decisions table](https://puneetvyas.github.io/OM/design-visual.html#references) · [Offline HTML source](docs/design-visual.html)
+
+Open the live blueprint directly in your browser (or download [docs/design-visual.html](docs/design-visual.html) for offline use). It covers the **OM (Order Manager)** architecture, a cumulative **Current Phase** view, per-phase breakdowns with every settled decision (`OD-1..6` and `ADR-01..29`), an interactive 10-state order lifecycle simulator, and a searchable, filterable table of all 138 requirements/acceptance scenarios plus 29 architecture decisions.
+
+| Explore | Requirement | Design and implementation |
+| --- | --- | --- |
+| Service boundaries | [Where the core runs](docs/spec/functional-specification.md#where-the-core-service-runs) | [Component responsibilities](docs/DESIGN.md#component-responsibilities) · [Crate dependencies](docs/CODE-MAP.md#crate-boundaries) |
+| Placement and fills | [Order entry](docs/spec/functional-specification.md#order-entry-and-management) · [Original lifecycle](docs/spec/functional-specification.md#order-lifecycle) | [Ten-state model](docs/DESIGN.md#4-order-lifecycle--integrity) · [Transitions](docs/DESIGN.md#complete-state-transition-matrix) · [State machine](crates/om-domain/src/order.rs) |
+| Lost replies and late fills | [Order integrity](docs/spec/functional-specification.md#order-integrity-rules) | [Restart actions](docs/RECOVERY-MATRIX.md#orders) · [Matching rules](crates/om-domain/src/reconcile.rs) |
+| Risk, Halt and Flatten | [Pre-trade checks](docs/spec/functional-specification.md#checks-before-every-order) · [Stop controls](docs/spec/functional-specification.md#stop-controls) | [Risk pipeline](docs/DESIGN.md#5-risk-gate--stop-controls) · [Execution invariants](docs/EXECUTION-INVARIANTS.md#invariants) · [Flatten legs](docs/RECOVERY-MATRIX.md#flatten-legs) |
+| Persistence and audit | [Core records](docs/spec/functional-specification.md#core-records) | [Storage design](docs/DESIGN.md#6-data-model--storage-design) · [Schema](crates/om-storage/src/migrations.rs) |
+| CLI and release readiness | [Command rules](docs/spec/functional-specification.md#command-rules) · [Acceptance scenarios](docs/spec/functional-specification.md#acceptance-scenarios) | [IPC boundaries](docs/DESIGN.md#7-local-ipc-cli--security-boundaries) · [Pre-live checks](docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live) |
+
+**Try the lost-reply scenario.** Open **Lost reply**, then select **Unknown**. Follow `INT-2` to see how tags relate to the order, and `ADR-10` to see why the 30-second escalation leaves the order unresolved. The [original specification](docs/spec/functional-specification.md#order-lifecycle) sketches eight states. The [technical design](docs/DESIGN.md#complete-state-transition-matrix) defines the ten used today.
+
+### Status at a glance
+
+| Part | Responsibility | Status |
+| --- | --- | --- |
+| [om-domain](crates/om-domain/) | Exact decimal money, 10-state order lifecycle, client tags, order matching, strict risk configuration | ✅ Phase 1A |
+| [om-storage](crates/om-storage/) | SQLite ledger (Migrations 001–004), tamper-evident HMAC-SHA256 audit log, macOS Keychain | ✅ Phase 1A |
+| [om-broker](crates/om-broker/) | Broker contract, Kite Connect and `kite` CLI adapters, market-feed decoding, instruments, pre-market checks | ✅ Phase 1B |
+| [om-risk](crates/om-risk/) | Risk Gate (`RSK-1..11`), order execution, restart recovery, Halt and Flatten, paper trading | ✅ Phase 1C |
+| [om-ipc](crates/om-ipc/) | Versioned local IPC messages and socket/folder resolution shared by clients and service (`ADR-28`, `ADR-29`) | 🔎 Phase 1D, awaiting sign-off |
+| [om-core](crates/om-core/) | Running service: one thread per account, reconciliation with the broker, live prices, demo mode, local socket | 🔎 Phase 1D, awaiting sign-off |
+| [tt](crates/tt/) | Thin command line with previews, JSON output and fixed exit codes (`0`, `2`–`7`) | 🔎 Phase 1D, awaiting sign-off |
+| [om-market-history](crates/om-market-history/) · [DuckDB adapter](crates/om-market-history-duckdb/) | Ticks and candles, kept apart from the order ledger (`ADR-23`) | 🔎 Phase 1D, awaiting sign-off |
+| Desktop terminal | Multi-monitor trading workspace (Tauri v2 + React/TypeScript) | Planned, Phase 1E |
+
+See [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) for the capability matrix and [docs/history/2027-01-readiness.md](docs/history/2027-01-readiness.md) for the latest measured timings, test counts, and audit results.
+
+### Architecture and order lifecycle
+
+#### System layers
+
+Solid boxes are built. Dashed boxes are planned.
+
+```mermaid
+flowchart TB
+    UI["Desktop terminal<br/>Tauri + React<br/>Phase 1E"]
+    CLI["tt command line"]
+    STRAT["Strategies<br/>Python, R3"]
+    IPC["om-ipc<br/>IPC messages &amp;<br/>socket location"]
+    CORE["om-core service<br/>Account actors, live feed,<br/>reconciliation"]
+    HIST["om-market-history<br/>Ticks and candles"]
+    RISK["om-risk<br/>Risk Gate<br/>AccountExecutor<br/>Halt and Flatten<br/>Paper Engine"]
+    BROKER["om-broker<br/>BrokerAdapter<br/>Kite Connect<br/>Kite CLI<br/>Feed decoding"]
+    STORE["om-storage<br/>SQLite ledger<br/>Audit chain<br/>Keychain"]
+    DOM["om-domain<br/>Money, client tags<br/>Order lifecycle<br/>Risk settings"]
+
+    UI --> IPC
+    CLI --> IPC
+    STRAT --> IPC
+    CORE --> IPC
+    CORE --> RISK
+    CORE --> BROKER
+    CORE --> HIST
+    RISK --> BROKER
+    RISK --> STORE
+    RISK --> DOM
+    BROKER --> STORE
+    BROKER --> DOM
+    STORE --> DOM
+
+    classDef planned stroke-dasharray: 5 5
+    class UI,STRAT planned
+```
+
+Clients hold no broker credentials and depend only on `om-ipc`, never on `om-core` (`ADR-28`). Zerodha-specific behaviour stays inside `om-broker`, and the Paper Engine implements the same `BrokerAdapter` trait as the live adapters, so the order path is identical in both modes.
+
+#### How an order is placed
+
+```mermaid
+flowchart TD
+    C["Order command"] --> G{"Risk Gate"}
+    G -->|Block| R["Save the decision and explain why"]
+    G -->|Warn| W["Save as draft and wait for confirmation"]
+    W -->|Confirmed| G
+    G -->|Pass| Q["Save approved terms and deadline, then queue"]
+    Q --> V{"Check again: terms, deadline, full Risk Gate"}
+    V -->|No longer allowed| D["Close as Blocked. Nothing was sent"]
+    V -->|Still allowed| S["Save as Submitting"]
+    S --> A["Call the broker adapter"]
+    A -->|Clear reply| L["Save the outcome"]
+    A -->|Reply lost| U["Save as Unknown. Never resend"]
+```
+
+**Why saving first matters:** a row still in `RiskCheck` proves the order was never sent. A row in `Submitting` means the broker may have it. After a restart, `recover_account` checks the first kind again under its original approval and moves the second kind to `Unknown`. The [recovery matrix](docs/RECOVERY-MATRIX.md) covers every order, modify, Flatten and paper state.
+
+#### Order lifecycle (10-state machine)
+
+Main paths only. The [full state machine](docs/DESIGN.md#4-order-lifecycle--integrity) adds early fills, external orders and in-flight modifies and cancels.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Draft
+    Draft --> RiskCheck: confirmed and saved
+    Draft --> NotFilled: discarded
+    RiskCheck --> Blocked: refused or expired
+    RiskCheck --> Submitting: passed both checks
+    Submitting --> Acknowledged: broker accepts
+    Submitting --> NotFilled: broker rejects
+    Submitting --> Unknown: reply lost or restart
+    Unknown --> Acknowledged: matched by tag
+    Unknown --> Filled: matched by tag
+    Unknown --> NotFilled: matched or resolved by operator
+    Acknowledged --> PartiallyFilled: part traded
+    Acknowledged --> Filled: fully traded
+    Acknowledged --> NotFilled: cancelled or expired
+    PartiallyFilled --> Filled: rest traded
+    PartiallyFilled --> PartiallyCancelled: rest cancelled
+```
+
+### Safety foundations and known limits
+
+- **Idempotent scripts and lost replies.** Keep the original `--request-id` and placement terms. Repeating the same command returns the order's current result without placing it again. Changing the terms under that ID returns `REQUEST_ID_REUSED`, even after a successful modify. See the [identity tests](crates/om-core/tests/account_behaviour/identity.rs) and [recovery matrix](docs/RECOVERY-MATRIX.md).
+- **Exact money.** Prices and amounts use fixed-precision decimals ([money.rs](crates/om-domain/src/money.rs)).
+- **Tamper-evident history.** Audit entries form an HMAC-SHA256 chain with a signed anchor outside the database ([audit.rs](crates/om-storage/src/audit.rs)).
+- **One owner per account.** `AccountExecutor` keeps the approval and the rate queue private, verified by compile-fail doctests. Exits go first within caps of 8 a second and 400 a minute ([execution/](crates/om-risk/src/execution/)).
+- **Controls that survive a crash.** Halt finds open orders from the ledger, and Flatten resumes each position where it stopped ([controls/](crates/om-risk/src/controls/)).
+- **Property-tested boundaries.** Random event sequences never violate order lifecycle invariants ([order_properties.rs](crates/om-domain/tests/order_properties.rs)), and arbitrary byte frames never panic or invent negative prices in the binary feed decoder ([feed_properties.rs](crates/om-broker/tests/feed_properties.rs)).
+
+**Known limits:**
+
+- The service trades on paper only. Live login, live margin estimates and live latency are [open items](docs/history/phase-1d-review.md#5-open-items).
+- A day order that expires while OM is not running stays open in the ledger, with a warning, until an end-of-day step is built.
+- Commodity and currency contracts whose size OM does not know are refused.
+- Broker adapters are public Rust types. Sending orders only through `AccountExecutor` is a rule, not something the compiler enforces.
+- Several Zerodha API questions ([`Z-1`–`Z-8`](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live)) are still open.
+- macOS is the only supported platform (Keychain); CI runs Linux tests for information.
+
+### Run the tests
+
+You need Rust `1.100` or newer (`rust-toolchain.toml` pins the CI version). Fetch locked dependencies once, then run offline:
+
+```sh
+cargo fetch --locked
+cargo test --locked --offline
+```
+
+Execution invariants and latency benchmarks (run on an idle machine):
+
+```sh
+cargo test -p om-risk --test execution_invariants --locked --offline
+cargo test --release --locked --offline -p om-risk --test perf_nfr -- --ignored --test-threads=1 --nocapture
+```
+
+Before a commit or pull request, run all [standard verification commands](docs/DEVELOPMENT.md#2-standard-verification-commands): format, lint, tests, rustdoc, and the document checks (`blueprint_index.py`, `traceability.py`, `check_links.py`).
+
+### Phasing and roadmap
+
+| Phase / Release | Status | Scope & Key Deliverables | Reference / Review |
+| --- | --- | --- | --- |
+| **1A · `v0.02`** | ✅ Done | [om-domain](crates/om-domain/) (Decimal money, 10-state FSM, `ClientTag`, 3-tier matcher, strict risk config) & [om-storage](crates/om-storage/) (atomic SQLite ledger Migrations 001–004, HMAC-SHA256 audit + signed anchor, macOS Keychain) | [Phase 1A review](docs/history/phase-1a-review.md) |
+| **1B · `v0.3`–`v0.3.1`** | ✅ Done | [om-broker](crates/om-broker/) (Kite Connect REST & state-bound OAuth, hardened `/usr/bin/curl`, SNTP, instrument guards, binary WS codecs, dual-clock staleness, 2026–2027 calendar, account-verified `kite` CLI, 7-point pre-market checks) | [Phase 1B review](docs/history/phase-1b-review.md) |
+| **1C · `v0.4`–`v0.4.1`** | ✅ Done | [om-risk](crates/om-risk/) (fail-closed Risk Gate `RSK-1..11`, account-owned `AccountExecutor`, exit-first `8/s` + `400/min` queue, `recover_account`, batched Halt & durable per-leg Flatten, offline Paper Engine with checked saves & April 2026 `charges.toml`) | [Phase 1C review](docs/history/phase-1c-review.md) |
+| **1D** | 🔎 Built, awaiting sign-off | [om-ipc](crates/om-ipc/), [om-core](crates/om-core/) service (one thread per account, Halt first, reconciliation, live Kite feed, `OM_DEMO=1`, local socket), [tt](crates/tt/) CLI (`--json`, exit codes `0`, `2`–`7`), and market history with optional DuckDB/Parquet store | [Phase 1D review](docs/history/phase-1d-review.md) · [Jan 2027 readiness](docs/history/2027-01-readiness.md) |
+| **1E** | Planned | Keyboard-first multi-monitor desktop terminal (Tauri v2 + React/TypeScript): watchlists, charts, depth ladder, order tickets, system health | [DESIGN.md](docs/DESIGN.md#8-release-1-paper--monitoring-implementation-roadmap) |
+| **1F (R1 Exit)** | Planned | Failure drills (`ACT-1`–`5`, `ACT-8`–`12`) + **10 trading days of live monitoring and paper trading** with zero unexplained account differences | [Functional spec](docs/spec/functional-specification.md) |
+| **R2** | Planned | Manual live execution via Kite Connect after completing [pre-live checks (`L-1`–`L-5`)](docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live) & [Zerodha API checks (`Z-1`–`Z-8`)](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live) | [DECISIONS.md](docs/DECISIONS.md) |
+| **R3–R4** | Planned | Isolated Python strategy runtime & backtesting (`R3`); market replay, scanner, option stress testing & Console imports (`R4`) | [IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) |
+
+Git tags track project milestones (`v0.01`, `v0.02`, `v0.3`, `v0.3.1`, `v0.4`, `v0.4.1`, ...); internal Rust crate versions in [Cargo.toml](Cargo.toml) remain `0.1.0` until R1 (`v1.0.0`).
+
+### NSE and Kite resources
+
+| Source | Use it for | Related OM artefact |
+| --- | --- | --- |
+| NSE [market timings and holidays](https://www.nseindia.com/resources/exchange-communication-holidays) · [exchange circulars](https://www.nseindia.com/resources/exchange-communication-circulars) | Verify trading sessions, holidays, and exceptional dates | [Calendar](config/holidays.toml) · [Pre-market checks](docs/PREMARKET-CHECKS.md) |
+| Kite Connect [instruments and quotes](https://kite.trade/docs/connect/v3/market-quotes/) · [WebSocket streaming](https://kite.trade/docs/connect/v3/websocket/) | Check instrument fields and binary tick formats | [Instrument loader](crates/om-broker/src/instruments.rs) · [Feed decoder](crates/om-broker/src/kite_ws.rs) |
+| Kite Connect [orders](https://kite.trade/docs/connect/v3/orders/) · [official Kite CLI](https://github.com/zerodha/kite-cli) | Compare order parameters, responses, and CLI behaviour | [REST adapter](crates/om-broker/src/kite_connect.rs) · [CLI adapter](crates/om-broker/src/kite_cli.rs) |
+| Zerodha [charges](https://zerodha.com/charges/) | Review statutory & brokerage assumptions for simulated fills | [Charge schedule](config/charges.toml) · [Paper calculations](crates/om-risk/src/paper/charges.rs) |
+
+**Community forums:** Use the [Kite Connect developer forum](https://kite.trade/forum/) for API integration discussions and [TradingQ&A](https://tradingqna.com/) for trading and platform questions; always verify against official exchange circulars and broker documentation before changing behaviour.
+
 ## Scope and use
 
-OM is a private project for personal and immediate family use ([`ADR-05`](docs/DECISIONS.md)). It is not affiliated with Zerodha, it is not investment advice, and no licence is granted for other use.
+### Licence
+
+OM is open-source software licensed under the **[Apache License, Version 2.0](LICENSE)**. You are free to use, study, modify, and distribute this codebase for any purpose—personal, research, or commercial—in accordance with the terms of the [Apache License, Version 2.0](LICENSE).
+
+### No Responsibility, No Warranty & Limitation of Liability
+
+- **Use strictly at your own risk.** This software is provided **"AS IS"**, without warranty of any kind, express or implied, as set out in Sections 7 and 8 of the [Apache License, Version 2.0](LICENSE).
+- **No author responsibility.** The author and contributors have **no responsibility and accept no liability whatsoever** for however you choose to use, modify, configure, deploy, or rely on this software—including any direct or indirect financial or trading losses, unintended/duplicate/missed orders, system failures, broker API changes, account restrictions, tax consequences, or regulatory/exchange/SEBI compliance obligations.
+- **No affiliation or advice.** OM is an independent project. It is not affiliated with, endorsed by, or supported by Zerodha or any exchange, and nothing in this repository constitutes investment, trading, legal, or tax advice.
+- **v1 design scope ([`ADR-05`](docs/DECISIONS.md)).** The v1 architecture was designed for self-hosted personal and immediate-family trading rather than a hosted commercial service; anyone choosing to adapt or operate it for any other purpose does so entirely on their own responsibility and under their own compliance obligations.
