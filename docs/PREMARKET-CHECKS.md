@@ -1,6 +1,6 @@
 # OM — Pre-Market Checks Reference (`ACC-3`, `ACC-6`, `NFR-8`)
 
-[Home](../README.md) · [Visual walkthrough](../README.md#visual-blueprint) · [Interactive HTML blueprint](design-visual.html) · [Design](DESIGN.md) · [Decisions](DECISIONS.md)
+[Home](../README.md) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Design](DESIGN.md) · [Decisions](DECISIONS.md)
 
 Authoritative specification of the 7-point pre-market readiness evaluator implemented in [`crates/om-broker/src/premarket.rs`](../crates/om-broker/src/premarket.rs) (planned consumers: Phase 1C `om-risk` and Phase 1D `om-core` / `tt doctor`).
 

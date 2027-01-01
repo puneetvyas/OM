@@ -3,7 +3,7 @@
 > Derived from [Business & Functional Specification](spec/functional-specification.md) (Dec 25, 2026).
 > Status: **Active — Phase 1A (`v0.02`), Phase 1B (`v0.3.1`) & Phase 1C (`v0.4`) signed off; Phase 1D built, awaiting sign-off** (updated Jan 1, 2027).
 
-[Visual walkthrough](../README.md#visual-blueprint) · [Interactive HTML](design-visual.html) · [Order transitions](#complete-state-transition-matrix) · [Requirements](spec/functional-specification.md)
+[Home](../README.md) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Order transitions](#complete-state-transition-matrix) · [Requirements](spec/functional-specification.md)
 
 ## 1. Architectural Principles
 
@@ -187,7 +187,7 @@ stateDiagram-v2
 
 ### Complete State Transition Matrix
 
-Open [the blueprint](design-visual.html) locally and select **Order FSM** to explore this table. The visual matrix splits the three filled outcomes from `Unknown` into separate rows. Use `#state-Unknown`, `#scenario-unknown_timeout` or `#ref-ADR-10` after the local file name to open a specific view.
+Open [the interactive blueprint](https://puneetvyas.github.io/OM/design-visual.html#lifecycle) (or [design-visual.html](design-visual.html) locally) and select **Order FSM** to explore this table. The visual matrix splits the three filled outcomes from `Unknown` into separate rows. Direct deep links such as [`#state-Unknown`](https://puneetvyas.github.io/OM/design-visual.html#state-Unknown), [`#scenario-unknown_timeout`](https://puneetvyas.github.io/OM/design-visual.html#scenario-unknown_timeout), or [`#ref-ADR-10`](https://puneetvyas.github.io/OM/design-visual.html#ref-ADR-10) open a specific view.
 
 | From | To | Trigger | Guards & Preconditions | Ledger / System Side Effects | Spec / Exit |
 | --- | --- | --- | --- | --- | --- |

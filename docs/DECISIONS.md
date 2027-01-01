@@ -1,8 +1,8 @@
 # OM — Decisions & Pre-Build Checklist
 
-[Home](../README.md) · [Visual walkthrough](../README.md#visual-blueprint) · [Interactive HTML blueprint](design-visual.html) · [Design](DESIGN.md) · [Code map](CODE-MAP.md)
+[Home](../README.md) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Phases & decisions](https://puneetvyas.github.io/OM/design-visual.html#phases) · [Design](DESIGN.md) · [Code map](CODE-MAP.md)
 
-Tracks settled architectural decisions, signed-off owner decisions, Zerodha API facts to verify before live trading, and pre-Live verification gates. Every `ADR-01`–`ADR-27` entry is also searchable inside the standalone [Interactive HTML blueprint](design-visual.html) (open locally and append `#ref-ADR-10`, etc.).
+Tracks settled architectural decisions, signed-off owner decisions, Zerodha API facts to verify before live trading, and pre-Live verification gates. Every `ADR-01`–`ADR-27` entry is also searchable in the [Interactive visual blueprint table](https://puneetvyas.github.io/OM/design-visual.html#references) (e.g., [`#ref-ADR-10`](https://puneetvyas.github.io/OM/design-visual.html#ref-ADR-10)) and grouped by phase under [Phases & decisions](https://puneetvyas.github.io/OM/design-visual.html#phases).
 
 ## 1. Settled Decisions (from Functional Specification)
 

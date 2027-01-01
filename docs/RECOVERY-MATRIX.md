@@ -1,6 +1,6 @@
 # Recovery Matrix
 
-[Home](../README.md) · [Visual walkthrough](../README.md#visual-blueprint) · [Interactive HTML blueprint](design-visual.html) · [Execution invariants](EXECUTION-INVARIANTS.md) · [Design](DESIGN.md)
+[Home](../README.md) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Execution invariants](EXECUTION-INVARIANTS.md) · [Design](DESIGN.md)
 
 What happens to unfinished work when the process restarts. The entry point is
 `om_risk::recover_account`. It reads the ledger, sends nothing to the broker, and is safe to repeat.

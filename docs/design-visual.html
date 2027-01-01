@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>OM — Zerodha Trading Terminal · Visual Architecture Blueprint</title>
+  <title>OM (Order Manager) · Visual Architecture Blueprint</title>
   <style>
     :root {
       --bg: #0b101b;
@@ -737,19 +737,42 @@
     main a {color:var(--accent);text-underline-offset:3px}
     .trail,.searchbar {display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0 20px}
     .trail a {font-size:13px;padding:6px 10px;border:1px solid var(--border);border-radius:8px;text-decoration:none;background:var(--bg-elev)}
-    .trail a:hover, #records article:target {background:var(--accent-soft);border-color:var(--accent)}
+    .trail a:hover, #recordsBody tr:target {background:var(--accent-soft);border-color:var(--accent)}
+    #recordsBody tr:target td {background:var(--accent-soft)}
+    #recordsBody tr:target td:first-child {box-shadow:inset 3px 0 0 var(--accent)}
     .guide,#found {color:var(--text-muted);font-size:14px;max-width:85ch}
-    #lookup {flex:1;min-width:min(100%,310px);padding:12px;border:1px solid var(--border-strong);border-radius:8px;font:inherit;background:var(--bg-elev);color:var(--text)}
-    #records article {padding:14px 18px;border-left:3px solid var(--border-strong);margin-bottom:9px;background:var(--bg-card);border-radius:0 8px 8px 0;overflow-wrap:anywhere}
-    #records h3,#records p {margin:0;font-size:14px}
-    #records p {margin-top:6px;color:var(--text-muted)}
-    #records h3 a {font-family:var(--mono)}
+    #lookup {flex:1;min-width:min(100%,310px);padding:10px 12px;border:1px solid var(--border-strong);border-radius:8px;font:inherit;background:var(--bg-elev);color:var(--text)}
+    .ref-table {min-width:760px}
+    .ref-table th:nth-child(1), .ref-table td:nth-child(1) {width:108px;white-space:nowrap;font-family:var(--mono);font-weight:700}
+    .ref-table th:nth-child(2), .ref-table td:nth-child(2) {width:200px}
+    .ref-table th:nth-child(3), .ref-table td:nth-child(3) {width:128px;white-space:nowrap}
+    .ref-table td:nth-child(4) {color:var(--text-muted);line-height:1.5;overflow-wrap:anywhere}
+    .ref-table td:nth-child(4) strong {color:var(--text)}
+    .ref-cat {display:block;font-size:11.5px;color:var(--text-muted);margin-top:4px;font-weight:500}
+    .kpi-strip {display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:12px;margin-bottom:18px}
+    .kpi-card {background:var(--bg-card);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+    .kpi-label {font-family:var(--mono);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted)}
+    .kpi-value {font-size:20px;font-weight:800;margin:4px 0 3px;letter-spacing:-0.02em}
+    .kpi-note {font-size:12px;color:var(--text-muted)}
+    .cum-table {min-width:820px}
+    .cum-table tfoot td {background:var(--accent-soft);font-weight:600;border-top:2px solid var(--accent)}
+    .phase-grid {grid-template-columns:repeat(auto-fit,minmax(360px,1fr))}
+    .phase-card.active-phase {border-color:var(--accent);box-shadow:0 0 0 1px var(--accent-soft), var(--shadow)}
+    .phase-decisions {margin-top:4px;padding-top:10px;border-top:1px solid var(--border)}
+    .phase-dec-label {font-family:var(--mono);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);margin-bottom:7px}
+    .phase-dec-list {list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px}
+    .phase-dec-list li {font-size:12.5px;color:var(--text-muted);line-height:1.45}
+    .phase-dec-list a {font-family:var(--mono);font-weight:700;font-size:12px;text-decoration:none}
+    .phase-dec-list a:hover {text-decoration:underline}
+    .dec-pill-row {display:flex;flex-wrap:wrap;gap:5px}
+    .dec-pill-row a {font-family:var(--mono);font-size:11.5px;font-weight:700;padding:2px 7px;border-radius:6px;background:var(--bg-card);border:1px solid var(--border);text-decoration:none;color:var(--accent)}
+    .dec-pill-row a:hover {background:var(--accent-soft);border-color:var(--accent)}
     main [id],section {scroll-margin-top:110px}
     :focus-visible {outline:2px solid var(--accent);outline-offset:3px}
     .matrix a,.risk-id a {font-weight:600}
     @media(max-width:1050px){.topbar{position:static}.topbar-inner{padding:12px;gap:8px}.nav-links{order:3;width:100%}main [id],section{scroll-margin-top:12px}}
-    @media(max-width:600px){.two-col,.arch-grid,.pillars,.stop-grid,.risk-grid{grid-template-columns:minmax(0,1fr)}.card{min-width:0;padding:12px}.hero{padding:16px}.container{padding-inline:12px}.cli-step code{overflow-wrap:anywhere}.matrix{min-width:840px}}
-    @media print {.searchbar,.trail{display:none}#records article{break-inside:avoid}}
+    @media(max-width:600px){.two-col,.arch-grid,.pillars,.stop-grid,.risk-grid,.phase-grid{grid-template-columns:minmax(0,1fr)}.card{min-width:0;padding:12px}.hero{padding:16px}.container{padding-inline:12px}.cli-step code{overflow-wrap:anywhere}.matrix{min-width:760px}}
+    @media print {.searchbar,.trail{display:none}#recordsBody tr{break-inside:avoid}}
   </style>
 </head>
 <body>
@@ -757,17 +780,17 @@
     <div class="topbar-inner">
       <div class="brand">
         <span class="brand-badge">OM</span>
-        <span>Architecture · Phase 1D</span>
+        <span>OM (Order Manager)</span>
       </div>
       <nav class="nav-links">
-        <a href="#references">Requirements</a>
+        <a href="#current-phase">Current Phase</a>
+        <a href="#phases">Phases</a>
         <a href="#architecture">Architecture</a>
         <a href="#lifecycle">Order FSM</a>
         <a href="#risk">Risk Gate</a>
-        <a href="#data">Data & Audit</a>
-        <a href="#repo-cli">Repo & CLI</a>
-        <a href="#roadmap">Roadmap</a>
-        <a href="#decisions">Decisions</a>
+        <a href="#data">Data &amp; Audit</a>
+        <a href="#repo-cli">Repo &amp; CLI</a>
+        <a href="#references">Requirements &amp; Decisions</a>
       </nav>
       <div class="actions">
         <button class="btn" id="themeBtn" type="button">Light Mode</button>
@@ -779,16 +802,18 @@
   <main class="container">
     <!-- HERO -->
     <div class="hero">
-      <div class="hero-eyebrow">OM · Phase 1D · Round 3 under review · Paper execution only</div>
-      <h1>How OM handles an order</h1>
-      <p>Follow a command from the <code>tt</code> client through the account thread, risk checks and SQLite ledger to the Paper broker. Links marked ↗ open published documents on GitHub. The embedded requirements and decisions work offline. The desktop terminal is planned for Phase 1E. Live execution remains gated.</p>
+      <div class="hero-eyebrow">OM (Order Manager) · Zerodha Trading Engine · Paper Execution Active · Live Gated</div>
+      <h1>OM (Order Manager)</h1>
+      <p>End-to-end visual architecture for the OM order management engine—from the <code>tt</code> CLI and future desktop terminal through the account thread, fail-closed Risk Gate, SQLite ledger, and audit chain to the Paper or Kite Connect broker. Links marked ↗ open published documents on GitHub; all embedded requirements and decisions work offline.</p>
       <nav class="trail" aria-label="Guided walkthrough">
+        <a href="#current-phase">Current Phase (All Combined)</a>
+        <a href="#phases">Phases &amp; Decisions</a>
         <a href="#architecture">01 · Service boundaries</a>
         <a href="#scenario-happy">02 · Full fill</a>
         <a href="#scenario-unknown_match">03 · Lost reply</a>
         <a href="#scenario-partial_cancel">04 · Cancel race</a>
         <a href="#transitions">05 · Transition matrix</a>
-        <a href="#references">Search requirements &amp; decisions</a>
+        <a href="#references">Requirements &amp; Decisions table</a>
       </nav>
       <div class="pillars">
         <div class="pillar">
@@ -818,6 +843,144 @@
         </div>
       </div>
     </div>
+
+    <!-- CURRENT PHASE: CUMULATIVE SYSTEM VIEW -->
+    <section id="current-phase">
+      <div class="sec-head">
+        <div>
+          <div class="sec-kicker">Cumulative System State · Baseline + Phases 1A + 1B + 1C + 1D</div>
+          <h2 class="sec-title">Current Phase — Addition of Everything Built So Far</h2>
+          <p class="sec-sub">A single consolidated view combining every crate, safety invariant, review round, and settled decision accumulated from the initial specification through Phase 1D.</p>
+        </div>
+      </div>
+      <nav class="trail" aria-label="Current phase links">
+        <a href="#phases">Jump to individual phases</a>
+        <a href="#references">All 165 requirements &amp; decisions</a>
+        <a href="https://github.com/puneetvyas/OM/blob/main/docs/IMPLEMENTATION-STATUS.md">Implementation status ↗</a>
+        <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md">Full decision log ↗</a>
+      </nav>
+
+      <div class="kpi-strip">
+        <div class="kpi-card">
+          <div class="kpi-label">Active Rust Crates</div>
+          <div class="kpi-value">7 + DuckDB</div>
+          <div class="kpi-note"><code>om-domain</code>, <code>om-storage</code>, <code>om-broker</code>, <code>om-risk</code>, <code>om-core</code>, <code>tt</code>, <code>om-market-history</code> (+ optional DuckDB)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Settled Decisions</div>
+          <div class="kpi-value">33 Total</div>
+          <div class="kpi-note">6 Owner Decisions (<code>OD-1..6</code>) + 27 Architecture Decisions (<code>ADR-01..27</code>)</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Review &amp; Audit Rigour</div>
+          <div class="kpi-value">25 Rounds</div>
+          <div class="kpi-note">Phase 1A (8) · 1B (8) · 1C (6) · 1D (3), all logged with regression tests</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Verified Latency &amp; Tests</div>
+          <div class="kpi-value">40.02 ms p99</div>
+          <div class="kpi-note">182 default + 2 DuckDB tests passing; Halt 50 orders in 25.92 ms</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Execution Mode</div>
+          <div class="kpi-value">Paper Live</div>
+          <div class="kpi-note">End-to-end paper trading active; Live gated on <code>L-1..5</code> &amp; <code>Z-1..8</code></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="matrix-wrap">
+          <table class="matrix cum-table">
+            <thead>
+              <tr>
+                <th>Phase Layer</th>
+                <th>Status</th>
+                <th>Crates / Artifacts Added</th>
+                <th>Cumulative Capabilities Added to OM</th>
+                <th>Decisions Included</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><a href="#phase-baseline"><strong>Baseline</strong></a><br><code>v0.01</code></td>
+                <td><span class="tag tag-green">Signed Off</span></td>
+                <td>Spec, Design, Decisions, Risk Defaults</td>
+                <td>Personal/family scope, Kite Connect primary + Kite CLI manual-only boundary, single core service + unified Risk Gate, paper-before-live rule, Rust/Tauri/SQLite/DuckDB stack, approved opening risk limits &amp; 8-year retention.</td>
+                <td>
+                  <div class="dec-pill-row">
+                    <a href="#phase-baseline">OD-1..6</a>
+                    <a href="#ref-ADR-01">ADR-01</a><a href="#ref-ADR-02">ADR-02</a><a href="#ref-ADR-03">ADR-03</a><a href="#ref-ADR-04">ADR-04</a><a href="#ref-ADR-05">ADR-05</a><a href="#ref-ADR-06">ADR-06</a>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td><a href="#phase-1a"><strong>+ Phase 1A</strong></a><br><code>v0.02</code></td>
+                <td><span class="tag tag-green">Done · 8 rounds</span></td>
+                <td><code>om-domain</code><br><code>om-storage</code></td>
+                <td>Exact <code>Decimal</code> money &amp; UTC timestamps, 10-state Order FSM with <code>PartiallyFilled</code>/<code>PartiallyCancelled</code>, 20-char <code>ClientTag</code>, 3-tier matcher, atomic SQLite ledger, Keychain-backed HMAC-SHA256 audit chain + signed external anchor.</td>
+                <td>
+                  <div class="dec-pill-row">
+                    <a href="#ref-ADR-07">ADR-07</a><a href="#ref-ADR-08">ADR-08</a><a href="#ref-ADR-10">ADR-10</a><a href="#ref-ADR-11">ADR-11</a><a href="#ref-ADR-12">ADR-12</a><a href="#ref-ADR-14">ADR-14</a>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td><a href="#phase-1b"><strong>+ Phase 1B</strong></a><br><code>v0.3–v0.3.1</code></td>
+                <td><span class="tag tag-green">Done · 8 rounds</span></td>
+                <td><code>om-broker</code><br><code>holidays.toml</code></td>
+                <td><code>BrokerAdapter</code> trait, state-bound OAuth, hardened <code>/usr/bin/curl</code> transport, RFC 4330 SNTP clock check, instrument master guards, binary WS tick decoder, dual-clock staleness, 2026–2027 holiday calendar, 7-point pre-market checks, account-verified <code>kite</code> CLI adapter.</td>
+                <td>
+                  <div class="dec-pill-row">
+                    <a href="#ref-ADR-15">ADR-15</a><a href="#ref-ADR-16">ADR-16</a><a href="#ref-ADR-17">ADR-17</a><a href="#ref-ADR-18">ADR-18</a>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td><a href="#phase-1c"><strong>+ Phase 1C</strong></a><br><code>v0.4</code></td>
+                <td><span class="tag tag-green">Done · 6 rounds</span></td>
+                <td><code>om-risk</code><br><code>charges.toml</code></td>
+                <td>Synchronous fail-closed Risk Gate (<code>RSK-1..11</code>), crate-private <code>ApprovedOrder</code>, per-account <code>AccountExecutor</code> with full dequeue re-check, <code>8/s</code> + <code>400/min</code> exit-first queue, crash recovery, fast batched Halt, durable per-leg Flatten, offline Paper Engine with realistic charges.</td>
+                <td>
+                  <div class="dec-pill-row">
+                    <a href="#ref-ADR-19">ADR-19</a><a href="#ref-ADR-20">ADR-20</a><a href="#ref-ADR-21">ADR-21</a><a href="#ref-ADR-22">ADR-22</a>
+                  </div>
+                </td>
+              </tr>
+              <tr>
+                <td><a href="#phase-1d"><strong>+ Phase 1D</strong></a><br><code>phase-1d</code></td>
+                <td><span class="tag tag-blue">Built · 3 rounds</span></td>
+                <td><code>om-core</code>, <code>tt</code><br><code>om-market-history</code><br><code>om-market-history-duckdb</code></td>
+                <td>Runnable headless daemon (one owner thread per account, Halt-priority mailbox, exclusive home lock, <code>0600</code> Unix socket IPC), WS-buffer-first &amp; book-verified reconciliation, live Kite WS driver, preview-first <code>tt</code> CLI (<code>--json</code>, exit codes <code>0, 2–7</code>), decoupled off-path tick/candle history + optional DuckDB/Parquet store.</td>
+                <td>
+                  <div class="dec-pill-row">
+                    <a href="#ref-ADR-09">ADR-09</a><a href="#ref-ADR-13">ADR-13</a><a href="#ref-ADR-23">ADR-23</a><a href="#ref-ADR-24">ADR-24</a><a href="#ref-ADR-25">ADR-25</a><a href="#ref-ADR-26">ADR-26</a><a href="#ref-ADR-27">ADR-27</a>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+            <tfoot>
+              <tr>
+                <td><strong>= Current Phase</strong></td>
+                <td><span class="tag tag-blue">Combined System</span></td>
+                <td><strong>All 7 active crates + optional DuckDB</strong></td>
+                <td><strong>Complete runnable paper-trading core &amp; CLI:</strong> write-before-send SQLite ledger, HMAC audit chain, fail-closed Risk Gate, exit-first rate limiter, crash recovery, Halt/Flatten, reconciliation, live/seeded quotes, off-path history, and deterministic <code>tt</code> CLI.</td>
+                <td><strong>OD-1..6 + ADR-01..27 (All 33 decisions active)</strong></td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <div class="stop-grid" style="margin-top:16px">
+          <div class="stop-box halt" style="border-top-color:var(--green)">
+            <h4><span>Ready &amp; Runnable Today</span><span class="tag tag-green">Paper Mode</span></h4>
+            <p>Start <code>om-core</code> locally and place, modify, cancel, reconcile, halt, and flatten paper orders via <code>tt</code> with full risk checks, durable SQLite ledger, tamper-evident audit chain, and off-path market history.</p>
+          </div>
+          <div class="stop-box flatten" style="border-top-color:var(--purple)">
+            <h4><span>Next &amp; Gated Ahead</span><span class="tag tag-purple">1E · 1F · R2+</span></h4>
+            <p><a href="#phase-1e">Phase 1E</a> adds the Tauri + TypeScript desktop terminal; <a href="#phase-1f">Phase 1F</a> runs failure drills &amp; the 10-day soak; Live trading remains locked until pre-live checks <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live"><code>L-1..5</code> ↗</a> and <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live"><code>Z-1..8</code> ↗</a> pass.</p>
+          </div>
+        </div>
+      </div>
+    </section>
 
     <!-- SECTION 1: INTERACTIVE ARCHITECTURE -->
     <section id="architecture">
@@ -1759,23 +1922,35 @@
       </div>
     </section>
 
-    <!-- SECTION 6: ROADMAP -->
-    <section id="roadmap">
+    <!-- SECTION 6: PHASES & DECISIONS PER PHASE -->
+    <section id="phases">
+      <div id="roadmap"></div>
+      <div id="decisions"></div>
       <div class="sec-head">
         <div>
-          <div class="sec-kicker">06 · Delivery Plan</div>
-          <h2 class="sec-title">Release Roadmap (R1–R4) &amp; R1 Build Phases</h2>
-          <p class="sec-sub">Each release must pass its live/simulated exit test before the next begins.</p>
+          <div class="sec-kicker">06 · Delivery Plan &amp; Decisions per Phase</div>
+          <h2 class="sec-title">Phases &amp; Architecture Decisions</h2>
+          <p class="sec-sub">Every release stage (R1–R4) and R1 build phase with its deliverables, requirements, and the exact Owner Decisions (<code>OD-1..6</code>) and ADRs (<code>ADR-01..27</code>) settled in that phase. See <a href="#current-phase">Current Phase</a> for the cumulative addition of everything built so far.</p>
         </div>
       </div>
-      <nav class="trail" aria-label="roadmap references"><a href="https://github.com/puneetvyas/OM/blob/main/docs/spec/functional-specification.md#acceptance-scenarios">Acceptance scenarios ↗</a><a href="https://github.com/puneetvyas/OM/blob/main/docs/DESIGN.md#8-release-1-paper--monitoring-implementation-roadmap">Release plan ↗</a><a href="https://github.com/puneetvyas/OM/blob/main/docs/IMPLEMENTATION-STATUS.md">Published status ↗</a></nav>
-
+      <nav class="trail" aria-label="phase references">
+        <a href="#current-phase">Current Phase (All Combined)</a>
+        <a href="#phase-baseline">Baseline</a>
+        <a href="#phase-1a">Phase 1A</a>
+        <a href="#phase-1b">Phase 1B</a>
+        <a href="#phase-1c">Phase 1C</a>
+        <a href="#phase-1d">Phase 1D</a>
+        <a href="#phase-1e">Phase 1E</a>
+        <a href="#phase-1f">Phase 1F</a>
+        <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md">DECISIONS.md ↗</a>
+        <a href="https://github.com/puneetvyas/OM/blob/main/docs/IMPLEMENTATION-STATUS.md">Published status ↗</a>
+      </nav>
 
       <div class="release-strip">
         <div class="rel-card active-rel">
-          <span class="tag tag-blue">R1 · UP NEXT</span>
+          <span class="tag tag-blue">R1 · IN PROGRESS</span>
           <div class="rel-title">Paper &amp; Monitoring</div>
-          <div class="rel-desc">Live feeds, watchlists, charts, paper trading, risk gate, pre-market checks, <code>tt</code> CLI.</div>
+          <div class="rel-desc">Live feeds, watchlists, charts, paper trading, risk gate, pre-market checks, <code>tt</code> CLI, desktop UI.</div>
           <div class="rel-exit">Exit: 10 trading days · 0 unexplained diffs</div>
         </div>
         <div class="rel-card">
@@ -1799,263 +1974,336 @@
       </div>
 
       <div class="phase-grid">
-        <div class="phase-card">
-          <div class="phase-head"><span class="phase-code">PHASE 1A · ✅ v0.02</span><span class="chip">Foundation</span></div>
-          <div class="phase-title">Workspace, Ledger &amp; Keychain</div>
-          <div class="phase-desc">Rust workspace (<code>om-domain</code>, <code>om-storage</code>), atomic SQLite migrations, HMAC-SHA256 audit log + signed anchor, <code>defaults.toml</code>, native macOS Keychain.</div>
+        <div class="phase-card" id="phase-baseline">
+          <div class="phase-head"><span class="phase-code">BASELINE · ✅ v0.01</span><span class="chip">Owner Sign-Off</span></div>
+          <div class="phase-title">Specification, Scope &amp; Architectural Baseline</div>
+          <div class="phase-desc">Locked functional requirements, security boundaries, broker policy, risk defaults (<code>config/defaults.toml</code>), and tech stack before writing code.</div>
+          <div class="chip-row"><span class="chip">OD-1..6</span><span class="chip">ADR-01..06</span></div>
+          <div class="phase-decisions">
+            <div class="phase-dec-label">Owner Decisions (Signed Off Dec 27, 2026)</div>
+            <ul class="phase-dec-list">
+              <li><strong>OD-1 · Static IP Hosting:</strong> Local machine for R1–R2 (paper needs no static IP); private server for R3 unattended strategies.</li>
+              <li><strong>OD-2 · Account Scope:</strong> Strictly personal &amp; immediate family for v1.</li>
+              <li><strong>OD-3 · Markets:</strong> All Zerodha segments modeled from R1 (NSE, BSE, NFO, BFO, CDS, MCX), paper-first.</li>
+              <li><strong>OD-4 · Opening Risk Limits:</strong> 10% order, 1% stop risk, 3% daily loss, 80% margin, 25% underlying, 8/s rate, 5s stale.</li>
+              <li><strong>OD-5 · Retention:</strong> 8-year ledger/audit retention (confirm with accountant pre-R2); 30 days raw ticks.</li>
+              <li><strong>OD-6 · Tech Stack:</strong> Rust (<code>om-core</code>, <code>tt</code>) + Tauri/TypeScript + SQLite + DuckDB/Parquet + Python strategies.</li>
+            </ul>
+            <div class="phase-dec-label" style="margin-top:10px">Core Baseline ADRs</div>
+            <ul class="phase-dec-list">
+              <li><a href="#ref-ADR-01">ADR-01</a> — Kite Connect primary for live data, postbacks, and automated orders.</li>
+              <li><a href="#ref-ADR-02">ADR-02</a> — Kite CLI optional secondary for reads &amp; manual fallback only (<code>ACT-12</code>).</li>
+              <li><a href="#ref-ADR-03">ADR-03</a> — Single Core Service + Unified Risk Gate (zero bypass paths).</li>
+              <li><a href="#ref-ADR-04">ADR-04</a> — Paper trading ships before live trading (R1 before R2).</li>
+              <li><a href="#ref-ADR-05">ADR-05</a> — Personal &amp; immediate family scope for v1.</li>
+              <li><a href="#ref-ADR-06">ADR-06</a> — Rust + Tauri/TS + Python + SQLite + Parquet/DuckDB stack.</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="phase-card" id="phase-1a">
+          <div class="phase-head"><span class="phase-code">PHASE 1A · ✅ v0.02</span><span class="chip">Foundation · 8 Reviews</span></div>
+          <div class="phase-title">Domain Model, 10-State FSM, Ledger &amp; Keychain</div>
+          <div class="phase-desc">Rust workspace (<code>om-domain</code>, <code>om-storage</code>), exact <code>Decimal</code> money, 10-state order lifecycle, 3-tier tag matcher, atomic SQLite migrations, HMAC-SHA256 audit log + signed anchor, native macOS Keychain.</div>
           <div class="chip-row"><span class="chip">INT-1..2</span><span class="chip">SEC-1</span><span class="chip">SEC-7</span></div>
+          <div class="phase-decisions">
+            <div class="phase-dec-label">Decisions in Phase 1A</div>
+            <ul class="phase-dec-list">
+              <li><a href="#ref-ADR-07">ADR-07</a> — 10-State Order Lifecycle FSM (first-class <code>PartiallyFilled</code> &amp; <code>PartiallyCancelled</code>).</li>
+              <li><a href="#ref-ADR-08">ADR-08</a> — Deferred <code>cancel_requested</code> latch for in-flight cancellations.</li>
+              <li><a href="#ref-ADR-10">ADR-10</a> — 3-Tier Kite <code>tag</code> reconciliation &amp; non-terminal escalated <code>Unknown</code>.</li>
+              <li><a href="#ref-ADR-11">ADR-11</a> — In-flight <code>PendingCancel</code> / <code>PendingReplace</code> overlays &amp; Flatten terminal barrier.</li>
+              <li><a href="#ref-ADR-12">ADR-12</a> — Monotonic state transitions and early fills before ACK.</li>
+              <li><a href="#ref-ADR-14">ADR-14</a> — Keychain-backed HMAC-SHA256 audit chain + signed external anchor.</li>
+            </ul>
+          </div>
         </div>
-        <div class="phase-card">
-          <div class="phase-head"><span class="phase-code">PHASE 1B · ✅ v0.3</span><span class="chip">Connectivity</span></div>
-          <div class="phase-title">Kite Adapters &amp; Pre-Market Checks</div>
-          <div class="phase-desc"><code>om-broker</code>: OAuth (<code>state</code>-bound), REST &amp; <code>curl</code> transport, instrument guards &amp; diffs, binary WS codecs, dual-clock staleness, 2026–2027 holiday calendar, 7-point SNTP/IP pre-market, account-verified <code>kite</code> CLI.</div>
+
+        <div class="phase-card" id="phase-1b">
+          <div class="phase-head"><span class="phase-code">PHASE 1B · ✅ v0.3–v0.3.1</span><span class="chip">Connectivity · 8 Reviews</span></div>
+          <div class="phase-title">Kite Adapters, Feed Codecs &amp; Pre-Market Checks</div>
+          <div class="phase-desc"><code>om-broker</code>: <code>state</code>-bound OAuth, hardened <code>/usr/bin/curl</code> transport, instrument master guards &amp; diffs, binary WS codecs, dual-clock staleness, 2026–2027 holiday calendar, 7-point SNTP/IP pre-market checks, account-verified <code>kite</code> CLI.</div>
           <div class="chip-row"><span class="chip">ACC-1..3</span><span class="chip">MKT-1</span><span class="chip">MKT-5</span></div>
+          <div class="phase-decisions">
+            <div class="phase-dec-label">Decisions in Phase 1B</div>
+            <ul class="phase-dec-list">
+              <li><a href="#ref-ADR-15">ADR-15</a> — Hardened <code>/usr/bin/curl</code> HTTPS transport, RFC 4330 SNTP &amp; OAuth <code>state</code> binding.</li>
+              <li><a href="#ref-ADR-16">ADR-16</a> — Dual-clock market freshness (macOS sleep + rollback safe) &amp; provisional calendar semantics.</li>
+              <li><a href="#ref-ADR-17">ADR-17</a> — Account-bound <code>kite</code> CLI identity verification &amp; offline binary contract tests.</li>
+              <li><a href="#ref-ADR-18">ADR-18</a> — Strict <code>broker_order_id</code> validation on requests and broker acknowledgements.</li>
+            </ul>
+          </div>
         </div>
-        <div class="phase-card">
-          <div class="phase-head"><span class="phase-code">PHASE 1C · ✅ v0.4</span><span class="chip">Safety Core</span></div>
-          <div class="phase-title">Risk Gate, AccountExecutor &amp; Paper Engine</div>
-          <div class="phase-desc"><code>om-risk</code>: Risk Gate (<code>RSK-1..11</code>), one <code>AccountExecutor</code> per account with a full re-check before every send, restart recovery, batched Halt, durable per-leg Flatten, and the offline Paper Engine. Confirmation to broker entry: 16–19 ms p99.</div>
+
+        <div class="phase-card" id="phase-1c">
+          <div class="phase-head"><span class="phase-code">PHASE 1C · ✅ v0.4</span><span class="chip">Safety Core · 6 Reviews</span></div>
+          <div class="phase-title">Risk Gate, AccountExecutor, Stop Controls &amp; Paper Engine</div>
+          <div class="phase-desc"><code>om-risk</code>: Fail-closed Risk Gate (<code>RSK-1..11</code>), single <code>AccountExecutor</code> per account with full dequeue re-check, crash recovery, batched Halt, durable per-leg Flatten, and modular offline Paper Engine (<code>config/charges.toml</code>).</div>
           <div class="chip-row"><span class="chip">RSK-1..11</span><span class="chip">STP-1..6</span><span class="chip">STR-1</span></div>
+          <div class="phase-decisions">
+            <div class="phase-dec-label">Decisions in Phase 1C</div>
+            <ul class="phase-dec-list">
+              <li><a href="#ref-ADR-19">ADR-19</a> — Synchronous fail-closed Risk Gate, crate-private approval, mixed limit rollover &amp; IST hours.</li>
+              <li><a href="#ref-ADR-20">ADR-20</a> — One execution owner per account, immutable <code>AdmittedOrder</code> &amp; full pre-send re-check.</li>
+              <li><a href="#ref-ADR-21">ADR-21</a> — Fast batched Halt, aggregate protective-stop coverage &amp; durable per-leg Flatten.</li>
+              <li><a href="#ref-ADR-22">ADR-22</a> — Modular offline Paper Engine, shared <code>QuoteBook</code>, calendar-aware expiry &amp; auto-save.</li>
+            </ul>
+          </div>
         </div>
-        <div class="phase-card">
-          <div class="phase-head"><span class="phase-code">PHASE 1D · BUILT, AWAITING SIGN-OFF</span><span class="chip">Daemon + CLI</span></div>
-          <div class="phase-title"><code>om-core</code> IPC, Live WS &amp; <code>tt</code> CLI</div>
-          <div class="phase-desc">One thread per account with Halt first, reconciliation on start, reconnect and every 60 s, live prices with subscriptions that follow orders and positions, a local socket, and the <code>tt</code> command line. Paper only. Retries check the original placement. All active orders stay in reconciliation. Live login, margin and latency are open.</div>
+
+        <div class="phase-card active-phase" id="phase-1d">
+          <div class="phase-head"><span class="phase-code">PHASE 1D · 🔎 BUILT (CURRENT)</span><span class="chip">Daemon + CLI · 3 Reviews</span></div>
+          <div class="phase-title"><code>om-core</code> Service, Reconciliation, History &amp; <code>tt</code> CLI</div>
+          <div class="phase-desc">Runnable daemon with one owner thread per account, Halt-first mailbox, startup/reconnect/periodic reconciliation, live Kite WS driver, <code>0600</code> Unix socket IPC, preview-first <code>tt</code> CLI, and decoupled off-path market history (in-memory + optional DuckDB/Parquet).</div>
           <div class="chip-row"><span class="chip">CLI-1..8</span><span class="chip">POS-1</span><span class="chip">POS-5..6</span></div>
+          <div class="phase-decisions">
+            <div class="phase-dec-label">Decisions in Phase 1D</div>
+            <ul class="phase-dec-list">
+              <li><a href="#ref-ADR-09">ADR-09</a> — Deterministic WS-buffer-first cold rebuild &amp; startup reconciliation sequence.</li>
+              <li><a href="#ref-ADR-13">ADR-13</a> — Empty-DB cold boot enters <code>HALTED</code> + tag-first <code>EXTERNAL</code> deduplication.</li>
+              <li><a href="#ref-ADR-23">ADR-23</a> — Decoupled analytical market history trait (<code>om-market-history</code>) &amp; off-path DuckDB/Parquet adapter.</li>
+              <li><a href="#ref-ADR-24">ADR-24</a> — One owner thread per account with Halt-priority mailbox lane.</li>
+              <li><a href="#ref-ADR-25">ADR-25</a> — Position check over the broker's own intraday period, confirmed across two readings.</li>
+              <li><a href="#ref-ADR-26">ADR-26</a> — <code>BrokerAdapter</code> trait as the sole broker surface (unknown margin/size fails closed).</li>
+              <li><a href="#ref-ADR-27">ADR-27</a> — Market history stores only observed ticks/candles (<code>is_complete</code> flags gaps).</li>
+            </ul>
+          </div>
         </div>
-        <div class="phase-card">
-          <div class="phase-head"><span class="phase-code">PHASE 1E</span><span class="chip">Desktop UI</span></div>
-          <div class="phase-title">Tauri + TypeScript Terminal</div>
-          <div class="phase-desc">Dockable layouts, colour-linked panels, command palette, watchlists, 5-level depth, charts + 40 indicators, alerts, health view.</div>
+
+        <div class="phase-card" id="phase-1e">
+          <div class="phase-head"><span class="phase-code">PHASE 1E · PLANNED</span><span class="chip">Desktop UI</span></div>
+          <div class="phase-title">Tauri v2 + TypeScript Multi-Monitor Terminal</div>
+          <div class="phase-desc">Dockable layouts, colour-linked panels, command palette, watchlists, 5-level depth, charts with 40+ indicators, alerts, and system health view talking exclusively to <code>om-core</code> IPC with zero credentials in the UI.</div>
           <div class="chip-row"><span class="chip">WSP-1..6</span><span class="chip">CHT-1..3</span><span class="chip">ALT-1..2</span></div>
+          <div class="phase-decisions">
+            <div class="phase-dec-label">Governing Decisions</div>
+            <ul class="phase-dec-list">
+              <li>Inherits <a href="#ref-ADR-03">ADR-03</a> (no direct broker calls from UI) &amp; <a href="#ref-ADR-06">ADR-06</a> (Tauri v2 + React/TypeScript).</li>
+              <li>No new Phase 1E ADRs yet — will be added here as desktop architecture decisions are settled.</li>
+            </ul>
+          </div>
         </div>
-        <div class="phase-card">
-          <div class="phase-head"><span class="phase-code">PHASE 1F</span><span class="chip">Verification</span></div>
-          <div class="phase-title">Failure Drills &amp; 10-Day Soak</div>
-          <div class="phase-desc">Automated simulation of lost replies, crashes, stale feeds, rate bursts, Kite CLI strategy blocks, then 10-day paper soak.</div>
+
+        <div class="phase-card" id="phase-1f">
+          <div class="phase-head"><span class="phase-code">PHASE 1F · PLANNED</span><span class="chip">R1 Exit &amp; Pre-Live Gate</span></div>
+          <div class="phase-title">Failure Drills, 10-Day Soak &amp; Pre-Live Verification</div>
+          <div class="phase-desc">Automated simulation of lost replies, crashes, stale feeds, rate bursts, and Kite CLI strategy blocks, followed by a 10-day live-monitoring paper soak before unlocking R2 Live manual trading.</div>
           <div class="chip-row"><span class="chip">ACT-1..12</span><span class="chip">NFR-1..9</span></div>
+          <div class="phase-decisions">
+            <div class="phase-dec-label">Pre-Live Verification Gates (Before R2 Live)</div>
+            <ul class="phase-dec-list">
+              <li><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live"><code>L-1..L-5</code> ↗</a> — Live OAuth + instruments, signed-in <code>kite</code> CLI, unlocked Keychain, real macOS sleep/wake, verified 2027 MCX/CDS circulars.</li>
+              <li><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live"><code>Z-1..Z-8</code> ↗</a> — Manual verification of Zerodha API rate limits, daily caps, MCX/MTF rules, and static IP scope.</li>
+            </ul>
+          </div>
         </div>
       </div>
     </section>
 
-    <!-- SECTION 7: OWNER DECISIONS -->
-    <section id="decisions">
+    <section id="references">
       <div class="sec-head">
         <div>
-          <div class="sec-kicker">07 · Sign-Off Record</div>
-          <h2 class="sec-title">Signed-Off Owner Decisions (from <code>docs/DECISIONS.md</code>)</h2>
-          <p class="sec-sub">All 6 owner decisions approved on Dec 27, 2026; <code>ADR-01..27</code> settled across Phases 1A to 1D.</p>
+          <div class="sec-kicker">07 · Complete Traceability Register</div>
+          <h2 class="sec-title">Requirements and decisions</h2>
+          <p class="guide">Search and filter all 138 requirements &amp; acceptance scenarios plus 27 architecture decisions in one table. Select an ID anywhere in the blueprint to jump directly to its row here.</p>
         </div>
       </div>
-      <nav class="trail" aria-label="decisions references"><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#2-owner-decisions-signed-off--dec-27-2026">Owner decisions ↗</a><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live">Pre-live checks ↗</a><a href="#references">Search all decisions</a></nav>
-
-
-      <div class="dec-grid">
-        <div class="dec-card">
-          <strong>✅ OD-1 · Static IP Hosting</strong>
-          <span>Local machine for R1–R2 (paper mode needs no static IP); private server planned for R3 unattended strategies.</span>
-        </div>
-        <div class="dec-card">
-          <strong>✅ OD-2 · Account Scope</strong>
-          <span>Strictly personal &amp; immediate family for v1 (avoids broker empanelment &amp; SEBI RA licensing).</span>
-        </div>
-        <div class="dec-card">
-          <strong>✅ OD-3 · Initial Markets</strong>
-          <span>All Zerodha segments modeled cleanly from R1 (NSE, BSE, NFO, BFO, CDS, MCX), starting with paper trading &amp; monitoring.</span>
-        </div>
-        <div class="dec-card">
-          <strong>✅ OD-4 · Opening Risk Limits</strong>
-          <span>Approved defaults in <code>config/defaults.toml</code> (10% order, 1% stop risk, 3% daily loss, 80% margin, 8/s rate, 5s stale).</span>
-        </div>
-        <div class="dec-card">
-          <strong>✅ OD-5 · Data Retention</strong>
-          <span>8-year ledger/audit retention (confirm with accountant before R2 live); 30 days default for raw ticks.</span>
-        </div>
-        <div class="dec-card">
-          <strong>✅ OD-6 · Tech Stack</strong>
-          <span>Approved Rust (<code>om-core</code>, <code>tt</code>) + Tauri/TypeScript + SQLite + DuckDB/Parquet + Python strategies.</span>
-        </div>
-      </div>
-    </section>
-    <section id="references">
-      <h2 class="sec-title">Requirements and decisions</h2>
-      <p class="guide">Search 138 requirements and acceptance scenarios plus 27 architecture decisions. The original specification describes the target product, including an eight-state sketch. The technical design defines the current ten states. Select an ID anywhere in the blueprint to read its source text here.</p>
 
       <nav class="trail" aria-label="Reference sources"><a href="https://github.com/puneetvyas/OM/blob/main/docs/spec/functional-specification.md#functional-requirements">Full specification ↗</a><a href="https://github.com/puneetvyas/OM/blob/main/docs/DESIGN.md#2-system-architecture">Technical design ↗</a><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md">Decisions ↗</a><a href="https://github.com/puneetvyas/OM/blob/main/README.md">README ↗</a></nav>
+      <div class="pill-bar" id="refFilters" style="margin-bottom:12px">
+        <button class="pill active" type="button" data-ref-kind="all">All (165)</button>
+        <button class="pill" type="button" data-ref-kind="requirement">Requirements (126)</button>
+        <button class="pill" type="button" data-ref-kind="acceptance">Acceptance (12)</button>
+        <button class="pill" type="button" data-ref-kind="adr">Decisions / ADRs (27)</button>
+      </div>
       <div class="searchbar">
-        <input id="lookup" type="search" placeholder="Search by ID or text, e.g. ACT-1 or partial fill" aria-label="Filter requirements and decisions">
+        <input id="lookup" type="search" placeholder="Search by ID, phase, category or text, e.g. ADR-24, ACT-1, Phase 1C, partial fill" aria-label="Filter requirements and decisions">
         <button type="button" class="btn" id="clearLookup">Clear</button>
         <output id="found" aria-live="polite"></output>
       </div>
-      <nav class="trail" aria-label="Return to diagrams"><a href="#architecture">Architecture</a><a href="#lifecycle">Lifecycle</a><a href="#transitions">Matrix</a><a href="#risk">Risk</a><a href="#repo-cli">CLI</a></nav>
-      <div id="records">
+      <nav class="trail" aria-label="Return to diagrams"><a href="#current-phase">Current Phase</a><a href="#phases">Phases</a><a href="#architecture">Architecture</a><a href="#lifecycle">Lifecycle</a><a href="#transitions">Matrix</a><a href="#risk">Risk</a><a href="#repo-cli">CLI</a></nav>
+      <div class="card">
+        <div class="matrix-wrap">
+          <table class="matrix ref-table" id="recordsTable">
+            <thead>
+              <tr>
+                <th>ID</th>
+                <th>Type &amp; Area</th>
+                <th>Phase / Release</th>
+                <th>Specification / Decision Rationale</th>
+              </tr>
+            </thead>
+            <tbody id="recordsBody">
 <!-- BEGIN generated references -->
-<article id="ref-ACC-1"><h3><a href="#ref-ACC-1">ACC-1</a> · Sign-in and accounts</h3><p>Sign in through Zerodha’s own login page. The terminal never asks for or stores the Zerodha password or 2FA code. · R1</p></article>
-<article id="ref-ACC-2"><h3><a href="#ref-ACC-2">ACC-2</a> · Sign-in and accounts</h3><p>Show session state at all times: signed in, expiring, expired or signed out elsewhere. · R1</p></article>
-<article id="ref-ACC-3"><h3><a href="#ref-ACC-3">ACC-3</a> · Sign-in and accounts</h3><p>Run a pre-market check covering sign-in, static IP, clock, data feed, instrument list and available margin. · R1</p></article>
-<article id="ref-ACC-4"><h3><a href="#ref-ACC-4">ACC-4</a> · Sign-in and accounts</h3><p>Support several family accounts, each with its own credentials, limits and ledger. · R2</p></article>
-<article id="ref-ACC-5"><h3><a href="#ref-ACC-5">ACC-5</a> · Sign-in and accounts</h3><p>Show the active account by name and colour on every order ticket. · R2</p></article>
-<article id="ref-ACC-6"><h3><a href="#ref-ACC-6">ACC-6</a> · Sign-in and accounts</h3><p>Show whether the terminal is in paper or live mode, using colour and text, on every window. · R1</p></article>
-<article id="ref-WSP-1"><h3><a href="#ref-WSP-1">WSP-1</a> · Workspace</h3><p>Provide dockable, resizable panels across several monitors, saved as named layouts. · R1</p></article>
-<article id="ref-WSP-2"><h3><a href="#ref-WSP-2">WSP-2</a> · Workspace</h3><p>Include ready layouts for intraday, options, investing and strategy monitoring. · R1</p></article>
-<article id="ref-WSP-3"><h3><a href="#ref-WSP-3">WSP-3</a> · Workspace</h3><p>Link panels by colour, so choosing a symbol in one updates the others. · R1</p></article>
-<article id="ref-WSP-4"><h3><a href="#ref-WSP-4">WSP-4</a> · Workspace</h3><p>Offer a command palette for every action, such as BUY INFY 10 LIMIT 1500, which opens a filled ticket. · R1</p></article>
-<article id="ref-WSP-5"><h3><a href="#ref-WSP-5">WSP-5</a> · Workspace</h3><p>Allow every shortcut to be changed, and block conflicting shortcuts on order actions. · R1</p></article>
-<article id="ref-WSP-6"><h3><a href="#ref-WSP-6">WSP-6</a> · Workspace</h3><p>Provide light, dark and high-contrast themes. Never use colour as the only sign of profit or loss. · R1</p></article>
-<article id="ref-MKT-1"><h3><a href="#ref-MKT-1">MKT-1</a> · Market data and watchlists</h3><p>Refresh the instrument list each trading day, and flag changes in lot size, tick size or expiry. · R1</p></article>
-<article id="ref-MKT-2"><h3><a href="#ref-MKT-2">MKT-2</a> · Market data and watchlists</h3><p>Search by symbol, company name, expiry, strike and option type. · R1</p></article>
-<article id="ref-MKT-3"><h3><a href="#ref-MKT-3">MKT-3</a> · Market data and watchlists</h3><p>Support unlimited named watchlists with sorting, grouping, notes and custom columns. · R1</p></article>
-<article id="ref-MKT-4"><h3><a href="#ref-MKT-4">MKT-4</a> · Market data and watchlists</h3><p>Show last price, change, volume, open interest, day range, circuit limits and five-level depth. · R1</p></article>
-<article id="ref-MKT-5"><h3><a href="#ref-MKT-5">MKT-5</a> · Market data and watchlists</h3><p>Mark any price as stale when no update arrives within a set time during market hours. · R1</p></article>
-<article id="ref-MKT-6"><h3><a href="#ref-MKT-6">MKT-6</a> · Market data and watchlists</h3><p>Provide a depth ladder that supports click-to-place, drag-to-modify and one-click cancel. · R2</p></article>
-<article id="ref-MKT-7"><h3><a href="#ref-MKT-7">MKT-7</a> · Market data and watchlists</h3><p>Show market breadth, sector heatmap, top movers and most active contracts for a chosen universe. · R2</p></article>
-<article id="ref-MKT-8"><h3><a href="#ref-MKT-8">MKT-8</a> · Market data and watchlists</h3><p>Scan the chosen universe by price, volume, open interest and indicator conditions. · R4</p></article>
-<article id="ref-CHT-1"><h3><a href="#ref-CHT-1">CHT-1</a> · Charts</h3><p>Show candle, bar, line, area and Heikin Ashi charts from one minute to one month. · R1</p></article>
-<article id="ref-CHT-2"><h3><a href="#ref-CHT-2">CHT-2</a> · Charts</h3><p>Offer at least 40 indicators, including moving averages, RSI, MACD, Bollinger Bands, ATR, VWAP and Supertrend. · R1</p></article>
-<article id="ref-CHT-3"><h3><a href="#ref-CHT-3">CHT-3</a> · Charts</h3><p>Save drawings and indicator templates for each instrument. · R1</p></article>
-<article id="ref-CHT-4"><h3><a href="#ref-CHT-4">CHT-4</a> · Charts</h3><p>Show orders, average price, stops and targets on the chart. · R2</p></article>
-<article id="ref-CHT-5"><h3><a href="#ref-CHT-5">CHT-5</a> · Charts</h3><p>Allow orders to be placed and moved from the chart, through the same confirmation and risk checks. · R2</p></article>
-<article id="ref-CHT-6"><h3><a href="#ref-CHT-6">CHT-6</a> · Charts</h3><p>Support several charts in one view, symbol comparison and spread charts. · R2</p></article>
-<article id="ref-CHT-7"><h3><a href="#ref-CHT-7">CHT-7</a> · Charts</h3><p>Replay a past session at variable speed, with paper orders. · R4</p></article>
-<article id="ref-ORD-1"><h3><a href="#ref-ORD-1">ORD-1</a> · Order entry and management</h3><p>Support market, limit, stop-loss limit and stop-loss market orders. · R1 paper, R2 live</p></article>
-<article id="ref-ORD-2"><h3><a href="#ref-ORD-2">ORD-2</a> · Order entry and management</h3><p>Support delivery, intraday and carry-forward products, and show only valid choices for the instrument. · R1 paper, R2 live</p></article>
-<article id="ref-ORD-3"><h3><a href="#ref-ORD-3">ORD-3</a> · Order entry and management</h3><p>Support day, immediate-or-cancel and minutes-based validity. · R1 paper, R2 live</p></article>
-<article id="ref-ORD-4"><h3><a href="#ref-ORD-4">ORD-4</a> · Order entry and management</h3><p>Support regular, after-market, cover, iceberg and auction orders where Zerodha permits them. · R2</p></article>
-<article id="ref-ORD-5"><h3><a href="#ref-ORD-5">ORD-5</a> · Order entry and management</h3><p>Show required margin, charges, available funds and value at risk to the stop before sending. · R2</p></article>
-<article id="ref-ORD-6"><h3><a href="#ref-ORD-6">ORD-6</a> · Order entry and management</h3><p>Size by quantity, lots, rupee value, percentage of capital, or rupee risk to the stop. · R2</p></article>
-<article id="ref-ORD-7"><h3><a href="#ref-ORD-7">ORD-7</a> · Order entry and management</h3><p>Split orders above the exchange freeze quantity, and show the parent and child orders together. · R2</p></article>
-<article id="ref-ORD-8"><h3><a href="#ref-ORD-8">ORD-8</a> · Order entry and management</h3><p>Modify or cancel one, several or all open orders. · R2</p></article>
-<article id="ref-ORD-9"><h3><a href="#ref-ORD-9">ORD-9</a> · Order entry and management</h3><p>Build, save and send baskets, with combined margin shown first. · R2</p></article>
-<article id="ref-ORD-10"><h3><a href="#ref-ORD-10">ORD-10</a> · Order entry and management</h3><p>For baskets, let the user choose the leg order, and the action if a leg fails: pause, continue or unwind. · R2</p></article>
-<article id="ref-ORD-11"><h3><a href="#ref-ORD-11">ORD-11</a> · Order entry and management</h3><p>Create single and two-leg trigger orders held by Zerodha, for entries, stops and targets. · R2</p></article>
-<article id="ref-ORD-12"><h3><a href="#ref-ORD-12">ORD-12</a> · Order entry and management</h3><p>Provide bracket orders, trailing stops and time-based exits managed by the terminal, labelled as needing the terminal to be running. · R3</p></article>
-<article id="ref-ORD-13"><h3><a href="#ref-ORD-13">ORD-13</a> · Order entry and management</h3><p>Explain every rejection in plain language, with Zerodha’s original message beneath it. · R2</p></article>
-<article id="ref-ORD-14"><h3><a href="#ref-ORD-14">ORD-14</a> · Order entry and management</h3><p>Offer confirmation levels for each account: always, above a set value, or off for one-click trading. · R2</p></article>
-<article id="ref-POS-1"><h3><a href="#ref-POS-1">POS-1</a> · Positions, holdings and funds</h3><p>Show day and net positions, with realised, unrealised and after-charges profit and loss. · R1</p></article>
-<article id="ref-POS-2"><h3><a href="#ref-POS-2">POS-2</a> · Positions, holdings and funds</h3><p>Exit one position, a selected group, or everything, with confirmation. · R2</p></article>
-<article id="ref-POS-3"><h3><a href="#ref-POS-3">POS-3</a> · Positions, holdings and funds</h3><p>Convert positions between products where permitted. · R2</p></article>
-<article id="ref-POS-4"><h3><a href="#ref-POS-4">POS-4</a> · Positions, holdings and funds</h3><p>Group positions by strategy, underlying, expiry or custom tag. · R2</p></article>
-<article id="ref-POS-5"><h3><a href="#ref-POS-5">POS-5</a> · Positions, holdings and funds</h3><p>Show holdings with cost, current value, pledged quantity, allocation and concentration. · R1</p></article>
-<article id="ref-POS-6"><h3><a href="#ref-POS-6">POS-6</a> · Positions, holdings and funds</h3><p>Show available cash, collateral, used margin and margin utilisation by segment. · R1</p></article>
-<article id="ref-POS-7"><h3><a href="#ref-POS-7">POS-7</a> · Positions, holdings and funds</h3><p>Warn about expiry, physical delivery and intraday square-off times. · R2</p></article>
-<article id="ref-POS-8"><h3><a href="#ref-POS-8">POS-8</a> · Positions, holdings and funds</h3><p>Show mutual fund holdings, orders and SIPs. · R4</p></article>
-<article id="ref-OPT-1"><h3><a href="#ref-OPT-1">OPT-1</a> · Options</h3><p>Show a live option chain with price, open interest, change in open interest, volume, implied volatility and Greeks. · R2</p></article>
-<article id="ref-OPT-2"><h3><a href="#ref-OPT-2">OPT-2</a> · Options</h3><p>Calculate Greeks locally, and show the model, interest rate and price inputs used. · R2</p></article>
-<article id="ref-OPT-3"><h3><a href="#ref-OPT-3">OPT-3</a> · Options</h3><p>Build multi-leg strategies from templates or directly from the chain. · R2</p></article>
-<article id="ref-OPT-4"><h3><a href="#ref-OPT-4">OPT-4</a> · Options</h3><p>Show payoff at expiry and on a chosen date, breakevens, maximum profit and loss, and margin. · R2</p></article>
-<article id="ref-OPT-5"><h3><a href="#ref-OPT-5">OPT-5</a> · Options</h3><p>Test a position against changes in price, volatility and time. · R4</p></article>
-<article id="ref-OPT-6"><h3><a href="#ref-OPT-6">OPT-6</a> · Options</h3><p>Show net Greeks by strategy, underlying and account. · R4</p></article>
-<article id="ref-OPT-7"><h3><a href="#ref-OPT-7">OPT-7</a> · Options</h3><p>Roll or adjust a position as one reviewed basket. · R4</p></article>
-<article id="ref-OPT-8"><h3><a href="#ref-OPT-8">OPT-8</a> · Options</h3><p>Show volatility skew, term structure, put-call ratio and open interest by strike. · R4</p></article>
-<article id="ref-ALT-1"><h3><a href="#ref-ALT-1">ALT-1</a> · Alerts and notifications</h3><p>Alert on price, percentage change, volume, open interest, indicators, profit and loss, and margin. · R1</p></article>
-<article id="ref-ALT-2"><h3><a href="#ref-ALT-2">ALT-2</a> · Alerts and notifications</h3><p>Deliver alerts on the desktop, by sound, and through email or Telegram if the user connects them. · R1</p></article>
-<article id="ref-ALT-3"><h3><a href="#ref-ALT-3">ALT-3</a> · Alerts and notifications</h3><p>Let an alert open a filled ticket, or send an order if the user has approved that rule. · R3</p></article>
-<article id="ref-ALT-4"><h3><a href="#ref-ALT-4">ALT-4</a> · Alerts and notifications</h3><p>Show whether each alert runs at Zerodha or only while the terminal is open. · R1</p></article>
-<article id="ref-STR-1"><h3><a href="#ref-STR-1">STR-1</a> · Strategies, backtests and paper trading</h3><p>Simulate orders against live prices, with charges, slippage, partial fills and rejections. · R1</p></article>
-<article id="ref-STR-2"><h3><a href="#ref-STR-2">STR-2</a> · Strategies, backtests and paper trading</h3><p>Run strategies written in Python, each in its own process with its own limits. · R3</p></article>
-<article id="ref-STR-3"><h3><a href="#ref-STR-3">STR-3</a> · Strategies, backtests and paper trading</h3><p>Offer a no-code rule builder for entry, exit, sizing and schedule. · R4</p></article>
-<article id="ref-STR-4"><h3><a href="#ref-STR-4">STR-4</a> · Strategies, backtests and paper trading</h3><p>Backtest with charges, slippage, lot-size changes and expiry handling. Warn about missing data and look-ahead errors. · R3</p></article>
-<article id="ref-STR-5"><h3><a href="#ref-STR-5">STR-5</a> · Strategies, backtests and paper trading</h3><p>Report return, drawdown, win rate, profit factor, exposure and turnover, with the trade list. · R3</p></article>
-<article id="ref-STR-6"><h3><a href="#ref-STR-6">STR-6</a> · Strategies, backtests and paper trading</h3><p>Require a completed paper run and explicit user approval before a strategy version can trade live. · R3</p></article>
-<article id="ref-STR-7"><h3><a href="#ref-STR-7">STR-7</a> · Strategies, backtests and paper trading</h3><p>Start, pause, stop and flatten each strategy separately. · R3</p></article>
-<article id="ref-STR-8"><h3><a href="#ref-STR-8">STR-8</a> · Strategies, backtests and paper trading</h3><p>Tag every automated order with its strategy, version and signal. · R3</p></article>
-<article id="ref-STR-9"><h3><a href="#ref-STR-9">STR-9</a> · Strategies, backtests and paper trading</h3><p>After a restart, reconcile with Zerodha first, and wait for the user before resuming live strategies. · R3</p></article>
-<article id="ref-REP-1"><h3><a href="#ref-REP-1">REP-1</a> · Journal and reports</h3><p>Create a journal entry from each completed trade, with chart, tags, notes and planned risk. · R2</p></article>
-<article id="ref-REP-2"><h3><a href="#ref-REP-2">REP-2</a> · Journal and reports</h3><p>Report performance by day, instrument, strategy, setup, time and holding period. · R2</p></article>
-<article id="ref-REP-3"><h3><a href="#ref-REP-3">REP-3</a> · Journal and reports</h3><p>Compare gross and net results, and break charges into their components. · R2</p></article>
-<article id="ref-REP-4"><h3><a href="#ref-REP-4">REP-4</a> · Journal and reports</h3><p>Reconcile orders, trades and positions with Zerodha at the end of each day. · R2</p></article>
-<article id="ref-REP-5"><h3><a href="#ref-REP-5">REP-5</a> · Journal and reports</h3><p>Import Console reports for history that the API does not provide. · R4</p></article>
-<article id="ref-REP-6"><h3><a href="#ref-REP-6">REP-6</a> · Journal and reports</h3><p>Export to CSV, Excel and PDF. Label tax figures as working papers, not tax advice. · R4</p></article>
-<article id="ref-CLI-1"><h3><a href="#ref-CLI-1">CLI-1</a> · Command rules</h3><p>Preview every order-changing command by default. Sending needs --confirm.</p></article>
-<article id="ref-CLI-2"><h3><a href="#ref-CLI-2">CLI-2</a> · Command rules</h3><p>Need both --live and --confirm for a live order. Paper mode is the default for a new installation.</p></article>
-<article id="ref-CLI-3"><h3><a href="#ref-CLI-3">CLI-3</a> · Command rules</h3><p>Give tt risk halt immediate effect, with no confirmation. Resuming needs one.</p></article>
-<article id="ref-CLI-4"><h3><a href="#ref-CLI-4">CLI-4</a> · Command rules</h3><p>Offer versioned --json output on every command. Send data to standard output and messages to standard error.</p></article>
-<article id="ref-CLI-5"><h3><a href="#ref-CLI-5">CLI-5</a> · Command rules</h3><p>Use separate, documented exit codes for success, invalid input, risk block, broker rejection, expired session, network failure and unknown order state.</p></article>
-<article id="ref-CLI-6"><h3><a href="#ref-CLI-6">CLI-6</a> · Command rules</h3><p>Accept a caller-supplied request ID, so repeating a command cannot create a second order.</p></article>
-<article id="ref-CLI-7"><h3><a href="#ref-CLI-7">CLI-7</a> · Command rules</h3><p>Never accept or print secrets in arguments, output or logs.</p></article>
-<article id="ref-CLI-8"><h3><a href="#ref-CLI-8">CLI-8</a> · Command rules</h3><p>Provide shell completion, built-in help and an example for every command.</p></article>
-<article id="ref-RSK-1"><h3><a href="#ref-RSK-1">RSK-1</a> · Checks before every order</h3><p>Order size: value for equity, margin for derivatives · 10% of account capital · Block</p></article>
-<article id="ref-RSK-2"><h3><a href="#ref-RSK-2">RSK-2</a> · Checks before every order</h3><p>Limit price distance from last price · 3% for equity, 20% for options · Warn, then need confirmation</p></article>
-<article id="ref-RSK-3"><h3><a href="#ref-RSK-3">RSK-3</a> · Checks before every order</h3><p>Risk to stop on one trade · 1% of account capital · Block</p></article>
-<article id="ref-RSK-4"><h3><a href="#ref-RSK-4">RSK-4</a> · Checks before every order</h3><p>Daily loss, realised and unrealised · 3% of account capital · Block new risk; allow exits</p></article>
-<article id="ref-RSK-5"><h3><a href="#ref-RSK-5">RSK-5</a> · Checks before every order</h3><p>Margin utilisation after the order · 80% · Block new risk; allow exits</p></article>
-<article id="ref-RSK-6"><h3><a href="#ref-RSK-6">RSK-6</a> · Checks before every order</h3><p>Exposure to one underlying, measured the same way as order size · 25% of account capital · Block</p></article>
-<article id="ref-RSK-7"><h3><a href="#ref-RSK-7">RSK-7</a> · Checks before every order</h3><p>Repeat order: same symbol, side and quantity · Within 3 seconds · Need confirmation; block if automated</p></article>
-<article id="ref-RSK-8"><h3><a href="#ref-RSK-8">RSK-8</a> · Checks before every order</h3><p>Order rate across all sources · 8 a second · Queue; exits go first</p></article>
-<article id="ref-RSK-9"><h3><a href="#ref-RSK-9">RSK-9</a> · Checks before every order</h3><p>Orders in one day · 1,000 · Block new risk; allow exits</p></article>
-<article id="ref-RSK-10"><h3><a href="#ref-RSK-10">RSK-10</a> · Checks before every order</h3><p>Age of the last price · 5 seconds for liquid instruments · Block automated and market orders</p></article>
-<article id="ref-RSK-11"><h3><a href="#ref-RSK-11">RSK-11</a> · Checks before every order</h3><p>Restricted symbols, products and trading hours · Set by the user · Block</p></article>
-<article id="ref-STP-1"><h3><a href="#ref-STP-1">STP-1</a> · Stop controls</h3><p>Halt blocks new orders, pauses every strategy and cancels open entry orders. It keeps protective stops.</p></article>
-<article id="ref-STP-2"><h3><a href="#ref-STP-2">STP-2</a> · Stop controls</h3><p>Flatten halts, then closes selected or all positions after confirmation. It cancels conflicting exits first, so a position cannot reverse.</p></article>
-<article id="ref-STP-3"><h3><a href="#ref-STP-3">STP-3</a> · Stop controls</h3><p>Keep Halt reachable from every window, one global shortcut and the command line.</p></article>
-<article id="ref-STP-4"><h3><a href="#ref-STP-4">STP-4</a> · Stop controls</h3><p>Halt automatically on a breach of the daily loss limit, a position mismatch, or repeated rejections.</p></article>
-<article id="ref-STP-5"><h3><a href="#ref-STP-5">STP-5</a> · Stop controls</h3><p>Keep the halted state after a restart. Only the user can clear it.</p></article>
-<article id="ref-STP-6"><h3><a href="#ref-STP-6">STP-6</a> · Stop controls</h3><p>Report exactly what Halt or Flatten achieved, including any order that could not be cancelled.</p></article>
-<article id="ref-INT-1"><h3><a href="#ref-INT-1">INT-1</a> · Order integrity rules</h3><p>Write the order to the local ledger before sending it.</p></article>
-<article id="ref-INT-2"><h3><a href="#ref-INT-2">INT-2</a> · Order integrity rules</h3><p>Give each order a unique tag, and use it to match replies, updates and fills.</p></article>
-<article id="ref-INT-3"><h3><a href="#ref-INT-3">INT-3</a> · Order integrity rules</h3><p>Treat Zerodha’s records as final for orders, fills and positions. Record and explain every correction.</p></article>
-<article id="ref-INT-4"><h3><a href="#ref-INT-4">INT-4</a> · Order integrity rules</h3><p>Compare orders and positions with Zerodha on start, on reconnect, and at least once a minute while orders are open.</p></article>
-<article id="ref-INT-5"><h3><a href="#ref-INT-5">INT-5</a> · Order integrity rules</h3><p>Handle late, repeated and out-of-order updates without counting a fill twice.</p></article>
-<article id="ref-INT-6"><h3><a href="#ref-INT-6">INT-6</a> · Order integrity rules</h3><p>Show orders placed in Kite or elsewhere, labelled as external, and include them in risk totals.</p></article>
-<article id="ref-INT-7"><h3><a href="#ref-INT-7">INT-7</a> · Order integrity rules</h3><p>Recalculate the remaining quantity before every exit, so exits never exceed the open position.</p></article>
-<article id="ref-NFR-1"><h3><a href="#ref-NFR-1">NFR-1</a> · Performance and reliability</h3><p>Tick received to screen updated · Under 100 ms for 95% of ticks</p></article>
-<article id="ref-NFR-2"><h3><a href="#ref-NFR-2">NFR-2</a> · Performance and reliability</h3><p>Order confirmed to request sent, including risk checks · Under 50 ms for 99% of orders</p></article>
-<article id="ref-NFR-3"><h3><a href="#ref-NFR-3">NFR-3</a> · Performance and reliability</h3><p>Streaming load · 3,000 instruments for a full session without lost updates or growing memory</p></article>
-<article id="ref-NFR-4"><h3><a href="#ref-NFR-4">NFR-4</a> · Performance and reliability</h3><p>Start to usable workspace, after sign-in · Under 5 seconds</p></article>
-<article id="ref-NFR-5"><h3><a href="#ref-NFR-5">NFR-5</a> · Performance and reliability</h3><p>Core service availability in market hours · 99.9% a month, excluding Zerodha and internet outages</p></article>
-<article id="ref-NFR-6"><h3><a href="#ref-NFR-6">NFR-6</a> · Performance and reliability</h3><p>Recovery after a crash · Restarted and reconciled within 30 seconds, with no lost ledger entry</p></article>
-<article id="ref-NFR-7"><h3><a href="#ref-NFR-7">NFR-7</a> · Performance and reliability</h3><p>Data feed loss · Shown to the user within 5 seconds</p></article>
-<article id="ref-NFR-8"><h3><a href="#ref-NFR-8">NFR-8</a> · Performance and reliability</h3><p>Clock error · Warn above 500 ms; stop automated orders above 2 seconds</p></article>
-<article id="ref-NFR-9"><h3><a href="#ref-NFR-9">NFR-9</a> · Performance and reliability</h3><p>Accessibility · Full keyboard use, screen-reader labels, and WCAG 2.2 AA contrast</p></article>
-<article id="ref-SEC-1"><h3><a href="#ref-SEC-1">SEC-1</a> · Security and privacy</h3><p>Store API secrets and access tokens in the operating system’s secure store, never in files, logs or the screen layer.</p></article>
-<article id="ref-SEC-2"><h3><a href="#ref-SEC-2">SEC-2</a> · Security and privacy</h3><p>Lock trading after a set idle time. Unlock with device authentication.</p></article>
-<article id="ref-SEC-3"><h3><a href="#ref-SEC-3">SEC-3</a> · Security and privacy</h3><p>Encrypt backups, and encrypt the ledger when the core runs on a server.</p></article>
-<article id="ref-SEC-4"><h3><a href="#ref-SEC-4">SEC-4</a> · Security and privacy</h3><p>Allow server access only over an authenticated, encrypted link. Expose no public trading port.</p></article>
-<article id="ref-SEC-5"><h3><a href="#ref-SEC-5">SEC-5</a> · Security and privacy</h3><p>Restrict each strategy to its approved files, network access, instruments and limits.</p></article>
-<article id="ref-SEC-6"><h3><a href="#ref-SEC-6">SEC-6</a> · Security and privacy</h3><p>Sign releases and updates. Never update or restart automatically in market hours.</p></article>
-<article id="ref-SEC-7"><h3><a href="#ref-SEC-7">SEC-7</a> · Security and privacy</h3><p>Keep an append-only audit log that reveals later changes.</p></article>
-<article id="ref-SEC-8"><h3><a href="#ref-SEC-8">SEC-8</a> · Security and privacy</h3><p>Send no usage or account data to outside services unless the user turns that on.</p></article>
-<article id="ref-SEC-9"><h3><a href="#ref-SEC-9">SEC-9</a> · Security and privacy</h3><p>Complete an independent security review before R2 and R3 go live.</p></article>
-<article id="ref-ACT-1"><h3><a href="#ref-ACT-1">ACT-1</a> · Acceptance scenarios</h3><p>Zerodha receives an order, but the reply is lost · The order is found by its tag. No second order is sent.</p></article>
-<article id="ref-ACT-2"><h3><a href="#ref-ACT-2">ACT-2</a> · Acceptance scenarios</h3><p>The same command is run twice with one request ID · One order exists, and both runs return it.</p></article>
-<article id="ref-ACT-3"><h3><a href="#ref-ACT-3">ACT-3</a> · Acceptance scenarios</h3><p>The daily loss limit is crossed · New risk is blocked, strategies pause, and exits still work.</p></article>
-<article id="ref-ACT-4"><h3><a href="#ref-ACT-4">ACT-4</a> · Acceptance scenarios</h3><p>The data feed stops while a strategy is running · Prices show as stale within 5 seconds, and automated orders stop.</p></article>
-<article id="ref-ACT-5"><h3><a href="#ref-ACT-5">ACT-5</a> · Acceptance scenarios</h3><p>The core service crashes with an order partly filled · After restart, quantities match Zerodha before trading resumes.</p></article>
-<article id="ref-ACT-6"><h3><a href="#ref-ACT-6">ACT-6</a> · Acceptance scenarios</h3><p>One leg of a basket is rejected · The chosen action runs, and remaining exposure is shown.</p></article>
-<article id="ref-ACT-7"><h3><a href="#ref-ACT-7">ACT-7</a> · Acceptance scenarios</h3><p>Flatten is pressed while exit orders are open · Every position ends at zero, and none reverses.</p></article>
-<article id="ref-ACT-8"><h3><a href="#ref-ACT-8">ACT-8</a> · Acceptance scenarios</h3><p>The access token expires overnight · Strategies stay paused until sign-in and checks are complete.</p></article>
-<article id="ref-ACT-9"><h3><a href="#ref-ACT-9">ACT-9</a> · Acceptance scenarios</h3><p>An order is placed in Kite’s mobile app · It appears as external and counts towards risk totals.</p></article>
-<article id="ref-ACT-10"><h3><a href="#ref-ACT-10">ACT-10</a> · Acceptance scenarios</h3><p>The static IP does not match the registered one · Live orders are disabled, with steps to fix the problem.</p></article>
-<article id="ref-ACT-11"><h3><a href="#ref-ACT-11">ACT-11</a> · Acceptance scenarios</h3><p>A strategy sends 50 orders at once · The rate stays under the cap, and exit orders go first.</p></article>
-<article id="ref-ACT-12"><h3><a href="#ref-ACT-12">ACT-12</a> · Acceptance scenarios</h3><p>A strategy tries to use the Kite CLI connection · The order is blocked and recorded.</p></article>
-<article id="ref-ADR-01"><h3><a href="#ref-ADR-01">ADR-01</a> · Architecture decision</h3><p>Kite Connect is the primary broker connection for live data, order updates, and automated orders. · Documented API, binary WebSocket ticks, postbacks, and clear compliance path.</p></article>
-<article id="ref-ADR-02"><h3><a href="#ref-ADR-02">ADR-02</a> · Architecture decision</h3><p>Kite CLI is an optional secondary connection for reads, diagnostics, and manual fallback only. · Beta status and no published Zerodha policy permitting automated/scripted orders; hard-blocked for strategies, schedules, and alert rules (ACT-12).</p></article>
-<article id="ref-ADR-03"><h3><a href="#ref-ADR-03">ADR-03</a> · Architecture decision</h3><p>Single Core Service + Unified Risk Gate. · Guarantees zero bypass paths across UI, CLI, scripts, and strategies; keeps credentials out of UI and strategy processes.</p></article>
-<article id="ref-ADR-04"><h3><a href="#ref-ADR-04">ADR-04</a> · Architecture decision</h3><p>Paper trading ships before live trading (R1 before R2). · Validates order lifecycle, reconciliation, and risk controls without capital exposure.</p></article>
-<article id="ref-ADR-05"><h3><a href="#ref-ADR-05">ADR-05</a> · Architecture decision</h3><p>Personal &amp; immediate family scope for v1. · Offering to external users triggers broker partnership, exchange empanelment, order tagging, and SEBI RA obligations.</p></article>
-<article id="ref-ADR-06"><h3><a href="#ref-ADR-06">ADR-06</a> · Architecture decision</h3><p>Tech stack: Rust (om-core, tt), Tauri + TypeScript (desktop), Python (strategies), SQLite (ledger), Parquet + DuckDB (market history). · Predictable low-latency core (&lt;50 ms order path), single binary distribution, cross-platform desktop UI, familiar Python ecosystem for traders.</p></article>
-<article id="ref-ADR-07"><h3><a href="#ref-ADR-07">ADR-07</a> · Architecture decision</h3><p>10-State Order Lifecycle FSM (PartiallyFilled and PartiallyCancelled promoted to first-class states). · Separates live partially-filled orders still resting on Zerodha (which remain modifiable and must be swept by Halt/Flatten) from terminal Filled (100% executed) and terminal PartiallyCancelled (filled_qty &gt; 0, unfilled remainder cancelled/expired).</p></article>
-<article id="ref-ADR-08"><h3><a href="#ref-ADR-08">ADR-08</a> · Architecture decision</h3><p>Deferred cancel_requested latch for in-flight cancellations (Submitting / Unknown). · Rejecting a cancel before broker_order_id arrives risks leaving an unwanted live order on the exchange once ACK lands. Persisting cancel_requested = true guarantees automatic DELETE /orders the instant broker_order_id is known via ACK or tag-match.</p></article>
-<article id="ref-ADR-09"><h3><a href="#ref-ADR-09">ADR-09</a> · Architecture decision</h3><p>Deterministic WS-Buffer-First Cold Rebuild of State Machine from Kite. · Target for live execution (Paper starts its optional feed after account startup). On exit, crash, or reconnect, om-core boots in RECONCILING lock, promotes persisted Submitting rows to Unknown, connects &amp; buffers WebSocket postbacks before fetching REST snapshots (/orders, /trades, /positions, /holdings, /margins, /gtt, plus throttled /orders/{id} for mod_count), drains WS monotonically, replays latched cancels, and halts on any unexplained mismatch.</p></article>
-<article id="ref-ADR-10"><h3><a href="#ref-ADR-10">ADR-10</a> · Architecture decision</h3><p>3-Tier Kite tag Reconciliation &amp; Non-Terminal Escalated Unknown. · Kite tag is correlation-only (max 20 alphanumeric chars: OM&lt;role&gt;&lt;17-id&gt;, distinct per split child leg), not FIX ClOrdID idempotency. Only Tier-1 exact single tag matches auto-bind; Tier-3 tuple matches surface for manual review only. At 30s unmatched, Unknown escalates non-terminally (Symbol Held)—never falsely transitioning to terminal NotFilled during 09:15 IST exchange queue spikes. A single streamed update cannot prove tag uniqueness. Bind by tag only during book reconciliation. Include unresolved orders regardless of age or display limits.</p></article>
-<article id="ref-ADR-11"><h3><a href="#ref-ADR-11">ADR-11</a> · Architecture decision</h3><p>In-Flight PendingCancel / PendingReplace Overlays &amp; Flatten Terminal Barrier. · Tracks independent in_flight flags (pending_replace, pending_cancel; persisted in SQLite orders.pending_op_json) on live states (Acknowledged / PartiallyFilled). Modify reserves max(old, new) exposure and keeps the old live order on exchange reject without clearing a concurrent cancel. Flatten barrier-waits until every conflicting exit reaches a confirmed terminal state before recomputing net qty (INT-7) and sending close orders.</p></article>
-<article id="ref-ADR-12"><h3><a href="#ref-ADR-12">ADR-12</a> · Architecture decision</h3><p>Monotonic state transitions and early fills. · The domain permits fills before acknowledgement and direct IOC partial cancellation. Phase 1D Round 3 tightens correlation. Live and buffered postbacks need an account- and mode-scoped broker ID. An early tag alone cannot prove uniqueness. Wait for the order book under ADR-10, accepting possible delay to prevent misdirected fills and cancels. Late acknowledgements cannot reverse a fill.</p></article>
-<article id="ref-ADR-13"><h3><a href="#ref-ADR-13">ADR-13</a> · Architecture decision</h3><p>Empty-DB Cold Boot Enters HALTED + Tag-First EXTERNAL Deduplication. · Kite cannot reconstruct unsent local intents, unsent cancel latches, BOD capital baseline, strategy tags, or prior is_halted. Hydrating an empty SQLite DB therefore intentionally boots into HALTED for explicit operator review. Reconciliation always matches client_tag before classifying external orders (ACT-9) across all post-broker states.</p></article>
-<article id="ref-ADR-14"><h3><a href="#ref-ADR-14">ADR-14</a> · Architecture decision</h3><p>Keychain-Backed HMAC-SHA256 Audit Chain + Signed External Anchor (SEC-7, Phase 1A). · Unkeyed SHA-256 lets any process with DB write access rewrite or truncate the tail. Keying entries with HMAC-SHA256 and writing a signed, sync_all()-flushed anchor outside SQLite (~/.om/audit.anchor) catches tampering, binary corruption, dropped tables, and tail deletion while separating transient SQLite/IO faults from true integrity failures that latch trading halted.</p></article>
-<article id="ref-ADR-15"><h3><a href="#ref-ADR-15">ADR-15</a> · Architecture decision</h3><p>Hardened /usr/bin/curl HTTPS Transport, RFC 4330 SNTP &amp; OAuth state Binding (Phase 1B). · Invoking /usr/bin/curl -q --config - with globoff, compressed, retry = 0, and stdin-only headers/bodies avoids external TLS crate bloat while preventing ~/.curlrc retries, URL range expansion ([1001-1003]), and ps secret leaks. SNTP measures delay-compensated offset_ms + RTT + freshness (&lt;= 5 min), and OAuth binds callbacks via Kite&#x27;s redirect_params=state%3D....</p></article>
-<article id="ref-ADR-16"><h3><a href="#ref-ADR-16">ADR-16</a> · Architecture decision</h3><p>Dual-Clock Market Freshness &amp; Provisional Calendar Semantics (Phase 1B). · Requiring both monotonic Instant and wall-clock UTC to agree in StalenessTracker (freshness, is_stale, stale_tokens, is_feed_healthy) guards against both macOS sleep (where Instant pauses) and backward wall-clock steps. Missing/uncovered/provisional calendars and upcoming unconfirmed sessions (1..=14 days) emit pre-market Warn; an unconfirmed special session today triggers Warn in Paper and HaltAutomation in Live (premarket.rs). In kite_ws.rs, listed provisional holidays/special sessions return UncertainProvisional (UncertainMarketHours, is_stale = true) while regular weekdays on provisional calendars return Open/Closed so tick age decides.</p></article>
-<article id="ref-ADR-17"><h3><a href="#ref-ADR-17">ADR-17</a> · Architecture decision</h3><p>Account-Bound kite CLI Identity &amp; Offline Binary Contract Tests (Phase 1B). · KiteCliAdapter verifies expected_user_id via kite --json user profile before all account-scoped reads (Paper &amp; Live) and live mutations (avoiding extra profile calls on market quotes) and ships an automated offline dry-run contract test directly against the installed kite binary (--order-id, --market-protection, --validity), gated via OM_REQUIRE_KITE_CLI=1 as a required release verification command (pending checked-in CI pipeline setup).</p></article>
-<article id="ref-ADR-18"><h3><a href="#ref-ADR-18">ADR-18</a> · Architecture decision</h3><p>Strict broker_order_id Validation on Requests &amp; Acknowledgements (Phase 1B). · Rejecting non-alphanumeric broker_order_id values on requests blocks path traversal and URL globbing; routing missing, malformed, or mismatched modify/cancel acknowledgement IDs to BrokerError::AmbiguousNetwork (exit 7) guarantees safe tag-based reconciliation instead of miscorrelated orders.</p></article>
-<article id="ref-ADR-19"><h3><a href="#ref-ADR-19">ADR-19</a> · Architecture decision</h3><p>Synchronous Fail-Closed Risk Gate, Crate-Private Approval, Mixed Limit Rollover &amp; RSK-11 IST Hours (Phase 1C). · RiskGate (crates/om-risk/src/gate/) runs an ordered list of single-responsibility rule functions with typed RuleId outcomes in exact Decimal arithmetic. RiskGate::evaluate is public and pure; the approval it can lead to (ApprovedOrder) is private to om-risk, so only AccountExecutor can act on one. The evaluated request is saved with every decision, which lets a draft be confirmed and an unsent order be recovered from exactly what was judged. Missing config, non-positive BOD capital, stale margin snapshots (max_margin_snapshot_age_secs = 300, P1-2), missing LTP (for entries/auto), or invalid contract_multiplier fail closed to Block. is_strictly_risk_reducing (INT-7) counts open positions plus CNC delivery holdings minus ALL working same-side orders (no caller-supplied replacing_order_ids escape hatch — resting stops must be confirmed cancelled before overlapping full exits, P0-E). StopLossLimit validates RSK-2 around trigger_price, and confirmed manual/Flatten BoundedLimit exits pass RSK-2/RSK-10 when LTP is missing or stale. Emergency OrderRole::Flatten closes are exempt from RSK-11 (restricted_symbols, restricted_products, minute-resolution IST restricted_hours). RiskConfigManager splits mixed updates field-by-field (OmConfig::split_risk_change), persists active + baseline_default + pending state in SQLite risk_config_state (Migration 003), and merges any newly tightened defaults.toml limits immediately on reload (OmConfig::apply_tightened_defaults) without clobbering approved next-day loosenings.</p></article>
-<article id="ref-ADR-20"><h3><a href="#ref-ADR-20">ADR-20</a> · Architecture decision</h3><p>One Execution Owner per Account, One Immutable Admitted Order, Full Re-Check Before Sending (Phase 1C, revised in Rounds 4 and 5). · AccountExecutor (crates/om-risk/src/execution/) owns the broker handle and the rate queue for one (account, mode); both are private. Commands name existing orders by ID and the executor loads them from the ledger. submit() runs the gate, saves RiskCheck and its decision in one transaction, and queues an AdmittedOrder, which binds the approval to the saved order and is the only source of a live placement request. dispatch_ready() checks each order against its ledger row and runs the full Risk Gate again with current limits and real elapsed time, then saves Submitting, calls the broker and records the answer. It returns a DispatchBatch with every event and any interruption. Round 5: approval also fixes AdmissionConstraints (time, expiry, must reduce risk), saved with the first decision; one check_eligible applies them and the gate at dispatch and at restart, and the executor refuses orders until recovery succeeds. That refusal is a run-time check, because a type that exists only after recovery would leave nothing to Halt with if recovery failed. Alternative rejected: a policy version number checked at dispatch. It would catch changed limits but not changed positions, margin or prices; a second evaluation covers all of them for about 0.12 ms. Ambiguous modifies keep the larger reservation until reconcile_replace. Modifies need a free rate slot; cancels never wait but are counted. Queue: 8/s and 400/min on monotonic time, 256 entries and a separate lane of 128 exits. Rules: EXECUTION-INVARIANTS.md. Release latency: confirmation to broker entry 8–15 ms median, 16–19 ms p99.</p></article>
-<article id="ref-ADR-21"><h3><a href="#ref-ADR-21">ADR-21</a> · Architecture decision</h3><p>Fast Batched Halt, Aggregate Protective-Stop Coverage &amp; Durable Per-Leg Flatten (Phase 1C). · HaltController::trigger_halt (crates/om-risk/src/controls/halt.rs) persists is_halted = true first (STP-5), dispatches all broker cancels (rate-budgeted, retrying failed/pending cancels, never aborting on stale versions or audit integrity failure), and commits all mutated + purged orders in ONE atomic SQLite batch (Ledger::save_order_transitions_batch: 11–21 ms for 50 orders in release) with per-order fallback. Protective stop preservation counts positions + CNC holdings up to aggregate remaining inventory (P0-4) and preserves active OrderRole::Flatten closes. FlattenSession runs Halt ONCE and cancels ONLY preserved_protective_stop_ids (zero double-cancels), tracks independent legs per (Exchange, Symbol, Product) in SQLite flatten_sessions (WaitingForCancels -&gt; Ready -&gt; IntentPersisted -&gt; Queued -&gt; Submitted -&gt; PositionVerifiedFlat), requires affirmative terminal order evidence (refresh_barriers) and affirmative zero-position evidence (reconcile_positions) before sealing FlattenStatus::Completed, supports FlattenPricing::BoundedLimit on stale feeds, and returns TTL-dropped / 429 / rejected legs cleanly to Ready. Round 5: Halt, Flatten and barriers take open orders from the ledger; last_known copies are used only where the ledger is unreadable, fails its audit check or lacks a broker ID. Round 4: the ledger row of a close order is the authority for its leg; legs are synchronised from it before every decision and after a restart (recover_account, RECOVERY-MATRIX.md). Completed now also requires that no close is queued or unresolved and that no other open order exists on the leg.</p></article>
-<article id="ref-ADR-22"><h3><a href="#ref-ADR-22">ADR-22</a> · Architecture decision</h3><p>Modular Offline Paper Engine (paper/), Shared QuoteBook, Calendar-Aware Expiry &amp; Auto-Save Persistence (Phase 1C). · PaperBrokerAdapter (crates/om-risk/src/paper/: matching, charges, accounting, lifecycle, persistence, state) keeps the 4-crate workspace clean for Phase 1D (extractable to standalone om-paper in R3 if needed) while implementing BrokerAdapter with zero network I/O across ORD-1..3. Uses one authoritative mutable QuoteBook per symbol (preventing double-filling displayed depth across ticks and immediate orders, P1-C), refuses fills when MarketHoursStatus::Closed (weekends/holidays), expires Friday-evening Day orders at Monday 15:30 IST, floors MarketProtection::Auto at max(ltp * pct, 2 * tick_size) (so ₹1 options fill), deducts statutory charges (config/charges.toml, IN-ZERODHA-2026-04-01, pending live contract-note verification before R2) exactly once on split CNC position+holding sales, reserves 100% premium for option buys, indexes both active orders and positions_by_symbol in O(1) (NFR-3: 0.33–0.35 ms for 3,000 ticks + 1,000 open positions + 5,000 historical orders), and saves to a file (with_auto_save_path) or SQLite paper_snapshots. Round 4: each save carries schema version, account, mode, time and charge schedule, and a save from another schema, account or mode is refused. A failed save is reported and pauses new orders. Known limit: every change rewrites the whole state, so cost grows with history (about 7 ms empty, 13 ms with 2,000 fills); add a journal before long paper sessions.</p></article>
-<article id="ref-ADR-23"><h3><a href="#ref-ADR-23">ADR-23</a> · Architecture decision</h3><p>Decoupled Analytical Market History Contract (om-market-history) &amp; Off-Path Persistence Adapter (om-market-history-duckdb, Phase 1D). · Analytical market history (rolling 30-day raw ticks and OHLCV candles) is strictly separated from transactional SQLite ledger storage (om-storage). crates/om-market-history defines the storage-agnostic MarketHistoryStore trait, exact Decimal/UTC-microsecond domain records (TickRecord, CandleRecord), explicit storage semantics (ascending (timestamp_utc, sequence, instrument_token) ordering, natural-key deduplication, explicit late-tick accounting, monotonic candle revision corrections, IST UTC+05:30 trading-day partition dates, 30-day tick retention pruning), InMemoryMarketHistoryStore, and a shared contract_tests harness. DuckDB and Parquet types never cross the trait boundary, and the concrete om-market-history-duckdb adapter lives in an isolated crate (introduced at 1D-3 after an early 1D-0 feasibility spike) kept optional/out of default fast dev builds. History writes always run off the live execution and tick-fanout hot path (bounded async/background sink) so slow or unavailable analytical storage can never delay orders or quotes. Production configurations must select their backend explicitly—never silently falling back to in-memory storage. Each flush reports the first failed write since the preceding flush, including failures before the flush was requested. The sink also counts backend flush failures.</p></article>
-<article id="ref-ADR-24"><h3><a href="#ref-ADR-24">ADR-24</a> · Architecture decision</h3><p>One Owner Thread per Account; Halt Goes First (Phase 1D Round 2). · One thread owns an account&#x27;s ledger, executor and broker calls. Commands wait in a mailbox with a separate lane for Halts. Work that reads the broker asks between reads whether a Halt is waiting and gives way, so a Halt waits for at most one read. Orders not started within 5 s are refused. Repeated work (reconciliation, position reads, Flatten steps) has a schedule with increasing waits after failure, and each kind keeps its own time. Alternative rejected: running Halt on a second thread. Two writers would need a shared lock on the ledger and executor, and a slow read would hold it.</p></article>
-<article id="ref-ADR-25"><h3><a href="#ref-ADR-25">ADR-25</a> · Architecture decision</h3><p>Position Check Over the Broker&#x27;s Own Period, Confirmed Twice (Phase 1D Round 2). · Kite reports today&#x27;s trades and intraday quantities, so the ledger is totalled from midnight IST, or from the oldest trade the broker still lists, and compared with quantity - overnight_quantity. Trades and positions are separate reads, so a fill in between looks like a difference; only the same difference in two readings halts. Resuming accepts the exact difference shown, and a changed one halts again. Last known positions survive a failed read for Halt and the loss limit, but new orders need a fresh read.</p></article>
-<article id="ref-ADR-26"><h3><a href="#ref-ADR-26">ADR-26</a> · Architecture decision</h3><p>The Broker Trait Is the Only Broker Surface (Phase 1D Round 2). · BrokerAdapter also reports execution updates, margin estimates and degraded operation, with defaults for adapters that have none. om-core never names a concrete adapter outside daemon/. An unknown margin, contract size or instrument is an absent value that leads to a refusal, never a default number.</p></article>
-<article id="ref-ADR-27"><h3><a href="#ref-ADR-27">ADR-27</a> · Architecture decision</h3><p>Market History Holds Only What Was Observed (Phase 1D Round 2). · Simulated prices reach quotes and the Paper Engine but not the store. A candle that started late or spans a disconnection is saved with is_complete = false. Volume is the change in the exchange&#x27;s daily total. Backtests can then exclude doubtful bars instead of trusting them.</p></article>
+<tr id="ref-ACC-1" data-kind="requirement"><td><a href="#ref-ACC-1">ACC-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Sign-in and accounts</span></td><td><span class="chip">R1</span></td><td>Sign in through Zerodha’s own login page. The terminal never asks for or stores the Zerodha password or 2FA code.</td></tr>
+<tr id="ref-ACC-2" data-kind="requirement"><td><a href="#ref-ACC-2">ACC-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Sign-in and accounts</span></td><td><span class="chip">R1</span></td><td>Show session state at all times: signed in, expiring, expired or signed out elsewhere.</td></tr>
+<tr id="ref-ACC-3" data-kind="requirement"><td><a href="#ref-ACC-3">ACC-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Sign-in and accounts</span></td><td><span class="chip">R1</span></td><td>Run a pre-market check covering sign-in, static IP, clock, data feed, instrument list and available margin.</td></tr>
+<tr id="ref-ACC-4" data-kind="requirement"><td><a href="#ref-ACC-4">ACC-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Sign-in and accounts</span></td><td><span class="chip">R2</span></td><td>Support several family accounts, each with its own credentials, limits and ledger.</td></tr>
+<tr id="ref-ACC-5" data-kind="requirement"><td><a href="#ref-ACC-5">ACC-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Sign-in and accounts</span></td><td><span class="chip">R2</span></td><td>Show the active account by name and colour on every order ticket.</td></tr>
+<tr id="ref-ACC-6" data-kind="requirement"><td><a href="#ref-ACC-6">ACC-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Sign-in and accounts</span></td><td><span class="chip">R1</span></td><td>Show whether the terminal is in paper or live mode, using colour and text, on every window.</td></tr>
+<tr id="ref-WSP-1" data-kind="requirement"><td><a href="#ref-WSP-1">WSP-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Workspace</span></td><td><span class="chip">R1</span></td><td>Provide dockable, resizable panels across several monitors, saved as named layouts.</td></tr>
+<tr id="ref-WSP-2" data-kind="requirement"><td><a href="#ref-WSP-2">WSP-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Workspace</span></td><td><span class="chip">R1</span></td><td>Include ready layouts for intraday, options, investing and strategy monitoring.</td></tr>
+<tr id="ref-WSP-3" data-kind="requirement"><td><a href="#ref-WSP-3">WSP-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Workspace</span></td><td><span class="chip">R1</span></td><td>Link panels by colour, so choosing a symbol in one updates the others.</td></tr>
+<tr id="ref-WSP-4" data-kind="requirement"><td><a href="#ref-WSP-4">WSP-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Workspace</span></td><td><span class="chip">R1</span></td><td>Offer a command palette for every action, such as BUY INFY 10 LIMIT 1500, which opens a filled ticket.</td></tr>
+<tr id="ref-WSP-5" data-kind="requirement"><td><a href="#ref-WSP-5">WSP-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Workspace</span></td><td><span class="chip">R1</span></td><td>Allow every shortcut to be changed, and block conflicting shortcuts on order actions.</td></tr>
+<tr id="ref-WSP-6" data-kind="requirement"><td><a href="#ref-WSP-6">WSP-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Workspace</span></td><td><span class="chip">R1</span></td><td>Provide light, dark and high-contrast themes. Never use colour as the only sign of profit or loss.</td></tr>
+<tr id="ref-MKT-1" data-kind="requirement"><td><a href="#ref-MKT-1">MKT-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Market data and watchlists</span></td><td><span class="chip">R1</span></td><td>Refresh the instrument list each trading day, and flag changes in lot size, tick size or expiry.</td></tr>
+<tr id="ref-MKT-2" data-kind="requirement"><td><a href="#ref-MKT-2">MKT-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Market data and watchlists</span></td><td><span class="chip">R1</span></td><td>Search by symbol, company name, expiry, strike and option type.</td></tr>
+<tr id="ref-MKT-3" data-kind="requirement"><td><a href="#ref-MKT-3">MKT-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Market data and watchlists</span></td><td><span class="chip">R1</span></td><td>Support unlimited named watchlists with sorting, grouping, notes and custom columns.</td></tr>
+<tr id="ref-MKT-4" data-kind="requirement"><td><a href="#ref-MKT-4">MKT-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Market data and watchlists</span></td><td><span class="chip">R1</span></td><td>Show last price, change, volume, open interest, day range, circuit limits and five-level depth.</td></tr>
+<tr id="ref-MKT-5" data-kind="requirement"><td><a href="#ref-MKT-5">MKT-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Market data and watchlists</span></td><td><span class="chip">R1</span></td><td>Mark any price as stale when no update arrives within a set time during market hours.</td></tr>
+<tr id="ref-MKT-6" data-kind="requirement"><td><a href="#ref-MKT-6">MKT-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Market data and watchlists</span></td><td><span class="chip">R2</span></td><td>Provide a depth ladder that supports click-to-place, drag-to-modify and one-click cancel.</td></tr>
+<tr id="ref-MKT-7" data-kind="requirement"><td><a href="#ref-MKT-7">MKT-7</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Market data and watchlists</span></td><td><span class="chip">R2</span></td><td>Show market breadth, sector heatmap, top movers and most active contracts for a chosen universe.</td></tr>
+<tr id="ref-MKT-8" data-kind="requirement"><td><a href="#ref-MKT-8">MKT-8</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Market data and watchlists</span></td><td><span class="chip">R4</span></td><td>Scan the chosen universe by price, volume, open interest and indicator conditions.</td></tr>
+<tr id="ref-CHT-1" data-kind="requirement"><td><a href="#ref-CHT-1">CHT-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Charts</span></td><td><span class="chip">R1</span></td><td>Show candle, bar, line, area and Heikin Ashi charts from one minute to one month.</td></tr>
+<tr id="ref-CHT-2" data-kind="requirement"><td><a href="#ref-CHT-2">CHT-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Charts</span></td><td><span class="chip">R1</span></td><td>Offer at least 40 indicators, including moving averages, RSI, MACD, Bollinger Bands, ATR, VWAP and Supertrend.</td></tr>
+<tr id="ref-CHT-3" data-kind="requirement"><td><a href="#ref-CHT-3">CHT-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Charts</span></td><td><span class="chip">R1</span></td><td>Save drawings and indicator templates for each instrument.</td></tr>
+<tr id="ref-CHT-4" data-kind="requirement"><td><a href="#ref-CHT-4">CHT-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Charts</span></td><td><span class="chip">R2</span></td><td>Show orders, average price, stops and targets on the chart.</td></tr>
+<tr id="ref-CHT-5" data-kind="requirement"><td><a href="#ref-CHT-5">CHT-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Charts</span></td><td><span class="chip">R2</span></td><td>Allow orders to be placed and moved from the chart, through the same confirmation and risk checks.</td></tr>
+<tr id="ref-CHT-6" data-kind="requirement"><td><a href="#ref-CHT-6">CHT-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Charts</span></td><td><span class="chip">R2</span></td><td>Support several charts in one view, symbol comparison and spread charts.</td></tr>
+<tr id="ref-CHT-7" data-kind="requirement"><td><a href="#ref-CHT-7">CHT-7</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Charts</span></td><td><span class="chip">R4</span></td><td>Replay a past session at variable speed, with paper orders.</td></tr>
+<tr id="ref-ORD-1" data-kind="requirement"><td><a href="#ref-ORD-1">ORD-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R1 paper, R2 live</span></td><td>Support market, limit, stop-loss limit and stop-loss market orders.</td></tr>
+<tr id="ref-ORD-2" data-kind="requirement"><td><a href="#ref-ORD-2">ORD-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R1 paper, R2 live</span></td><td>Support delivery, intraday and carry-forward products, and show only valid choices for the instrument.</td></tr>
+<tr id="ref-ORD-3" data-kind="requirement"><td><a href="#ref-ORD-3">ORD-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R1 paper, R2 live</span></td><td>Support day, immediate-or-cancel and minutes-based validity.</td></tr>
+<tr id="ref-ORD-4" data-kind="requirement"><td><a href="#ref-ORD-4">ORD-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R2</span></td><td>Support regular, after-market, cover, iceberg and auction orders where Zerodha permits them.</td></tr>
+<tr id="ref-ORD-5" data-kind="requirement"><td><a href="#ref-ORD-5">ORD-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R2</span></td><td>Show required margin, charges, available funds and value at risk to the stop before sending.</td></tr>
+<tr id="ref-ORD-6" data-kind="requirement"><td><a href="#ref-ORD-6">ORD-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R2</span></td><td>Size by quantity, lots, rupee value, percentage of capital, or rupee risk to the stop.</td></tr>
+<tr id="ref-ORD-7" data-kind="requirement"><td><a href="#ref-ORD-7">ORD-7</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R2</span></td><td>Split orders above the exchange freeze quantity, and show the parent and child orders together.</td></tr>
+<tr id="ref-ORD-8" data-kind="requirement"><td><a href="#ref-ORD-8">ORD-8</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R2</span></td><td>Modify or cancel one, several or all open orders.</td></tr>
+<tr id="ref-ORD-9" data-kind="requirement"><td><a href="#ref-ORD-9">ORD-9</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R2</span></td><td>Build, save and send baskets, with combined margin shown first.</td></tr>
+<tr id="ref-ORD-10" data-kind="requirement"><td><a href="#ref-ORD-10">ORD-10</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R2</span></td><td>For baskets, let the user choose the leg order, and the action if a leg fails: pause, continue or unwind.</td></tr>
+<tr id="ref-ORD-11" data-kind="requirement"><td><a href="#ref-ORD-11">ORD-11</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R2</span></td><td>Create single and two-leg trigger orders held by Zerodha, for entries, stops and targets.</td></tr>
+<tr id="ref-ORD-12" data-kind="requirement"><td><a href="#ref-ORD-12">ORD-12</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R3</span></td><td>Provide bracket orders, trailing stops and time-based exits managed by the terminal, labelled as needing the terminal to be running.</td></tr>
+<tr id="ref-ORD-13" data-kind="requirement"><td><a href="#ref-ORD-13">ORD-13</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R2</span></td><td>Explain every rejection in plain language, with Zerodha’s original message beneath it.</td></tr>
+<tr id="ref-ORD-14" data-kind="requirement"><td><a href="#ref-ORD-14">ORD-14</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order entry and management</span></td><td><span class="chip">R2</span></td><td>Offer confirmation levels for each account: always, above a set value, or off for one-click trading.</td></tr>
+<tr id="ref-POS-1" data-kind="requirement"><td><a href="#ref-POS-1">POS-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Positions, holdings and funds</span></td><td><span class="chip">R1</span></td><td>Show day and net positions, with realised, unrealised and after-charges profit and loss.</td></tr>
+<tr id="ref-POS-2" data-kind="requirement"><td><a href="#ref-POS-2">POS-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Positions, holdings and funds</span></td><td><span class="chip">R2</span></td><td>Exit one position, a selected group, or everything, with confirmation.</td></tr>
+<tr id="ref-POS-3" data-kind="requirement"><td><a href="#ref-POS-3">POS-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Positions, holdings and funds</span></td><td><span class="chip">R2</span></td><td>Convert positions between products where permitted.</td></tr>
+<tr id="ref-POS-4" data-kind="requirement"><td><a href="#ref-POS-4">POS-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Positions, holdings and funds</span></td><td><span class="chip">R2</span></td><td>Group positions by strategy, underlying, expiry or custom tag.</td></tr>
+<tr id="ref-POS-5" data-kind="requirement"><td><a href="#ref-POS-5">POS-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Positions, holdings and funds</span></td><td><span class="chip">R1</span></td><td>Show holdings with cost, current value, pledged quantity, allocation and concentration.</td></tr>
+<tr id="ref-POS-6" data-kind="requirement"><td><a href="#ref-POS-6">POS-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Positions, holdings and funds</span></td><td><span class="chip">R1</span></td><td>Show available cash, collateral, used margin and margin utilisation by segment.</td></tr>
+<tr id="ref-POS-7" data-kind="requirement"><td><a href="#ref-POS-7">POS-7</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Positions, holdings and funds</span></td><td><span class="chip">R2</span></td><td>Warn about expiry, physical delivery and intraday square-off times.</td></tr>
+<tr id="ref-POS-8" data-kind="requirement"><td><a href="#ref-POS-8">POS-8</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Positions, holdings and funds</span></td><td><span class="chip">R4</span></td><td>Show mutual fund holdings, orders and SIPs.</td></tr>
+<tr id="ref-OPT-1" data-kind="requirement"><td><a href="#ref-OPT-1">OPT-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Options</span></td><td><span class="chip">R2</span></td><td>Show a live option chain with price, open interest, change in open interest, volume, implied volatility and Greeks.</td></tr>
+<tr id="ref-OPT-2" data-kind="requirement"><td><a href="#ref-OPT-2">OPT-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Options</span></td><td><span class="chip">R2</span></td><td>Calculate Greeks locally, and show the model, interest rate and price inputs used.</td></tr>
+<tr id="ref-OPT-3" data-kind="requirement"><td><a href="#ref-OPT-3">OPT-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Options</span></td><td><span class="chip">R2</span></td><td>Build multi-leg strategies from templates or directly from the chain.</td></tr>
+<tr id="ref-OPT-4" data-kind="requirement"><td><a href="#ref-OPT-4">OPT-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Options</span></td><td><span class="chip">R2</span></td><td>Show payoff at expiry and on a chosen date, breakevens, maximum profit and loss, and margin.</td></tr>
+<tr id="ref-OPT-5" data-kind="requirement"><td><a href="#ref-OPT-5">OPT-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Options</span></td><td><span class="chip">R4</span></td><td>Test a position against changes in price, volatility and time.</td></tr>
+<tr id="ref-OPT-6" data-kind="requirement"><td><a href="#ref-OPT-6">OPT-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Options</span></td><td><span class="chip">R4</span></td><td>Show net Greeks by strategy, underlying and account.</td></tr>
+<tr id="ref-OPT-7" data-kind="requirement"><td><a href="#ref-OPT-7">OPT-7</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Options</span></td><td><span class="chip">R4</span></td><td>Roll or adjust a position as one reviewed basket.</td></tr>
+<tr id="ref-OPT-8" data-kind="requirement"><td><a href="#ref-OPT-8">OPT-8</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Options</span></td><td><span class="chip">R4</span></td><td>Show volatility skew, term structure, put-call ratio and open interest by strike.</td></tr>
+<tr id="ref-ALT-1" data-kind="requirement"><td><a href="#ref-ALT-1">ALT-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Alerts and notifications</span></td><td><span class="chip">R1</span></td><td>Alert on price, percentage change, volume, open interest, indicators, profit and loss, and margin.</td></tr>
+<tr id="ref-ALT-2" data-kind="requirement"><td><a href="#ref-ALT-2">ALT-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Alerts and notifications</span></td><td><span class="chip">R1</span></td><td>Deliver alerts on the desktop, by sound, and through email or Telegram if the user connects them.</td></tr>
+<tr id="ref-ALT-3" data-kind="requirement"><td><a href="#ref-ALT-3">ALT-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Alerts and notifications</span></td><td><span class="chip">R3</span></td><td>Let an alert open a filled ticket, or send an order if the user has approved that rule.</td></tr>
+<tr id="ref-ALT-4" data-kind="requirement"><td><a href="#ref-ALT-4">ALT-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Alerts and notifications</span></td><td><span class="chip">R1</span></td><td>Show whether each alert runs at Zerodha or only while the terminal is open.</td></tr>
+<tr id="ref-STR-1" data-kind="requirement"><td><a href="#ref-STR-1">STR-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Strategies, backtests and paper trading</span></td><td><span class="chip">R1</span></td><td>Simulate orders against live prices, with charges, slippage, partial fills and rejections.</td></tr>
+<tr id="ref-STR-2" data-kind="requirement"><td><a href="#ref-STR-2">STR-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Strategies, backtests and paper trading</span></td><td><span class="chip">R3</span></td><td>Run strategies written in Python, each in its own process with its own limits.</td></tr>
+<tr id="ref-STR-3" data-kind="requirement"><td><a href="#ref-STR-3">STR-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Strategies, backtests and paper trading</span></td><td><span class="chip">R4</span></td><td>Offer a no-code rule builder for entry, exit, sizing and schedule.</td></tr>
+<tr id="ref-STR-4" data-kind="requirement"><td><a href="#ref-STR-4">STR-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Strategies, backtests and paper trading</span></td><td><span class="chip">R3</span></td><td>Backtest with charges, slippage, lot-size changes and expiry handling. Warn about missing data and look-ahead errors.</td></tr>
+<tr id="ref-STR-5" data-kind="requirement"><td><a href="#ref-STR-5">STR-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Strategies, backtests and paper trading</span></td><td><span class="chip">R3</span></td><td>Report return, drawdown, win rate, profit factor, exposure and turnover, with the trade list.</td></tr>
+<tr id="ref-STR-6" data-kind="requirement"><td><a href="#ref-STR-6">STR-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Strategies, backtests and paper trading</span></td><td><span class="chip">R3</span></td><td>Require a completed paper run and explicit user approval before a strategy version can trade live.</td></tr>
+<tr id="ref-STR-7" data-kind="requirement"><td><a href="#ref-STR-7">STR-7</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Strategies, backtests and paper trading</span></td><td><span class="chip">R3</span></td><td>Start, pause, stop and flatten each strategy separately.</td></tr>
+<tr id="ref-STR-8" data-kind="requirement"><td><a href="#ref-STR-8">STR-8</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Strategies, backtests and paper trading</span></td><td><span class="chip">R3</span></td><td>Tag every automated order with its strategy, version and signal.</td></tr>
+<tr id="ref-STR-9" data-kind="requirement"><td><a href="#ref-STR-9">STR-9</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Strategies, backtests and paper trading</span></td><td><span class="chip">R3</span></td><td>After a restart, reconcile with Zerodha first, and wait for the user before resuming live strategies.</td></tr>
+<tr id="ref-REP-1" data-kind="requirement"><td><a href="#ref-REP-1">REP-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Journal and reports</span></td><td><span class="chip">R2</span></td><td>Create a journal entry from each completed trade, with chart, tags, notes and planned risk.</td></tr>
+<tr id="ref-REP-2" data-kind="requirement"><td><a href="#ref-REP-2">REP-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Journal and reports</span></td><td><span class="chip">R2</span></td><td>Report performance by day, instrument, strategy, setup, time and holding period.</td></tr>
+<tr id="ref-REP-3" data-kind="requirement"><td><a href="#ref-REP-3">REP-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Journal and reports</span></td><td><span class="chip">R2</span></td><td>Compare gross and net results, and break charges into their components.</td></tr>
+<tr id="ref-REP-4" data-kind="requirement"><td><a href="#ref-REP-4">REP-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Journal and reports</span></td><td><span class="chip">R2</span></td><td>Reconcile orders, trades and positions with Zerodha at the end of each day.</td></tr>
+<tr id="ref-REP-5" data-kind="requirement"><td><a href="#ref-REP-5">REP-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Journal and reports</span></td><td><span class="chip">R4</span></td><td>Import Console reports for history that the API does not provide.</td></tr>
+<tr id="ref-REP-6" data-kind="requirement"><td><a href="#ref-REP-6">REP-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Journal and reports</span></td><td><span class="chip">R4</span></td><td>Export to CSV, Excel and PDF. Label tax figures as working papers, not tax advice.</td></tr>
+<tr id="ref-CLI-1" data-kind="requirement"><td><a href="#ref-CLI-1">CLI-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Command rules</span></td><td><span class="chip">All Releases</span></td><td>Preview every order-changing command by default. Sending needs --confirm.</td></tr>
+<tr id="ref-CLI-2" data-kind="requirement"><td><a href="#ref-CLI-2">CLI-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Command rules</span></td><td><span class="chip">All Releases</span></td><td>Need both --live and --confirm for a live order. Paper mode is the default for a new installation.</td></tr>
+<tr id="ref-CLI-3" data-kind="requirement"><td><a href="#ref-CLI-3">CLI-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Command rules</span></td><td><span class="chip">All Releases</span></td><td>Give tt risk halt immediate effect, with no confirmation. Resuming needs one.</td></tr>
+<tr id="ref-CLI-4" data-kind="requirement"><td><a href="#ref-CLI-4">CLI-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Command rules</span></td><td><span class="chip">All Releases</span></td><td>Offer versioned --json output on every command. Send data to standard output and messages to standard error.</td></tr>
+<tr id="ref-CLI-5" data-kind="requirement"><td><a href="#ref-CLI-5">CLI-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Command rules</span></td><td><span class="chip">All Releases</span></td><td>Use separate, documented exit codes for success, invalid input, risk block, broker rejection, expired session, network failure and unknown order state.</td></tr>
+<tr id="ref-CLI-6" data-kind="requirement"><td><a href="#ref-CLI-6">CLI-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Command rules</span></td><td><span class="chip">All Releases</span></td><td>Accept a caller-supplied request ID, so repeating a command cannot create a second order.</td></tr>
+<tr id="ref-CLI-7" data-kind="requirement"><td><a href="#ref-CLI-7">CLI-7</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Command rules</span></td><td><span class="chip">All Releases</span></td><td>Never accept or print secrets in arguments, output or logs.</td></tr>
+<tr id="ref-CLI-8" data-kind="requirement"><td><a href="#ref-CLI-8">CLI-8</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Command rules</span></td><td><span class="chip">All Releases</span></td><td>Provide shell completion, built-in help and an example for every command.</td></tr>
+<tr id="ref-RSK-1" data-kind="requirement"><td><a href="#ref-RSK-1">RSK-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Checks before every order</span></td><td><span class="chip">All Releases</span></td><td>Order size: value for equity, margin for derivatives · 10% of account capital · Block</td></tr>
+<tr id="ref-RSK-2" data-kind="requirement"><td><a href="#ref-RSK-2">RSK-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Checks before every order</span></td><td><span class="chip">All Releases</span></td><td>Limit price distance from last price · 3% for equity, 20% for options · Warn, then need confirmation</td></tr>
+<tr id="ref-RSK-3" data-kind="requirement"><td><a href="#ref-RSK-3">RSK-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Checks before every order</span></td><td><span class="chip">All Releases</span></td><td>Risk to stop on one trade · 1% of account capital · Block</td></tr>
+<tr id="ref-RSK-4" data-kind="requirement"><td><a href="#ref-RSK-4">RSK-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Checks before every order</span></td><td><span class="chip">All Releases</span></td><td>Daily loss, realised and unrealised · 3% of account capital · Block new risk; allow exits</td></tr>
+<tr id="ref-RSK-5" data-kind="requirement"><td><a href="#ref-RSK-5">RSK-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Checks before every order</span></td><td><span class="chip">All Releases</span></td><td>Margin utilisation after the order · 80% · Block new risk; allow exits</td></tr>
+<tr id="ref-RSK-6" data-kind="requirement"><td><a href="#ref-RSK-6">RSK-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Checks before every order</span></td><td><span class="chip">All Releases</span></td><td>Exposure to one underlying, measured the same way as order size · 25% of account capital · Block</td></tr>
+<tr id="ref-RSK-7" data-kind="requirement"><td><a href="#ref-RSK-7">RSK-7</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Checks before every order</span></td><td><span class="chip">All Releases</span></td><td>Repeat order: same symbol, side and quantity · Within 3 seconds · Need confirmation; block if automated</td></tr>
+<tr id="ref-RSK-8" data-kind="requirement"><td><a href="#ref-RSK-8">RSK-8</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Checks before every order</span></td><td><span class="chip">All Releases</span></td><td>Order rate across all sources · 8 a second · Queue; exits go first</td></tr>
+<tr id="ref-RSK-9" data-kind="requirement"><td><a href="#ref-RSK-9">RSK-9</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Checks before every order</span></td><td><span class="chip">All Releases</span></td><td>Orders in one day · 1,000 · Block new risk; allow exits</td></tr>
+<tr id="ref-RSK-10" data-kind="requirement"><td><a href="#ref-RSK-10">RSK-10</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Checks before every order</span></td><td><span class="chip">All Releases</span></td><td>Age of the last price · 5 seconds for liquid instruments · Block automated and market orders</td></tr>
+<tr id="ref-RSK-11" data-kind="requirement"><td><a href="#ref-RSK-11">RSK-11</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Checks before every order</span></td><td><span class="chip">All Releases</span></td><td>Restricted symbols, products and trading hours · Set by the user · Block</td></tr>
+<tr id="ref-STP-1" data-kind="requirement"><td><a href="#ref-STP-1">STP-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Stop controls</span></td><td><span class="chip">All Releases</span></td><td>Halt blocks new orders, pauses every strategy and cancels open entry orders. It keeps protective stops.</td></tr>
+<tr id="ref-STP-2" data-kind="requirement"><td><a href="#ref-STP-2">STP-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Stop controls</span></td><td><span class="chip">All Releases</span></td><td>Flatten halts, then closes selected or all positions after confirmation. It cancels conflicting exits first, so a position cannot reverse.</td></tr>
+<tr id="ref-STP-3" data-kind="requirement"><td><a href="#ref-STP-3">STP-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Stop controls</span></td><td><span class="chip">All Releases</span></td><td>Keep Halt reachable from every window, one global shortcut and the command line.</td></tr>
+<tr id="ref-STP-4" data-kind="requirement"><td><a href="#ref-STP-4">STP-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Stop controls</span></td><td><span class="chip">All Releases</span></td><td>Halt automatically on a breach of the daily loss limit, a position mismatch, or repeated rejections.</td></tr>
+<tr id="ref-STP-5" data-kind="requirement"><td><a href="#ref-STP-5">STP-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Stop controls</span></td><td><span class="chip">All Releases</span></td><td>Keep the halted state after a restart. Only the user can clear it.</td></tr>
+<tr id="ref-STP-6" data-kind="requirement"><td><a href="#ref-STP-6">STP-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Stop controls</span></td><td><span class="chip">All Releases</span></td><td>Report exactly what Halt or Flatten achieved, including any order that could not be cancelled.</td></tr>
+<tr id="ref-INT-1" data-kind="requirement"><td><a href="#ref-INT-1">INT-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order integrity rules</span></td><td><span class="chip">All Releases</span></td><td>Write the order to the local ledger before sending it.</td></tr>
+<tr id="ref-INT-2" data-kind="requirement"><td><a href="#ref-INT-2">INT-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order integrity rules</span></td><td><span class="chip">All Releases</span></td><td>Give each order a unique tag, and use it to match replies, updates and fills.</td></tr>
+<tr id="ref-INT-3" data-kind="requirement"><td><a href="#ref-INT-3">INT-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order integrity rules</span></td><td><span class="chip">All Releases</span></td><td>Treat Zerodha’s records as final for orders, fills and positions. Record and explain every correction.</td></tr>
+<tr id="ref-INT-4" data-kind="requirement"><td><a href="#ref-INT-4">INT-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order integrity rules</span></td><td><span class="chip">All Releases</span></td><td>Compare orders and positions with Zerodha on start, on reconnect, and at least once a minute while orders are open.</td></tr>
+<tr id="ref-INT-5" data-kind="requirement"><td><a href="#ref-INT-5">INT-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order integrity rules</span></td><td><span class="chip">All Releases</span></td><td>Handle late, repeated and out-of-order updates without counting a fill twice.</td></tr>
+<tr id="ref-INT-6" data-kind="requirement"><td><a href="#ref-INT-6">INT-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order integrity rules</span></td><td><span class="chip">All Releases</span></td><td>Show orders placed in Kite or elsewhere, labelled as external, and include them in risk totals.</td></tr>
+<tr id="ref-INT-7" data-kind="requirement"><td><a href="#ref-INT-7">INT-7</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Order integrity rules</span></td><td><span class="chip">All Releases</span></td><td>Recalculate the remaining quantity before every exit, so exits never exceed the open position.</td></tr>
+<tr id="ref-NFR-1" data-kind="requirement"><td><a href="#ref-NFR-1">NFR-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Performance and reliability</span></td><td><span class="chip">All Releases</span></td><td>Tick received to screen updated · Under 100 ms for 95% of ticks</td></tr>
+<tr id="ref-NFR-2" data-kind="requirement"><td><a href="#ref-NFR-2">NFR-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Performance and reliability</span></td><td><span class="chip">All Releases</span></td><td>Order confirmed to request sent, including risk checks · Under 50 ms for 99% of orders</td></tr>
+<tr id="ref-NFR-3" data-kind="requirement"><td><a href="#ref-NFR-3">NFR-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Performance and reliability</span></td><td><span class="chip">All Releases</span></td><td>Streaming load · 3,000 instruments for a full session without lost updates or growing memory</td></tr>
+<tr id="ref-NFR-4" data-kind="requirement"><td><a href="#ref-NFR-4">NFR-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Performance and reliability</span></td><td><span class="chip">All Releases</span></td><td>Start to usable workspace, after sign-in · Under 5 seconds</td></tr>
+<tr id="ref-NFR-5" data-kind="requirement"><td><a href="#ref-NFR-5">NFR-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Performance and reliability</span></td><td><span class="chip">All Releases</span></td><td>Core service availability in market hours · 99.9% a month, excluding Zerodha and internet outages</td></tr>
+<tr id="ref-NFR-6" data-kind="requirement"><td><a href="#ref-NFR-6">NFR-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Performance and reliability</span></td><td><span class="chip">All Releases</span></td><td>Recovery after a crash · Restarted and reconciled within 30 seconds, with no lost ledger entry</td></tr>
+<tr id="ref-NFR-7" data-kind="requirement"><td><a href="#ref-NFR-7">NFR-7</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Performance and reliability</span></td><td><span class="chip">All Releases</span></td><td>Data feed loss · Shown to the user within 5 seconds</td></tr>
+<tr id="ref-NFR-8" data-kind="requirement"><td><a href="#ref-NFR-8">NFR-8</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Performance and reliability</span></td><td><span class="chip">All Releases</span></td><td>Clock error · Warn above 500 ms; stop automated orders above 2 seconds</td></tr>
+<tr id="ref-NFR-9" data-kind="requirement"><td><a href="#ref-NFR-9">NFR-9</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Performance and reliability</span></td><td><span class="chip">All Releases</span></td><td>Accessibility · Full keyboard use, screen-reader labels, and WCAG 2.2 AA contrast</td></tr>
+<tr id="ref-SEC-1" data-kind="requirement"><td><a href="#ref-SEC-1">SEC-1</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Security and privacy</span></td><td><span class="chip">All Releases</span></td><td>Store API secrets and access tokens in the operating system’s secure store, never in files, logs or the screen layer.</td></tr>
+<tr id="ref-SEC-2" data-kind="requirement"><td><a href="#ref-SEC-2">SEC-2</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Security and privacy</span></td><td><span class="chip">All Releases</span></td><td>Lock trading after a set idle time. Unlock with device authentication.</td></tr>
+<tr id="ref-SEC-3" data-kind="requirement"><td><a href="#ref-SEC-3">SEC-3</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Security and privacy</span></td><td><span class="chip">All Releases</span></td><td>Encrypt backups, and encrypt the ledger when the core runs on a server.</td></tr>
+<tr id="ref-SEC-4" data-kind="requirement"><td><a href="#ref-SEC-4">SEC-4</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Security and privacy</span></td><td><span class="chip">All Releases</span></td><td>Allow server access only over an authenticated, encrypted link. Expose no public trading port.</td></tr>
+<tr id="ref-SEC-5" data-kind="requirement"><td><a href="#ref-SEC-5">SEC-5</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Security and privacy</span></td><td><span class="chip">All Releases</span></td><td>Restrict each strategy to its approved files, network access, instruments and limits.</td></tr>
+<tr id="ref-SEC-6" data-kind="requirement"><td><a href="#ref-SEC-6">SEC-6</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Security and privacy</span></td><td><span class="chip">All Releases</span></td><td>Sign releases and updates. Never update or restart automatically in market hours.</td></tr>
+<tr id="ref-SEC-7" data-kind="requirement"><td><a href="#ref-SEC-7">SEC-7</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Security and privacy</span></td><td><span class="chip">All Releases</span></td><td>Keep an append-only audit log that reveals later changes.</td></tr>
+<tr id="ref-SEC-8" data-kind="requirement"><td><a href="#ref-SEC-8">SEC-8</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Security and privacy</span></td><td><span class="chip">All Releases</span></td><td>Send no usage or account data to outside services unless the user turns that on.</td></tr>
+<tr id="ref-SEC-9" data-kind="requirement"><td><a href="#ref-SEC-9">SEC-9</a></td><td><span class="tag tag-blue">Requirement</span><span class="ref-cat">Security and privacy</span></td><td><span class="chip">All Releases</span></td><td>Complete an independent security review before R2 and R3 go live.</td></tr>
+<tr id="ref-ACT-1" data-kind="acceptance"><td><a href="#ref-ACT-1">ACT-1</a></td><td><span class="tag tag-amber">Acceptance</span><span class="ref-cat">Acceptance scenarios</span></td><td><span class="chip">Phase 1F / R1</span></td><td>Zerodha receives an order, but the reply is lost · The order is found by its tag. No second order is sent.</td></tr>
+<tr id="ref-ACT-2" data-kind="acceptance"><td><a href="#ref-ACT-2">ACT-2</a></td><td><span class="tag tag-amber">Acceptance</span><span class="ref-cat">Acceptance scenarios</span></td><td><span class="chip">Phase 1F / R1</span></td><td>The same command is run twice with one request ID · One order exists, and both runs return it.</td></tr>
+<tr id="ref-ACT-3" data-kind="acceptance"><td><a href="#ref-ACT-3">ACT-3</a></td><td><span class="tag tag-amber">Acceptance</span><span class="ref-cat">Acceptance scenarios</span></td><td><span class="chip">Phase 1F / R1</span></td><td>The daily loss limit is crossed · New risk is blocked, strategies pause, and exits still work.</td></tr>
+<tr id="ref-ACT-4" data-kind="acceptance"><td><a href="#ref-ACT-4">ACT-4</a></td><td><span class="tag tag-amber">Acceptance</span><span class="ref-cat">Acceptance scenarios</span></td><td><span class="chip">Phase 1F / R1</span></td><td>The data feed stops while a strategy is running · Prices show as stale within 5 seconds, and automated orders stop.</td></tr>
+<tr id="ref-ACT-5" data-kind="acceptance"><td><a href="#ref-ACT-5">ACT-5</a></td><td><span class="tag tag-amber">Acceptance</span><span class="ref-cat">Acceptance scenarios</span></td><td><span class="chip">Phase 1F / R1</span></td><td>The core service crashes with an order partly filled · After restart, quantities match Zerodha before trading resumes.</td></tr>
+<tr id="ref-ACT-6" data-kind="acceptance"><td><a href="#ref-ACT-6">ACT-6</a></td><td><span class="tag tag-amber">Acceptance</span><span class="ref-cat">Acceptance scenarios</span></td><td><span class="chip">Phase 1F / R1</span></td><td>One leg of a basket is rejected · The chosen action runs, and remaining exposure is shown.</td></tr>
+<tr id="ref-ACT-7" data-kind="acceptance"><td><a href="#ref-ACT-7">ACT-7</a></td><td><span class="tag tag-amber">Acceptance</span><span class="ref-cat">Acceptance scenarios</span></td><td><span class="chip">Phase 1F / R1</span></td><td>Flatten is pressed while exit orders are open · Every position ends at zero, and none reverses.</td></tr>
+<tr id="ref-ACT-8" data-kind="acceptance"><td><a href="#ref-ACT-8">ACT-8</a></td><td><span class="tag tag-amber">Acceptance</span><span class="ref-cat">Acceptance scenarios</span></td><td><span class="chip">Phase 1F / R1</span></td><td>The access token expires overnight · Strategies stay paused until sign-in and checks are complete.</td></tr>
+<tr id="ref-ACT-9" data-kind="acceptance"><td><a href="#ref-ACT-9">ACT-9</a></td><td><span class="tag tag-amber">Acceptance</span><span class="ref-cat">Acceptance scenarios</span></td><td><span class="chip">Phase 1F / R1</span></td><td>An order is placed in Kite’s mobile app · It appears as external and counts towards risk totals.</td></tr>
+<tr id="ref-ACT-10" data-kind="acceptance"><td><a href="#ref-ACT-10">ACT-10</a></td><td><span class="tag tag-amber">Acceptance</span><span class="ref-cat">Acceptance scenarios</span></td><td><span class="chip">Phase 1F / R1</span></td><td>The static IP does not match the registered one · Live orders are disabled, with steps to fix the problem.</td></tr>
+<tr id="ref-ACT-11" data-kind="acceptance"><td><a href="#ref-ACT-11">ACT-11</a></td><td><span class="tag tag-amber">Acceptance</span><span class="ref-cat">Acceptance scenarios</span></td><td><span class="chip">Phase 1F / R1</span></td><td>A strategy sends 50 orders at once · The rate stays under the cap, and exit orders go first.</td></tr>
+<tr id="ref-ACT-12" data-kind="acceptance"><td><a href="#ref-ACT-12">ACT-12</a></td><td><span class="tag tag-amber">Acceptance</span><span class="ref-cat">Acceptance scenarios</span></td><td><span class="chip">Phase 1F / R1</span></td><td>A strategy tries to use the Kite CLI connection · The order is blocked and recorded.</td></tr>
+<tr id="ref-ADR-01" data-kind="adr"><td><a href="#ref-ADR-01">ADR-01</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Baseline</span></td><td><strong>Kite Connect is the primary broker connection for live data, order updates, and automated orders.</strong> — Documented API, binary WebSocket ticks, postbacks, and clear compliance path.</td></tr>
+<tr id="ref-ADR-02" data-kind="adr"><td><a href="#ref-ADR-02">ADR-02</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Baseline</span></td><td><strong>Kite CLI is an optional secondary connection for reads, diagnostics, and manual fallback only.</strong> — Beta status and no published Zerodha policy permitting automated/scripted orders; hard-blocked for strategies, schedules, and alert rules (ACT-12).</td></tr>
+<tr id="ref-ADR-03" data-kind="adr"><td><a href="#ref-ADR-03">ADR-03</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Baseline</span></td><td><strong>Single Core Service + Unified Risk Gate.</strong> — Guarantees zero bypass paths across UI, CLI, scripts, and strategies; keeps credentials out of UI and strategy processes.</td></tr>
+<tr id="ref-ADR-04" data-kind="adr"><td><a href="#ref-ADR-04">ADR-04</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Baseline</span></td><td><strong>Paper trading ships before live trading (R1 before R2).</strong> — Validates order lifecycle, reconciliation, and risk controls without capital exposure.</td></tr>
+<tr id="ref-ADR-05" data-kind="adr"><td><a href="#ref-ADR-05">ADR-05</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Baseline</span></td><td><strong>Personal &amp; immediate family scope for v1.</strong> — Offering to external users triggers broker partnership, exchange empanelment, order tagging, and SEBI RA obligations.</td></tr>
+<tr id="ref-ADR-06" data-kind="adr"><td><a href="#ref-ADR-06">ADR-06</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Baseline</span></td><td><strong>Tech stack: Rust (om-core, tt), Tauri + TypeScript (desktop), Python (strategies), SQLite (ledger), Parquet + DuckDB (market history).</strong> — Predictable low-latency core (&lt;50 ms order path), single binary distribution, cross-platform desktop UI, familiar Python ecosystem for traders.</td></tr>
+<tr id="ref-ADR-07" data-kind="adr"><td><a href="#ref-ADR-07">ADR-07</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1A</span></td><td><strong>10-State Order Lifecycle FSM (PartiallyFilled and PartiallyCancelled promoted to first-class states).</strong> — Separates live partially-filled orders still resting on Zerodha (which remain modifiable and must be swept by Halt/Flatten) from terminal Filled (100% executed) and terminal PartiallyCancelled (filled_qty &gt; 0, unfilled remainder cancelled/expired).</td></tr>
+<tr id="ref-ADR-08" data-kind="adr"><td><a href="#ref-ADR-08">ADR-08</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1A</span></td><td><strong>Deferred cancel_requested latch for in-flight cancellations (Submitting / Unknown).</strong> — Rejecting a cancel before broker_order_id arrives risks leaving an unwanted live order on the exchange once ACK lands. Persisting cancel_requested = true guarantees automatic DELETE /orders the instant broker_order_id is known via ACK or tag-match.</td></tr>
+<tr id="ref-ADR-09" data-kind="adr"><td><a href="#ref-ADR-09">ADR-09</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1D</span></td><td><strong>Deterministic WS-Buffer-First Cold Rebuild of State Machine from Kite.</strong> — Target for live execution (Paper starts its optional feed after account startup). On exit, crash, or reconnect, om-core boots in RECONCILING lock, promotes persisted Submitting rows to Unknown, connects &amp; buffers WebSocket postbacks before fetching REST snapshots (/orders, /trades, /positions, /holdings, /margins, /gtt, plus throttled /orders/{id} for mod_count), drains WS monotonically, replays latched cancels, and halts on any unexplained mismatch.</td></tr>
+<tr id="ref-ADR-10" data-kind="adr"><td><a href="#ref-ADR-10">ADR-10</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1A / 1D</span></td><td><strong>3-Tier Kite tag Reconciliation &amp; Non-Terminal Escalated Unknown.</strong> — Kite tag is correlation-only (max 20 alphanumeric chars: OM&lt;role&gt;&lt;17-id&gt;, distinct per split child leg), not FIX ClOrdID idempotency. Only Tier-1 exact single tag matches auto-bind; Tier-3 tuple matches surface for manual review only. At 30s unmatched, Unknown escalates non-terminally (Symbol Held)—never falsely transitioning to terminal NotFilled during 09:15 IST exchange queue spikes. A single streamed update cannot prove tag uniqueness. Bind by tag only during book reconciliation. Include unresolved orders regardless of age or display limits.</td></tr>
+<tr id="ref-ADR-11" data-kind="adr"><td><a href="#ref-ADR-11">ADR-11</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1A</span></td><td><strong>In-Flight PendingCancel / PendingReplace Overlays &amp; Flatten Terminal Barrier.</strong> — Tracks independent in_flight flags (pending_replace, pending_cancel; persisted in SQLite orders.pending_op_json) on live states (Acknowledged / PartiallyFilled). Modify reserves max(old, new) exposure and keeps the old live order on exchange reject without clearing a concurrent cancel. Flatten barrier-waits until every conflicting exit reaches a confirmed terminal state before recomputing net qty (INT-7) and sending close orders.</td></tr>
+<tr id="ref-ADR-12" data-kind="adr"><td><a href="#ref-ADR-12">ADR-12</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1A / 1D</span></td><td><strong>Monotonic state transitions and early fills.</strong> — The domain permits fills before acknowledgement and direct IOC partial cancellation. Phase 1D Round 3 tightens correlation. Live and buffered postbacks need an account- and mode-scoped broker ID. An early tag alone cannot prove uniqueness. Wait for the order book under ADR-10, accepting possible delay to prevent misdirected fills and cancels. Late acknowledgements cannot reverse a fill.</td></tr>
+<tr id="ref-ADR-13" data-kind="adr"><td><a href="#ref-ADR-13">ADR-13</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1D</span></td><td><strong>Empty-DB Cold Boot Enters HALTED + Tag-First EXTERNAL Deduplication.</strong> — Kite cannot reconstruct unsent local intents, unsent cancel latches, BOD capital baseline, strategy tags, or prior is_halted. Hydrating an empty SQLite DB therefore intentionally boots into HALTED for explicit operator review. Reconciliation always matches client_tag before classifying external orders (ACT-9) across all post-broker states.</td></tr>
+<tr id="ref-ADR-14" data-kind="adr"><td><a href="#ref-ADR-14">ADR-14</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1A</span></td><td><strong>Keychain-Backed HMAC-SHA256 Audit Chain + Signed External Anchor (SEC-7, Phase 1A).</strong> — Unkeyed SHA-256 lets any process with DB write access rewrite or truncate the tail. Keying entries with HMAC-SHA256 and writing a signed, sync_all()-flushed anchor outside SQLite (~/.om/audit.anchor) catches tampering, binary corruption, dropped tables, and tail deletion while separating transient SQLite/IO faults from true integrity failures that latch trading halted.</td></tr>
+<tr id="ref-ADR-15" data-kind="adr"><td><a href="#ref-ADR-15">ADR-15</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1B</span></td><td><strong>Hardened /usr/bin/curl HTTPS Transport, RFC 4330 SNTP &amp; OAuth state Binding (Phase 1B).</strong> — Invoking /usr/bin/curl -q --config - with globoff, compressed, retry = 0, and stdin-only headers/bodies avoids external TLS crate bloat while preventing ~/.curlrc retries, URL range expansion ([1001-1003]), and ps secret leaks. SNTP measures delay-compensated offset_ms + RTT + freshness (&lt;= 5 min), and OAuth binds callbacks via Kite&#x27;s redirect_params=state%3D....</td></tr>
+<tr id="ref-ADR-16" data-kind="adr"><td><a href="#ref-ADR-16">ADR-16</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1B</span></td><td><strong>Dual-Clock Market Freshness &amp; Provisional Calendar Semantics (Phase 1B).</strong> — Requiring both monotonic Instant and wall-clock UTC to agree in StalenessTracker (freshness, is_stale, stale_tokens, is_feed_healthy) guards against both macOS sleep (where Instant pauses) and backward wall-clock steps. Missing/uncovered/provisional calendars and upcoming unconfirmed sessions (1..=14 days) emit pre-market Warn; an unconfirmed special session today triggers Warn in Paper and HaltAutomation in Live (premarket.rs). In kite_ws.rs, listed provisional holidays/special sessions return UncertainProvisional (UncertainMarketHours, is_stale = true) while regular weekdays on provisional calendars return Open/Closed so tick age decides.</td></tr>
+<tr id="ref-ADR-17" data-kind="adr"><td><a href="#ref-ADR-17">ADR-17</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1B</span></td><td><strong>Account-Bound kite CLI Identity &amp; Offline Binary Contract Tests (Phase 1B).</strong> — KiteCliAdapter verifies expected_user_id via kite --json user profile before all account-scoped reads (Paper &amp; Live) and live mutations (avoiding extra profile calls on market quotes) and ships an automated offline dry-run contract test directly against the installed kite binary (--order-id, --market-protection, --validity), gated via OM_REQUIRE_KITE_CLI=1 as a required release verification command (pending checked-in CI pipeline setup).</td></tr>
+<tr id="ref-ADR-18" data-kind="adr"><td><a href="#ref-ADR-18">ADR-18</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1B</span></td><td><strong>Strict broker_order_id Validation on Requests &amp; Acknowledgements (Phase 1B).</strong> — Rejecting non-alphanumeric broker_order_id values on requests blocks path traversal and URL globbing; routing missing, malformed, or mismatched modify/cancel acknowledgement IDs to BrokerError::AmbiguousNetwork (exit 7) guarantees safe tag-based reconciliation instead of miscorrelated orders.</td></tr>
+<tr id="ref-ADR-19" data-kind="adr"><td><a href="#ref-ADR-19">ADR-19</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1C</span></td><td><strong>Synchronous Fail-Closed Risk Gate, Crate-Private Approval, Mixed Limit Rollover &amp; RSK-11 IST Hours (Phase 1C).</strong> — RiskGate (crates/om-risk/src/gate/) runs an ordered list of single-responsibility rule functions with typed RuleId outcomes in exact Decimal arithmetic. RiskGate::evaluate is public and pure; the approval it can lead to (ApprovedOrder) is private to om-risk, so only AccountExecutor can act on one. The evaluated request is saved with every decision, which lets a draft be confirmed and an unsent order be recovered from exactly what was judged. Missing config, non-positive BOD capital, stale margin snapshots (max_margin_snapshot_age_secs = 300, P1-2), missing LTP (for entries/auto), or invalid contract_multiplier fail closed to Block. is_strictly_risk_reducing (INT-7) counts open positions plus CNC delivery holdings minus ALL working same-side orders (no caller-supplied replacing_order_ids escape hatch — resting stops must be confirmed cancelled before overlapping full exits, P0-E). StopLossLimit validates RSK-2 around trigger_price, and confirmed manual/Flatten BoundedLimit exits pass RSK-2/RSK-10 when LTP is missing or stale. Emergency OrderRole::Flatten closes are exempt from RSK-11 (restricted_symbols, restricted_products, minute-resolution IST restricted_hours). RiskConfigManager splits mixed updates field-by-field (OmConfig::split_risk_change), persists active + baseline_default + pending state in SQLite risk_config_state (Migration 003), and merges any newly tightened defaults.toml limits immediately on reload (OmConfig::apply_tightened_defaults) without clobbering approved next-day loosenings.</td></tr>
+<tr id="ref-ADR-20" data-kind="adr"><td><a href="#ref-ADR-20">ADR-20</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1C</span></td><td><strong>One Execution Owner per Account, One Immutable Admitted Order, Full Re-Check Before Sending (Phase 1C, revised in Rounds 4 and 5).</strong> — AccountExecutor (crates/om-risk/src/execution/) owns the broker handle and the rate queue for one (account, mode); both are private. Commands name existing orders by ID and the executor loads them from the ledger. submit() runs the gate, saves RiskCheck and its decision in one transaction, and queues an AdmittedOrder, which binds the approval to the saved order and is the only source of a live placement request. dispatch_ready() checks each order against its ledger row and runs the full Risk Gate again with current limits and real elapsed time, then saves Submitting, calls the broker and records the answer. It returns a DispatchBatch with every event and any interruption. Round 5: approval also fixes AdmissionConstraints (time, expiry, must reduce risk), saved with the first decision; one check_eligible applies them and the gate at dispatch and at restart, and the executor refuses orders until recovery succeeds. That refusal is a run-time check, because a type that exists only after recovery would leave nothing to Halt with if recovery failed. Alternative rejected: a policy version number checked at dispatch. It would catch changed limits but not changed positions, margin or prices; a second evaluation covers all of them for about 0.12 ms. Ambiguous modifies keep the larger reservation until reconcile_replace. Modifies need a free rate slot; cancels never wait but are counted. Queue: 8/s and 400/min on monotonic time, 256 entries and a separate lane of 128 exits. Rules: EXECUTION-INVARIANTS.md. Release latency: confirmation to broker entry 8–15 ms median, 16–19 ms p99.</td></tr>
+<tr id="ref-ADR-21" data-kind="adr"><td><a href="#ref-ADR-21">ADR-21</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1C</span></td><td><strong>Fast Batched Halt, Aggregate Protective-Stop Coverage &amp; Durable Per-Leg Flatten (Phase 1C).</strong> — HaltController::trigger_halt (crates/om-risk/src/controls/halt.rs) persists is_halted = true first (STP-5), dispatches all broker cancels (rate-budgeted, retrying failed/pending cancels, never aborting on stale versions or audit integrity failure), and commits all mutated + purged orders in ONE atomic SQLite batch (Ledger::save_order_transitions_batch: 11–21 ms for 50 orders in release) with per-order fallback. Protective stop preservation counts positions + CNC holdings up to aggregate remaining inventory (P0-4) and preserves active OrderRole::Flatten closes. FlattenSession runs Halt ONCE and cancels ONLY preserved_protective_stop_ids (zero double-cancels), tracks independent legs per (Exchange, Symbol, Product) in SQLite flatten_sessions (WaitingForCancels -&gt; Ready -&gt; IntentPersisted -&gt; Queued -&gt; Submitted -&gt; PositionVerifiedFlat), requires affirmative terminal order evidence (refresh_barriers) and affirmative zero-position evidence (reconcile_positions) before sealing FlattenStatus::Completed, supports FlattenPricing::BoundedLimit on stale feeds, and returns TTL-dropped / 429 / rejected legs cleanly to Ready. Round 5: Halt, Flatten and barriers take open orders from the ledger; last_known copies are used only where the ledger is unreadable, fails its audit check or lacks a broker ID. Round 4: the ledger row of a close order is the authority for its leg; legs are synchronised from it before every decision and after a restart (recover_account, RECOVERY-MATRIX.md). Completed now also requires that no close is queued or unresolved and that no other open order exists on the leg.</td></tr>
+<tr id="ref-ADR-22" data-kind="adr"><td><a href="#ref-ADR-22">ADR-22</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1C</span></td><td><strong>Modular Offline Paper Engine (paper/), Shared QuoteBook, Calendar-Aware Expiry &amp; Auto-Save Persistence (Phase 1C).</strong> — PaperBrokerAdapter (crates/om-risk/src/paper/: matching, charges, accounting, lifecycle, persistence, state) keeps the 4-crate workspace clean for Phase 1D (extractable to standalone om-paper in R3 if needed) while implementing BrokerAdapter with zero network I/O across ORD-1..3. Uses one authoritative mutable QuoteBook per symbol (preventing double-filling displayed depth across ticks and immediate orders, P1-C), refuses fills when MarketHoursStatus::Closed (weekends/holidays), expires Friday-evening Day orders at Monday 15:30 IST, floors MarketProtection::Auto at max(ltp * pct, 2 * tick_size) (so ₹1 options fill), deducts statutory charges (config/charges.toml, IN-ZERODHA-2026-04-01, pending live contract-note verification before R2) exactly once on split CNC position+holding sales, reserves 100% premium for option buys, indexes both active orders and positions_by_symbol in O(1) (NFR-3: 0.33–0.35 ms for 3,000 ticks + 1,000 open positions + 5,000 historical orders), and saves to a file (with_auto_save_path) or SQLite paper_snapshots. Round 4: each save carries schema version, account, mode, time and charge schedule, and a save from another schema, account or mode is refused. A failed save is reported and pauses new orders. Known limit: every change rewrites the whole state, so cost grows with history (about 7 ms empty, 13 ms with 2,000 fills); add a journal before long paper sessions.</td></tr>
+<tr id="ref-ADR-23" data-kind="adr"><td><a href="#ref-ADR-23">ADR-23</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1D</span></td><td><strong>Decoupled Analytical Market History Contract (om-market-history) &amp; Off-Path Persistence Adapter (om-market-history-duckdb, Phase 1D).</strong> — Analytical market history (rolling 30-day raw ticks and OHLCV candles) is strictly separated from transactional SQLite ledger storage (om-storage). crates/om-market-history defines the storage-agnostic MarketHistoryStore trait, exact Decimal/UTC-microsecond domain records (TickRecord, CandleRecord), explicit storage semantics (ascending (timestamp_utc, sequence, instrument_token) ordering, natural-key deduplication, explicit late-tick accounting, monotonic candle revision corrections, IST UTC+05:30 trading-day partition dates, 30-day tick retention pruning), InMemoryMarketHistoryStore, and a shared contract_tests harness. DuckDB and Parquet types never cross the trait boundary, and the concrete om-market-history-duckdb adapter lives in an isolated crate (introduced at 1D-3 after an early 1D-0 feasibility spike) kept optional/out of default fast dev builds. History writes always run off the live execution and tick-fanout hot path (bounded async/background sink) so slow or unavailable analytical storage can never delay orders or quotes. Production configurations must select their backend explicitly—never silently falling back to in-memory storage. Each flush reports the first failed write since the preceding flush, including failures before the flush was requested. The sink also counts backend flush failures.</td></tr>
+<tr id="ref-ADR-24" data-kind="adr"><td><a href="#ref-ADR-24">ADR-24</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1D</span></td><td><strong>One Owner Thread per Account; Halt Goes First (Phase 1D Round 2).</strong> — One thread owns an account&#x27;s ledger, executor and broker calls. Commands wait in a mailbox with a separate lane for Halts. Work that reads the broker asks between reads whether a Halt is waiting and gives way, so a Halt waits for at most one read. Orders not started within 5 s are refused. Repeated work (reconciliation, position reads, Flatten steps) has a schedule with increasing waits after failure, and each kind keeps its own time. Alternative rejected: running Halt on a second thread. Two writers would need a shared lock on the ledger and executor, and a slow read would hold it.</td></tr>
+<tr id="ref-ADR-25" data-kind="adr"><td><a href="#ref-ADR-25">ADR-25</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1D</span></td><td><strong>Position Check Over the Broker&#x27;s Own Period, Confirmed Twice (Phase 1D Round 2).</strong> — Kite reports today&#x27;s trades and intraday quantities, so the ledger is totalled from midnight IST, or from the oldest trade the broker still lists, and compared with quantity - overnight_quantity. Trades and positions are separate reads, so a fill in between looks like a difference; only the same difference in two readings halts. Resuming accepts the exact difference shown, and a changed one halts again. Last known positions survive a failed read for Halt and the loss limit, but new orders need a fresh read.</td></tr>
+<tr id="ref-ADR-26" data-kind="adr"><td><a href="#ref-ADR-26">ADR-26</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1D</span></td><td><strong>The Broker Trait Is the Only Broker Surface (Phase 1D Round 2).</strong> — BrokerAdapter also reports execution updates, margin estimates and degraded operation, with defaults for adapters that have none. om-core never names a concrete adapter outside daemon/. An unknown margin, contract size or instrument is an absent value that leads to a refusal, never a default number.</td></tr>
+<tr id="ref-ADR-27" data-kind="adr"><td><a href="#ref-ADR-27">ADR-27</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1D</span></td><td><strong>Market History Holds Only What Was Observed (Phase 1D Round 2).</strong> — Simulated prices reach quotes and the Paper Engine but not the store. A candle that started late or spans a disconnection is saved with is_complete = false. Volume is the change in the exchange&#x27;s daily total. Backtests can then exclude doubtful bars instead of trusting them.</td></tr>
 <!-- END generated references -->
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
   </main>
@@ -2431,25 +2679,38 @@
       });
     });
 
-    // A row may represent several outcomes. Keep its evidence close to the transition.
-    const records = [...document.querySelectorAll('#records article')];
+    // Requirements & Decisions table search + category filter
+    const records = [...document.querySelectorAll('#recordsBody tr')];
     const lookup = document.getElementById('lookup');
+    let activeRefKind = 'all';
     function filterRecords(value) {
       const term = value.trim().toLowerCase();
       let count = 0;
       for (const row of records) {
-        row.hidden = !row.textContent.toLowerCase().includes(term);
+        const kindOk = activeRefKind === 'all' || row.dataset.kind === activeRefKind;
+        const textOk = !term || row.textContent.toLowerCase().includes(term);
+        row.hidden = !(kindOk && textOk);
         if (!row.hidden) count++;
       }
       document.getElementById('found').textContent = count + ' of ' + records.length;
     }
+    document.querySelectorAll('#refFilters .pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#refFilters .pill').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        activeRefKind = btn.dataset.refKind;
+        filterRecords(lookup.value);
+      });
+    });
     lookup.addEventListener('input', () => filterRecords(lookup.value));
     document.getElementById('clearLookup').onclick = () => {
+      activeRefKind = 'all';
+      document.querySelectorAll('#refFilters .pill').forEach(b => b.classList.toggle('active', b.dataset.refKind === 'all'));
       filterRecords(lookup.value = '');
       lookup.focus();
     };
     filterRecords('');
-    for (const el of document.querySelectorAll('.matrix td:last-child code, .risk-id, #insChips .chip')) {
+    for (const el of document.querySelectorAll('.matrix td:last-child code, .risk-id, #insChips .chip, .phase-card .chip-row .chip')) {
       const code = el.textContent.split('..')[0];
       if (!document.getElementById('ref-' + code)) continue;
       const a = document.createElement('a');
@@ -2476,6 +2737,8 @@
       routing = true;
       try {
         if (key.startsWith('ref-')) {
+          activeRefKind = 'all';
+          document.querySelectorAll('#refFilters .pill').forEach(b => b.classList.toggle('active', b.dataset.refKind === 'all'));
           filterRecords(lookup.value = '');
           document.getElementById(key)?.scrollIntoView();
         } else if (scenario || state) {

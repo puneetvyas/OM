@@ -1,6 +1,6 @@
 # Execution Invariants
 
-[Home](../README.md) · [Visual walkthrough](../README.md#visual-blueprint) · [Interactive HTML blueprint](design-visual.html) · [Recovery matrix](RECOVERY-MATRIX.md) · [Decisions](DECISIONS.md)
+[Home](../README.md) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Recovery matrix](RECOVERY-MATRIX.md) · [Decisions](DECISIONS.md)
 
 Rules that `crates/om-risk` must keep, whatever is added later. Each has a permanent test in
 `crates/om-risk/tests/execution_invariants.rs` or `crates/om-risk/src/rate_limiter/tests.rs`; the
