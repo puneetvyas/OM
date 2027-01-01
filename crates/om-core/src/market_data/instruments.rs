@@ -2,7 +2,7 @@
 
 use super::contracts::default_contract_multiplier;
 use chrono::NaiveDate;
-use om_broker::{search_instruments, InstrumentSearchQuery};
+use om_broker::{search_instruments, InstrumentMasterDiff, InstrumentSearchQuery};
 use om_domain::{Exchange, Instrument};
 use om_risk::InstrumentMeta;
 use std::collections::HashMap;
@@ -16,10 +16,21 @@ pub struct InstrumentMaster {
     by_token: HashMap<u64, usize>,
     by_symbol: HashMap<(Exchange, String), usize>,
     valid_date: Option<NaiveDate>,
+    last_diff: Option<InstrumentMasterDiff>,
+    conflicting_duplicates: Vec<u64>,
 }
 
 impl InstrumentMaster {
     pub fn new(instruments: Vec<Instrument>, valid_date: Option<NaiveDate>) -> Self {
+        Self::with_refresh_report(instruments, valid_date, None, Vec::new())
+    }
+
+    pub fn with_refresh_report(
+        instruments: Vec<Instrument>,
+        valid_date: Option<NaiveDate>,
+        last_diff: Option<InstrumentMasterDiff>,
+        conflicting_duplicates: Vec<u64>,
+    ) -> Self {
         let mut by_token = HashMap::with_capacity(instruments.len());
         let mut by_symbol = HashMap::with_capacity(instruments.len());
         for (index, inst) in instruments.iter().enumerate() {
@@ -34,11 +45,21 @@ impl InstrumentMaster {
             by_token,
             by_symbol,
             valid_date,
+            last_diff,
+            conflicting_duplicates,
         }
     }
 
     pub fn valid_date(&self) -> Option<NaiveDate> {
         self.valid_date
+    }
+
+    pub fn last_diff(&self) -> Option<&InstrumentMasterDiff> {
+        self.last_diff.as_ref()
+    }
+
+    pub fn conflicting_duplicates(&self) -> &[u64] {
+        &self.conflicting_duplicates
     }
 
     pub fn len(&self) -> usize {

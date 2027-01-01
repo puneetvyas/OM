@@ -4,7 +4,9 @@ use super::{CommandError, CommandResult};
 use crate::actor::runtime::AccountRuntime;
 use crate::clock::Now;
 use om_broker::{MarginQuery, SubscriptionPriority};
-use om_domain::{Exchange, Money, Order, OrderSource, OrderState, Price, Product, Side};
+use om_domain::{
+    Exchange, Money, Order, OrderEvent, OrderSource, OrderState, Price, Product, Side, Validity,
+};
 use om_ipc::{exit_codes, ModifyOrderParams, PlaceOrderParams};
 use om_risk::{
     ExecutionCommand, ExecutionEvent, ExecutionStateProvider, InstrumentMeta, ReplaceOrderCommand,
@@ -73,6 +75,9 @@ impl AccountRuntime<'_> {
                 return self.answer_repeat(&earlier, &params);
             }
         }
+        if params.confirm {
+            self.ensure_trading_unlocked()?;
+        }
 
         let (token, contract) = self.contract(params.exchange, &params.tradingsymbol)?;
         self.hub.subscribe(
@@ -81,7 +86,7 @@ impl AccountRuntime<'_> {
             SubscriptionPriority::OpenPositionOrOrder,
         );
         self.refresh_for_order(params.product, params.side)?;
-        let now = Now::read();
+        let now = self.now();
         let contract = self.known_or_closing_contract(
             contract,
             params.exchange,
@@ -179,7 +184,7 @@ impl AccountRuntime<'_> {
             SubscriptionPriority::OpenPositionOrOrder,
         );
         self.refresh_for_order(draft.product, draft.side)?;
-        let now = Now::read();
+        let now = self.now();
         let snapshot = self.snapshot(now)?;
         let preview = self
             .executor
@@ -205,6 +210,7 @@ impl AccountRuntime<'_> {
                 "new_warnings": preview.new_warnings,
             }));
         }
+        self.ensure_trading_unlocked()?;
         // The operator can only have accepted warnings they were shown. With new ones, accept
         // none: the gate then saves the full list and asks again.
         let accept = preview.new_warnings.is_empty();
@@ -243,10 +249,11 @@ impl AccountRuntime<'_> {
                 },
             }));
         }
+        self.ensure_trading_unlocked()?;
 
         let (_, contract) = self.contract(order.exchange, &order.tradingsymbol)?;
         self.refresh_for_order(order.product, order.side)?;
-        let now = Now::read();
+        let now = self.now();
         let new_remaining = quantity.saturating_sub(order.filled_quantity);
         let contract = self.known_or_closing_contract(
             contract,
@@ -393,6 +400,227 @@ impl AccountRuntime<'_> {
         }
     }
 
+    // --- Explicit operator resolution for unverified prior-day Day orders (`C1-6`, `X1-1`) ---
+
+    pub(super) fn resolve_prior_day_order(
+        &mut self,
+        internal_id: Uuid,
+        final_filled_qty: u64,
+        confirm: bool,
+        note: &str,
+    ) -> CommandResult {
+        if note.trim().is_empty() {
+            return Err(CommandError::new(
+                exit_codes::INVALID_INPUT,
+                "RESOLVE_NOTE_REQUIRED",
+                "resolving a prior-day order requires a non-empty --note citing broker verification",
+            ));
+        }
+        let mut order = self.own_order(internal_id)?;
+        if order.validity != Validity::Day {
+            return Err(CommandError::new(
+                exit_codes::INVALID_INPUT,
+                "ORDER_NOT_DAY_VALIDITY",
+                format!(
+                    "order {internal_id} has validity {:?}; only Day orders can be resolved via resolve-eod",
+                    order.validity
+                ),
+            ));
+        }
+        if !matches!(
+            order.state,
+            OrderState::Acknowledged | OrderState::PartiallyFilled
+        ) {
+            return Err(CommandError::new(
+                exit_codes::INVALID_INPUT,
+                "ORDER_NOT_ELIGIBLE",
+                format!(
+                    "order {internal_id} is in state {:?}; only open Acknowledged/PartiallyFilled prior-day orders can be resolved via resolve-eod",
+                    order.state
+                ),
+            ));
+        }
+        if !self
+            .last_reconciliation
+            .unverified_prior_day_orders
+            .contains(&internal_id)
+        {
+            return Err(CommandError::new(
+                exit_codes::INVALID_INPUT,
+                "RECONCILE_REQUIRED",
+                format!(
+                    "order {internal_id} was not flagged as an absent prior-day order by the latest reconciliation; run `tt reconcile` first"
+                ),
+            ));
+        }
+        let now = self.now();
+        let ist = om_broker::ist_offset();
+        let order_ist_date = order
+            .submitted_utc
+            .unwrap_or(order.created_utc)
+            .with_timezone(&ist)
+            .date_naive();
+        let today_ist_date = now.utc.with_timezone(&ist).date_naive();
+        if order_ist_date >= today_ist_date {
+            return Err(CommandError::new(
+                exit_codes::INVALID_INPUT,
+                "ORDER_NOT_PRIOR_DAY",
+                format!(
+                    "order {internal_id} belongs to IST date {order_ist_date} (today is {today_ist_date}); use cancel or reconcile instead"
+                ),
+            ));
+        }
+        if final_filled_qty < order.filled_quantity || final_filled_qty > order.quantity {
+            return Err(CommandError::new(
+                exit_codes::INVALID_INPUT,
+                "INVALID_FINAL_FILLED_QTY",
+                format!(
+                    "final_filled_qty ({final_filled_qty}) must be between already recorded filled_quantity ({}) and order quantity ({})",
+                    order.filled_quantity, order.quantity
+                ),
+            ));
+        }
+
+        let target_state = if final_filled_qty == 0 {
+            OrderState::NotFilled
+        } else if final_filled_qty == order.quantity {
+            OrderState::Filled
+        } else {
+            OrderState::PartiallyCancelled
+        };
+        if !confirm {
+            return Ok(json!({
+                "preview": true,
+                "action": "resolve_prior_day_order",
+                "confirm_required": true,
+                "order": order,
+                "order_ist_date": order_ist_date.to_string(),
+                "final_filled_qty": final_filled_qty,
+                "target_state": target_state,
+                "note": note,
+            }));
+        }
+
+        // Revalidate live broker absence right before committing so a working order listed by the
+        // broker — or obscured by unparseable/unsupported broker rows — can NEVER be closed
+        // locally and removed from exposure (`C2-6`, `C3-3`, `X2-1`).
+        let broker_orders = self
+            .adapter
+            .fetch_orders()
+            .map_err(|e| CommandError::broker("BROKER_REVALIDATE_FAILED", &e))?;
+        if !broker_orders.unsupported.is_empty() {
+            return Err(CommandError::new(
+                exit_codes::BLOCKED,
+                "BROKER_ORDERS_INCOMPLETE",
+                format!(
+                    "broker order list contains {} unsupported/unparseable row(s), so absence of order {} cannot be proven; resolve only once broker order book is complete",
+                    broker_orders.unsupported.len(),
+                    internal_id
+                ),
+            ));
+        }
+        if let Some(ref bid) = order.broker_order_id {
+            if broker_orders
+                .items
+                .iter()
+                .any(|b| b.broker_order_id == *bid)
+            {
+                return Err(CommandError::new(
+                    exit_codes::BLOCKED,
+                    "ORDER_STILL_ON_BROKER",
+                    format!(
+                        "broker still lists order {bid} for {internal_id}; run `tt reconcile` instead of resolve-eod"
+                    ),
+                ));
+            }
+        }
+
+        let from_state = order.state;
+        let previous_filled = order.filled_quantity;
+        let broker_id = order
+            .broker_order_id
+            .clone()
+            .unwrap_or_else(|| format!("PRIOR-DAY-{internal_id}"));
+        let event = if final_filled_qty == 0 {
+            OrderEvent::ClosedZeroFill {
+                broker_order_id: order.broker_order_id.clone(),
+                plain_reason: format!("Operator verified prior-day zero-fill expiry: {note}"),
+                raw_reason: Some(note.to_string()),
+            }
+        } else if final_filled_qty == order.quantity {
+            OrderEvent::TradeFill {
+                broker_order_id: broker_id.clone(),
+                cumulative_filled: final_filled_qty,
+            }
+        } else {
+            OrderEvent::ClosedPartialCancelled {
+                broker_order_id: broker_id.clone(),
+                cumulative_filled: final_filled_qty,
+                reason: format!(
+                    "Operator verified prior-day partial fill ({final_filled_qty}/{}): {note}",
+                    order.quantity
+                ),
+            }
+        };
+        order.apply(event, now.utc).map_err(|e| {
+            CommandError::new(
+                exit_codes::INFRA_ERROR,
+                "ORDER_RESOLVE_FAILED",
+                format!("cannot apply prior-day resolution: {e}"),
+            )
+        })?;
+        let detail = json!({
+            "operator_note": note,
+            "order_ist_date": order_ist_date.to_string(),
+            "previous_filled_quantity": previous_filled,
+            "final_filled_qty": final_filled_qty,
+            "broker_order_id": broker_id,
+            "resolved_state": order.state.as_db_str(),
+        })
+        .to_string();
+        let outcome = self.ledger.save_order_transition(
+            &mut order,
+            Some(from_state),
+            "OperatorResolvePriorDay",
+            &detail,
+            now.utc,
+        )?;
+        self.known_orders.record(&order);
+        self.last_reconciliation
+            .unverified_prior_day_orders
+            .retain(|id| *id != internal_id);
+        let symbol_still_held = self
+            .ledger
+            .load_open_orders(&self.cfg.account_id, self.cfg.mode)
+            .map(|open| {
+                open.iter().any(|o| {
+                    o.exchange == order.exchange
+                        && o.tradingsymbol.eq_ignore_ascii_case(&order.tradingsymbol)
+                        && (matches!(o.state, OrderState::Unknown { .. })
+                            || self
+                                .last_reconciliation
+                                .unverified_prior_day_orders
+                                .contains(&o.internal_id))
+                })
+            })
+            .unwrap_or(true);
+        if !symbol_still_held {
+            self.held_unknown_symbols.retain(|(ex, sym)| {
+                !(*ex == order.exchange && sym.eq_ignore_ascii_case(&order.tradingsymbol))
+            });
+        }
+        Ok(json!({
+            "resolved": true,
+            "internal_id": internal_id,
+            "previous_state": from_state,
+            "resolved_state": order.state,
+            "final_filled_qty": final_filled_qty,
+            "note": note,
+            "order": order,
+            "write_outcome": format!("{outcome:?}"),
+        }))
+    }
+
     // --- Shared steps ---
 
     fn give_way_to_halt(&self) -> Result<(), CommandError> {
@@ -407,7 +635,10 @@ impl AccountRuntime<'_> {
     /// that has since been closed, so a failed read refuses the order.
     fn refresh_for_order(&mut self, product: Product, side: Side) -> Result<(), CommandError> {
         let mailbox = self.mailbox();
-        let errors = self.view.refresh(self.adapter, || mailbox.halt_waiting())?;
+        let now_utc = self.now().utc;
+        let errors = self
+            .view
+            .refresh(self.adapter, now_utc, || mailbox.halt_waiting())?;
         if let Some(e) = errors.positions {
             return Err(CommandError::new(
                 exit_codes::INFRA_ERROR,

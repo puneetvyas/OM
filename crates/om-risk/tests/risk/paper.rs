@@ -565,3 +565,70 @@ fn paper_engine_fixes_shared_book_penny_option_weekend_friday_expiry_split_sale_
         .iter()
         .any(|e| matches!(e, PaperExecutionEvent::Expired { .. })));
 }
+
+#[test]
+fn disk_backed_export_fails_closed_when_journal_missing_or_truncated_without_in_memory_fallback() {
+    let t0 = sample_utc();
+    let tmp = std::env::temp_dir().join(format!("om-paper-export-guard-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp).unwrap();
+    let snap_path = tmp.join("paper.json");
+    let journal_path = tmp.join("paper.json.journal.ndjson");
+
+    let cfg = PaperEngineConfig::with_capital("PAPER-EXP", money("500000"));
+    let paper = PaperBrokerAdapter::with_calendar(cfg, MarketCalendar::default(), t0)
+        .with_auto_save_path(&snap_path)
+        .unwrap();
+    paper.register_instrument(Exchange::NSE, "INFY", 408065, false, Decimal::new(5, 2));
+    paper.on_market_tick(Exchange::NSE, "INFY", make_tick(408065, "1500.00", t0));
+
+    // Place a limit order -> appends journal seq >= 1.
+    let ack = paper
+        .place_order(&PlaceOrderRequest {
+            internal_id: Uuid::now_v7(),
+            client_tag: ClientTag::generate(OrderRole::Entry),
+            source: OrderSource::Cli,
+            exchange: Exchange::NSE,
+            tradingsymbol: "INFY".into(),
+            side: Side::Buy,
+            product: Product::MIS,
+            order_type: OrderType::Limit,
+            validity: Validity::Day,
+            quantity: 5,
+            price: Some(price("1500.00")),
+            trigger_price: None,
+            market_protection: None,
+            confirm: true,
+        })
+        .unwrap();
+    assert!(journal_path.exists());
+
+    // Healthy disk-backed export succeeds off-lock and includes the committed order.
+    let ok_json = paper.export_saved_json(t0).unwrap();
+    assert!(ok_json.contains(&ack.broker_order_id));
+
+    // Missing journal while committed seq > 0 MUST fail closed (never silently export base and
+    // never fall back to full-history in-memory clone under the broker mutex).
+    let saved_journal = std::fs::read(&journal_path).unwrap();
+    std::fs::remove_file(&journal_path).unwrap();
+    let err_missing = paper.export_saved_json(t0).unwrap_err();
+    assert!(
+        err_missing.to_string().contains("missing")
+            || err_missing.to_string().contains("did not settle"),
+        "expected missing journal error, got: {err_missing}"
+    );
+
+    // Truncated/empty journal before committed seq MUST also fail closed.
+    std::fs::write(&journal_path, b"").unwrap();
+    let err_trunc = paper.export_saved_json(t0).unwrap_err();
+    assert!(
+        err_trunc.to_string().contains("ended at seq 0")
+            || err_trunc.to_string().contains("did not settle"),
+        "expected truncated journal error, got: {err_trunc}"
+    );
+
+    // Restoring the journal makes export succeed again cleanly.
+    std::fs::write(&journal_path, &saved_journal).unwrap();
+    let ok_again = paper.export_saved_json(t0).unwrap();
+    assert!(ok_again.contains(&ack.broker_order_id));
+    let _ = std::fs::remove_dir_all(&tmp);
+}

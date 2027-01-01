@@ -211,6 +211,70 @@ impl PaperBrokerAdapter {
         st.to_snapshot()
     }
 
+    /// Exports the full versioned Paper Engine envelope JSON for encrypted backup bundling (`SEC-3`).
+    ///
+    /// When an auto-save file is configured and healthy, acquires the mutex only long enough to
+    /// copy the file paths and generation ID (O(1), zero order/trade/fill cloning!), then reads
+    /// and serializes the persisted base + journal completely off-lock so Halt/Cancel latency is
+    /// independent of history size (`X1-18`). Falls back to in-memory snapshot for memory-only
+    /// adapters.
+    pub fn export_saved_json(&self, now_utc: DateTime<Utc>) -> Result<String, StorageError> {
+        let is_disk_backed = {
+            let st = self.state.lock().expect("paper state lock");
+            st.has_save_target()
+        };
+        if is_disk_backed {
+            let mut last_err = None;
+            for _ in 0..3 {
+                let disk_handle = {
+                    let st = self.state.lock().expect("paper state lock");
+                    st.disk_save_handle()
+                };
+                let Some(handle) = disk_handle else {
+                    return Err(StorageError::Domain(
+                        "paper disk save target is currently unhealthy; retry backup after durability recovers"
+                            .into(),
+                    ));
+                };
+                match PaperState::materialize_disk_envelope_off_lock(&handle, now_utc) {
+                    Ok(json) => {
+                        let same_gen = {
+                            let st = self.state.lock().expect("paper state lock");
+                            st.disk_save_handle().is_some_and(|h| {
+                                h.generation_id == handle.generation_id
+                                    && h.expected_journal_seq == handle.expected_journal_seq
+                            })
+                        };
+                        if same_gen {
+                            return Ok(json);
+                        }
+                        last_err = Some(
+                            "paper compaction advanced generation during backup export".to_string(),
+                        );
+                    }
+                    Err(e) => {
+                        last_err = Some(e.to_string());
+                    }
+                }
+            }
+            // Never fall back to a full-history clone under the broker mutex for a disk-backed
+            // engine (`X1-18`); return a retryable backup error so Halt/Cancel stay O(1).
+            return Err(StorageError::Domain(format!(
+                "paper off-lock backup export did not settle cleanly ({}); retry backup",
+                last_err.unwrap_or_else(|| "concurrent compaction".into())
+            )));
+        }
+        let (account_id, charge_version, snap) = {
+            let st = self.state.lock().expect("paper state lock");
+            (
+                st.config.account_id.clone(),
+                st.config.charges.version.clone(),
+                st.to_snapshot(),
+            )
+        };
+        PaperState::serialize_envelope_json(account_id, charge_version, now_utc, snap)
+    }
+
     pub fn save_to_ledger(
         &self,
         ledger: &mut Ledger,

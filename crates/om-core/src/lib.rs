@@ -15,15 +15,24 @@
 //! calls back up. The messages themselves are in the `om-ipc` crate. `src/main.rs` and `src/daemon/` only assemble these parts.
 
 pub mod actor;
-mod clock;
+pub mod clock;
+pub mod device_auth;
 mod exit_code;
 pub mod history_sink;
 pub mod lock;
 pub mod market_data;
 pub mod reconciler;
 pub mod server;
+pub mod session_ctl;
 
-pub use actor::{spawn_account_actor, AccountActorConfig, AccountActorGuard, AccountActorHandle};
+pub use actor::{
+    spawn_account_actor, AccountActorConfig, AccountActorGuard, AccountActorHandle,
+    BackupServiceConfig, PaperSnapshotProvider, TradingLockStatus,
+};
+pub use clock::WallClock;
+#[cfg(target_os = "macos")]
+pub use device_auth::MacOsDeviceAuthenticator;
+pub use device_auth::{DemoDeviceAuthenticator, DenyAllAuthenticator, DeviceAuthenticator};
 pub use exit_code::{
     exit_code_for_broker_error, exit_code_for_execution_error, exit_code_for_stop_error,
 };
@@ -40,6 +49,10 @@ pub use reconciler::{
     PositionMismatch, ReconciliationReport,
 };
 pub use server::{read_bounded_line, BoundedLineError, CoreRouter, IpcServer, MAX_IPC_LINE_BYTES};
+pub use session_ctl::{
+    supervise_feed, KiteOAuthSessionController, LiveFeedAuth, LoginAuditHook, SessionController,
+    SessionLoginStart, SessionLogoutResult, DEFAULT_KITE_CALLBACK_PORT,
+};
 
 /// A closed signal channel means the owner has already stopped. Release the watch
 /// borrow before awaiting anything else, including the WebSocket close handshake.

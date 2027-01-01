@@ -8,7 +8,7 @@ mod replay;
 mod risk;
 
 use super::broker_view::Interrupted;
-use super::mailbox::Envelope;
+use super::mailbox::{Envelope, InternalAuditEvent};
 use super::runtime::AccountRuntime;
 use crate::exit_code::{exit_code_for_broker_error, exit_code_for_execution_error};
 use om_broker::BrokerError;
@@ -83,6 +83,61 @@ impl From<Interrupted> for CommandError {
 }
 
 impl AccountRuntime<'_> {
+    pub(super) fn handle_internal(&mut self, event: InternalAuditEvent) {
+        let now = self.now().utc;
+        match event {
+            InternalAuditEvent::BackupCreated { path, reply } => {
+                let payload = serde_json::json!({
+                    "account_id": self.cfg.account_id,
+                    "mode": self.cfg.mode,
+                    "path": path,
+                })
+                .to_string();
+                let res = self
+                    .ledger
+                    .record_operator_event("LEDGER_BACKUP_CREATED", &payload, now)
+                    .map(|outcome| format!("{outcome:?}"))
+                    .map_err(|e| {
+                        self.warn(format!("cannot audit ledger backup: {e}"));
+                        e.to_string()
+                    });
+                let _ = reply.send(res);
+            }
+            InternalAuditEvent::SessionLoggedIn {
+                user_id,
+                session_state,
+            } => {
+                let payload = serde_json::json!({
+                    "account_id": self.cfg.account_id,
+                    "mode": self.cfg.mode,
+                    "user_id": user_id,
+                    "session_state": session_state,
+                })
+                .to_string();
+                if let Err(e) =
+                    self.ledger
+                        .record_operator_event("SESSION_LOGGED_IN", &payload, now)
+                {
+                    self.warn(format!("cannot audit session login: {e}"));
+                }
+            }
+            InternalAuditEvent::SessionLoggedOut => {
+                let payload = serde_json::json!({
+                    "account_id": self.cfg.account_id,
+                    "mode": self.cfg.mode,
+                    "logged_out": true,
+                })
+                .to_string();
+                if let Err(e) =
+                    self.ledger
+                        .record_operator_event("SESSION_LOGGED_OUT", &payload, now)
+                {
+                    self.warn(format!("cannot audit session logout: {e}"));
+                }
+            }
+        }
+    }
+
     pub(super) fn answer(&mut self, envelope: Envelope) {
         let waited = envelope.received.elapsed();
         let result = if envelope.command.sends_order_terms() && waited > ORDER_MAX_WAIT {
@@ -109,9 +164,12 @@ impl AccountRuntime<'_> {
     fn run(&mut self, command: IpcCommand) -> CommandResult {
         match command {
             IpcCommand::SessionStatus { .. } => self.session_status(),
+            IpcCommand::SessionLogin { timeout_secs, .. } => self.session_login(timeout_secs),
             IpcCommand::SessionLogout { .. } => self.session_logout(),
             IpcCommand::SessionPremarket { .. } => self.premarket(),
             IpcCommand::Doctor { .. } => self.doctor(),
+            IpcCommand::BackupCreate { out_path, .. } => self.create_backup(&out_path),
+            IpcCommand::BackupVerify { path, .. } => self.verify_backup(&path),
             IpcCommand::Positions { .. } => self.positions(),
             IpcCommand::Holdings { .. } => self.holdings(),
             IpcCommand::Funds { .. } => self.funds(),
@@ -135,10 +193,19 @@ impl AccountRuntime<'_> {
                 confirm,
                 ..
             } => self.cancel_order(internal_id, reason, confirm),
+            IpcCommand::OrderResolvePriorDay {
+                internal_id,
+                final_filled_qty,
+                confirm,
+                note,
+                ..
+            } => self.resolve_prior_day_order(internal_id, final_filled_qty, confirm, &note),
 
             IpcCommand::RiskStatus { .. } => self.risk_status(),
             IpcCommand::RiskHalt { note, .. } => self.manual_halt(note),
             IpcCommand::RiskResume { confirm, note, .. } => self.resume(confirm, &note),
+            IpcCommand::RiskLock { note, .. } => self.lock_trading(note),
+            IpcCommand::RiskUnlock { confirm, note, .. } => self.unlock_trading(confirm, &note),
             IpcCommand::RiskFlatten {
                 confirm,
                 note,

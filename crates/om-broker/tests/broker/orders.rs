@@ -632,6 +632,86 @@ fn market_protection_required_on_market_and_slm_for_place_and_modify() {
 }
 
 #[test]
+fn kite_connect_estimate_margin_parses_exact_decimal_and_fails_closed() {
+    use om_broker::MarginQuery;
+
+    let store = InMemorySecretStore::default();
+    let session = signed_in_session(&store, TradingMode::Live);
+    let http = QueuedHttp::new(vec![
+        // 1) Valid Kite Connect v3 POST /margins/orders reply with UNQUOTED 22-digit total
+        //    (beyond IEEE-754 f64 precision) and a nested `charges.total` that must be skipped.
+        Ok(HttpResponse {
+            status: 200,
+            body: br#"{"status":"success","data":[{"type":"equity","tradingsymbol":"INFY","exchange":"NSE","span":0,"exposure":0,"option_premium":0,"additional":0,"bo":0,"cash":0,"var":3000.5,"pnl":{"realised":0,"unrealised":0},"leverage":5,"charges":{"total":12.34},"total":123456789012345678.1234}]}"#.to_vec(),
+        }),
+        // 2) Negative margin fails closed -> None
+        Ok(HttpResponse {
+            status: 200,
+            body: br#"{"status":"success","data":[{"total":-50.0}]}"#.to_vec(),
+        }),
+        // 3) Empty data array fails closed -> None
+        Ok(HttpResponse {
+            status: 200,
+            body: br#"{"status":"success","data":[]}"#.to_vec(),
+        }),
+        // 4) Server error fails closed -> None
+        Ok(HttpResponse {
+            status: 503,
+            body: b"unavailable".to_vec(),
+        }),
+        // 5) Duplicate `total` key fails closed (`X3-1`) -> None
+        Ok(HttpResponse {
+            status: 200,
+            body: br#"{"status":"success","data":[{"total":100,"total":99999}]}"#.to_vec(),
+        }),
+        // 6) Duplicate `data` key fails closed (`X3-1`) -> None
+        Ok(HttpResponse {
+            status: 200,
+            body: br#"{"status":"success","data":[{"total":100}],"data":[{"total":99999}]}"#
+                .to_vec(),
+        }),
+    ]);
+    let adapter = KiteConnectAdapter::new(&http, session).with_clock(fixed_now);
+    let query = MarginQuery {
+        exchange: Exchange::NSE,
+        tradingsymbol: "INFY",
+        side: Side::Buy,
+        product: Product::MIS,
+        quantity: 10,
+        // Beyond IEEE-754 binary64 exact precision (18 significant digits).
+        reference_price: Price::from_str_exact("123456789012345.125").unwrap(),
+    };
+
+    assert_eq!(
+        adapter.estimate_margin(&query),
+        Some(Money::from_str_exact("123456789012345678.1234").unwrap())
+    );
+    let reqs = http.requests.lock().unwrap();
+    assert_eq!(reqs[0].url, "https://api.kite.trade/margins/orders");
+    let body = reqs[0].json_body.as_deref().unwrap();
+    assert!(
+        body.contains("\"price\":123456789012345.125"),
+        "price must preserve exact decimal precision without f64: {body}"
+    );
+    assert!(body.contains("\"tradingsymbol\":\"INFY\""), "body: {body}");
+    drop(reqs);
+
+    assert_eq!(adapter.estimate_margin(&query), None);
+    assert_eq!(adapter.estimate_margin(&query), None);
+    assert_eq!(adapter.estimate_margin(&query), None);
+    // Duplicate `total` and duplicate `data` keys MUST fail closed (`X3-1`).
+    assert_eq!(adapter.estimate_margin(&query), None);
+    assert_eq!(adapter.estimate_margin(&query), None);
+
+    // Zero quantity returns None without hitting transport.
+    let zero_q = MarginQuery {
+        quantity: 0,
+        ..query
+    };
+    assert_eq!(adapter.estimate_margin(&zero_q), None);
+}
+
+#[test]
 fn curl_globoff_and_broker_order_id_validation_blocks_ranges_and_traversal() {
     // 1) CurlHttpTransport stdin config includes `globoff` so `[...]` / `{...}` can never expand!
     let curl = CurlHttpTransport::default();
@@ -640,6 +720,7 @@ fn curl_globoff_and_broker_order_id_validation_blocks_ranges_and_traversal() {
         url: "https://api.kite.trade/orders/regular/261231000100".into(),
         headers: Vec::new(),
         form_body: Vec::new(),
+        json_body: None,
     });
     assert!(
         cfg.contains("globoff\n"),

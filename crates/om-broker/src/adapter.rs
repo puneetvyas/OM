@@ -351,6 +351,7 @@ pub struct HttpRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub form_body: Vec<(String, String)>,
+    pub json_body: Option<String>,
 }
 
 fn is_sensitive_header(name: &str) -> bool {
@@ -404,6 +405,7 @@ impl fmt::Debug for HttpRequest {
             .field("url", &self.url)
             .field("headers", &redacted_headers)
             .field("form_body", &redacted_body)
+            .field("json_body_len", &self.json_body.as_ref().map(String::len))
             .finish()
     }
 }
@@ -548,6 +550,7 @@ mod tests {
                 ("checksum".into(), "deadbeef_checksum".into()),
                 ("exchange".into(), "NSE".into()),
             ],
+            json_body: None,
         };
         let req_dbg = format!("{req:?}");
         assert!(!req_dbg.contains("super_secret_token"));

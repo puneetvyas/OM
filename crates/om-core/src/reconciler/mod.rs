@@ -11,6 +11,7 @@
 //! same state whether its fill arrived by WebSocket, from the Paper Engine or in a later read.
 
 mod cycle;
+mod eod;
 mod merge;
 mod positions;
 mod report;

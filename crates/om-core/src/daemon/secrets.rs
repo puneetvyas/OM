@@ -46,11 +46,9 @@ fn resolve_audit_key(
     }
 }
 
-/// Today's Kite access token for an account, if one was stored.
-pub fn kite_access_token(account_id: &str) -> Option<SecretString> {
+/// Returns the OS Keychain store scoped to OM's service namespace.
+pub fn keychain_store() -> MacOsKeychainStore {
     MacOsKeychainStore::new(KEYCHAIN_SERVICE)
-        .get_secret(&format!("kite_access_token_{account_id}"))
-        .ok()
 }
 
 #[cfg(test)]

@@ -5,9 +5,9 @@ use super::instruments::InstrumentMaster;
 use crate::history_sink::OffPathHistorySink;
 use chrono::{DateTime, NaiveDate, Utc};
 use om_broker::{
-    parse_kite_binary_frame, parse_kite_ws_text_postback, BrokerError, FeedHealth, MarketCalendar,
-    MarketTick, QuoteDepthLevel, StalenessTracker, SubscriptionAllocator, SubscriptionPriority,
-    TickFreshness, WsPostbackBuffer, WsTextPostback,
+    parse_kite_binary_frame, parse_kite_ws_text_postback, BrokerError, FeedHealth,
+    InstrumentMasterDiff, MarketCalendar, MarketTick, QuoteDepthLevel, StalenessTracker,
+    SubscriptionAllocator, SubscriptionPriority, TickFreshness, WsPostbackBuffer, WsTextPostback,
 };
 use om_domain::{BrokerOrderSnapshot, Exchange, Instrument, Price};
 use om_market_history::{normalize_utc_micros, CandleRecord, TickRecord};
@@ -129,7 +129,24 @@ impl MarketHub {
 
     /// Replaces the instrument master.
     pub fn load_instruments(&self, instruments: Vec<Instrument>, valid_date: Option<NaiveDate>) {
-        let master = Arc::new(InstrumentMaster::new(instruments, valid_date));
+        self.load_instruments_with_report(instruments, valid_date, None, Vec::new());
+    }
+
+    /// Replaces the instrument master together with the daily refresh diff and any quarantined
+    /// conflicting duplicates for `ACC-3` pre-market checks.
+    pub fn load_instruments_with_report(
+        &self,
+        instruments: Vec<Instrument>,
+        valid_date: Option<NaiveDate>,
+        last_diff: Option<InstrumentMasterDiff>,
+        conflicting_duplicates: Vec<u64>,
+    ) {
+        let master = Arc::new(InstrumentMaster::with_refresh_report(
+            instruments,
+            valid_date,
+            last_diff,
+            conflicting_duplicates,
+        ));
         {
             let mut live = self.live_mut();
             for inst in master.iter() {

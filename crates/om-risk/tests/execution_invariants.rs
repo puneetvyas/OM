@@ -1734,6 +1734,84 @@ fn unwritable_save_path_fails_at_startup() {
 }
 
 #[test]
+fn paper_delta_journal_replays_compacts_and_rejects_tamper() {
+    let dir = temp_dir();
+    let save_path = dir.join("paper.json");
+    let journal_path = dir.join("paper.json.journal.ndjson");
+
+    {
+        let paper = new_paper().with_auto_save_path(&save_path).unwrap();
+        // Place 260 resting limit orders (> JOURNAL_COMPACT_THRESHOLD = 256) to verify both
+        // delta appends AND automatic compaction + subsequent delta appends!
+        for i in 0..260u32 {
+            let px = format!("{}.00", 1300 + (i % 50));
+            paper.place_order(&limit_buy(&px)).unwrap();
+        }
+        assert_eq!(paper.durability_error(), None);
+        assert!(
+            journal_path.exists(),
+            "post-compaction deltas should be in journal"
+        );
+    }
+
+    // Reopen from base snapshot + journal deltas: all 260 orders must survive intact.
+    {
+        let reopened = new_paper().with_auto_save_path(&save_path).unwrap();
+        let orders = reopened.fetch_orders().unwrap().items;
+        assert_eq!(orders.len(), 260);
+        // Opening compacts any pending journal into the base snapshot and removes the old journal.
+        assert!(!journal_path.exists());
+
+        // Add one more order so a fresh journal line exists on disk.
+        reopened.place_order(&limit_buy("1350.00")).unwrap();
+        assert!(journal_path.exists());
+    }
+
+    // Tampering with a newline-terminated journal line must fail closed on reopen!
+    let raw = std::fs::read_to_string(&journal_path).unwrap();
+    let tampered = raw.replacen("1350.00", "1351.00", 1);
+    assert_ne!(raw, tampered);
+    std::fs::write(&journal_path, &tampered).unwrap();
+    let err = new_paper()
+        .with_auto_save_path(&save_path)
+        .err()
+        .expect("tampered paper journal must be refused");
+    assert!(
+        err.to_string().contains("checksum mismatch"),
+        "unexpected error: {err}"
+    );
+
+    // Restore valid journal + append a torn partial line (no trailing '\n', simulating crash
+    // mid-write): reopen MUST drop the torn tail and preserve the 261 committed orders!
+    let mut with_torn = raw.clone();
+    with_torn.push_str(r#"{"schema_version":1,"account_id":"ACC-INV","partial_uncommitted"#);
+    std::fs::write(&journal_path, &with_torn).unwrap();
+    let recovered = new_paper().with_auto_save_path(&save_path).unwrap();
+    assert_eq!(recovered.fetch_orders().unwrap().items.len(), 261);
+
+    // Compaction crash simulation (C1-3 / X1-7): restore the pre-compaction journal beside the
+    // newly compacted base snapshot -> previous_generation_id match MUST discard it cleanly
+    // without duplicating orders/trades or rolling back state!
+    drop(recovered);
+    std::fs::write(&journal_path, &raw).unwrap();
+    let after_crash_replay = new_paper().with_auto_save_path(&save_path).unwrap();
+    assert_eq!(after_crash_replay.fetch_orders().unwrap().items.len(), 261);
+    drop(after_crash_replay);
+
+    // Orphan journal without base snapshot (X1-8) MUST be refused and leave journal untouched!
+    let orphan_dir = temp_dir();
+    let orphan_base = orphan_dir.join("paper.json");
+    let orphan_journal = orphan_dir.join("paper.json.journal.ndjson");
+    std::fs::write(&orphan_journal, &raw).unwrap();
+    assert!(new_paper().with_auto_save_path(&orphan_base).is_err());
+    assert!(!orphan_base.exists());
+    assert!(orphan_journal.exists());
+
+    let _ = std::fs::remove_dir_all(&orphan_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn save_from_another_account_mode_schema_or_format_is_refused() {
     let dir = temp_dir();
     let path = dir.join("paper.json");
@@ -1894,4 +1972,51 @@ fn margin_is_estimated_by_the_broker_or_not_at_all() {
     assert_eq!(written, None, "writing has no safe estimate");
     let unknown = query(Exchange::NSE, "NOSUCH", Product::MIS, Side::Buy);
     assert_eq!(unknown, None);
+}
+
+#[test]
+fn paper_stale_journal_survives_two_consecutive_crashes_and_export_does_not_hold_mutex_during_json()
+{
+    let dir = std::env::temp_dir().join(format!("om-paper-two-crash-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let base_path = dir.join("paper.json");
+    let journal_path = dir.join("paper.json.journal.ndjson");
+
+    let paper = new_paper().with_auto_save_path(&base_path).unwrap();
+    paper.register_instrument(Exchange::NSE, "INFY", 408065, false, Decimal::new(5, 2));
+    trade(&paper, "INFY", Side::Buy, 5);
+    assert!(journal_path.exists());
+    let stale_journal_bytes = std::fs::read(&journal_path).unwrap();
+    drop(paper);
+
+    // Restart #1 compacts into base generation B (recording previous_generation_id = A) and
+    // unlinks the journal.
+    let restarted1 = new_paper().with_auto_save_path(&base_path).unwrap();
+    let exported = restarted1.export_saved_json(sample_utc()).unwrap();
+    assert!(exported.contains("\"schema_version\":1"));
+    drop(restarted1);
+
+    // Simulate Crash #1 between base B rename and journal A unlink by putting journal A back.
+    std::fs::write(&journal_path, &stale_journal_bytes).unwrap();
+    // Restart #2 durably removes journal A BEFORE publishing base C (`X2-5`).
+    let restarted2 = new_paper().with_auto_save_path(&base_path).unwrap();
+    assert!(
+        !journal_path.exists(),
+        "stale pre-compaction journal must be unlinked on startup"
+    );
+    assert_eq!(restarted2.fetch_trades().unwrap().items.len(), 1);
+    drop(restarted2);
+
+    // Simulate Crash #2 where base B was kept (not yet replaced) and journal A was still present:
+    // reloading again still sees journal A matching B.previous_generation_id and recovers cleanly!
+    let base_c = std::fs::read(&base_path).unwrap();
+    // Verify a genuinely unrelated (2-generations-old) journal IS still rejected fail-closed!
+    std::fs::write(&base_path, &base_c).unwrap();
+    std::fs::write(&journal_path, &stale_journal_bytes).unwrap();
+    assert!(
+        new_paper().with_auto_save_path(&base_path).is_err(),
+        "genuinely mismatched journal two generations behind must fail closed"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -178,6 +178,31 @@ CREATE INDEX IF NOT EXISTS idx_orders_submitted ON orders(account_id, mode, subm
 CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(account_id, mode, created_utc);
 "#;
 
+/// Additive Migration 005: durable IST-date-scoped operator-accepted intraday position differences
+/// and persistent trading lock state (`SEC-2`) across restarts.
+const MIGRATION_005_ACCEPTED_POSITION_DIFFS: &str = r#"
+CREATE TABLE IF NOT EXISTS accepted_position_diffs (
+    account_id    TEXT NOT NULL,
+    mode          TEXT NOT NULL CHECK (mode IN ('paper', 'live')),
+    instrument    TEXT NOT NULL,
+    accepted_diff INTEGER NOT NULL,
+    ist_date      TEXT NOT NULL,
+    note          TEXT NOT NULL,
+    accepted_utc  TEXT NOT NULL,
+    PRIMARY KEY (account_id, mode, instrument)
+);
+
+CREATE TABLE IF NOT EXISTS trading_lock_state (
+    account_id  TEXT NOT NULL,
+    mode        TEXT NOT NULL CHECK (mode IN ('paper', 'live')),
+    is_locked   INTEGER NOT NULL CHECK (is_locked IN (0, 1)),
+    reason      TEXT,
+    locked_utc  TEXT,
+    updated_utc TEXT NOT NULL,
+    PRIMARY KEY (account_id, mode)
+);
+"#;
+
 pub fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
@@ -256,6 +281,24 @@ pub fn run_migrations(conn: &mut Connection) -> rusqlite::Result<()> {
             tx.execute_batch(MIGRATION_004_ORDER_TIME_INDEXES)?;
             tx.execute(
                 "INSERT INTO schema_migrations (version, applied_utc) VALUES (4, ?1)",
+                [chrono::Utc::now().to_rfc3339()],
+            )?;
+        }
+        tx.commit()?;
+    }
+
+    // Migration 005: additive table for durable operator-accepted position differences.
+    {
+        let tx = conn.transaction()?;
+        let v5_applied: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 5",
+            [],
+            |r| r.get(0),
+        )?;
+        if v5_applied == 0 {
+            tx.execute_batch(MIGRATION_005_ACCEPTED_POSITION_DIFFS)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_utc) VALUES (5, ?1)",
                 [chrono::Utc::now().to_rfc3339()],
             )?;
         }

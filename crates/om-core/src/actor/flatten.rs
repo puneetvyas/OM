@@ -4,7 +4,6 @@
 //! so a session behaves the same whoever moves it on, and after a restart.
 
 use super::runtime::AccountRuntime;
-use crate::clock::Now;
 use om_risk::{
     FlattenPricing, FlattenSession, FlattenStatus, FlattenSubmitSummary, FlattenTarget,
     StopControlError,
@@ -19,7 +18,7 @@ impl AccountRuntime<'_> {
         target: FlattenTarget,
         pricing: FlattenPricing,
     ) -> Result<(FlattenSession, Option<FlattenSubmitSummary>), StopControlError> {
-        let now = Now::read();
+        let now = self.now();
         let mut session = FlattenSession::initiate(
             true,
             target,
@@ -69,7 +68,7 @@ impl AccountRuntime<'_> {
         }
         self.flatten_error = None;
         self.flatten_steps.succeeded(Instant::now());
-        let now = Now::read();
+        let now = self.now();
         let snapshot = match self.snapshot(now) {
             Ok(snapshot) => snapshot,
             Err(e) => {

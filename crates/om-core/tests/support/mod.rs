@@ -108,6 +108,10 @@ pub struct FaultyBroker {
     /// This many order and trade reads still return nothing, as if the broker lagged.
     pub lagging_reads: AtomicU64,
     pub positions: Mutex<Option<Vec<PositionEntry>>>,
+    /// Recorded `(instant, client_tag, side)` for every `place_order` call reaching the broker.
+    pub place_log: Mutex<Vec<(Instant, String, Side)>>,
+    /// Extra unsupported order rows injected into `fetch_orders` for fail-closed tests (`X2-1`).
+    pub extra_unsupported_orders: Mutex<Vec<om_broker::UnsupportedBrokerRow>>,
 }
 
 impl FaultyBroker {
@@ -145,6 +149,11 @@ impl BrokerAdapter for FaultyBroker {
         self.paper.session_info(now_utc)
     }
     fn place_order(&self, req: &PlaceOrderRequest) -> Result<PlaceOrderAck, BrokerError> {
+        self.place_log.lock().unwrap().push((
+            Instant::now(),
+            req.client_tag.as_str().to_string(),
+            req.side,
+        ));
         self.paper.place_order(req)
     }
     fn modify_order(&self, req: &ModifyOrderRequest) -> Result<OrderMutationAck, BrokerError> {
@@ -161,7 +170,11 @@ impl BrokerAdapter for FaultyBroker {
         if self.lags() {
             return Ok(empty());
         }
-        self.paper.fetch_orders()
+        let mut batch = self.paper.fetch_orders()?;
+        batch
+            .unsupported
+            .extend(self.extra_unsupported_orders.lock().unwrap().clone());
+        Ok(batch)
     }
     fn fetch_trades(&self) -> Result<FetchBatch<BrokerTradeSnapshot>, BrokerError> {
         self.before_read();
@@ -233,6 +246,15 @@ impl Rig {
         configure: impl FnOnce(&mut OmConfig),
         prepare: impl FnOnce(&FaultyBroker),
     ) -> Self {
+        Self::start_with_actor_cfg(ledger, configure, |_| {}, prepare)
+    }
+
+    pub fn start_with_actor_cfg(
+        ledger: Ledger,
+        configure: impl FnOnce(&mut OmConfig),
+        configure_actor: impl FnOnce(&mut AccountActorConfig),
+        prepare: impl FnOnce(&FaultyBroker),
+    ) -> Self {
         let now = Utc::now();
         let calendar = open_test_calendar(now);
         let hub = Arc::new(MarketHub::new(5, calendar.clone(), None));
@@ -257,6 +279,8 @@ impl Rig {
             reads: AtomicU64::new(0),
             lagging_reads: AtomicU64::new(0),
             positions: Mutex::new(None),
+            place_log: Mutex::new(Vec::new()),
+            extra_unsupported_orders: Mutex::new(Vec::new()),
         });
         let engine = Arc::clone(&broker);
         hub.register_tick_observer(Arc::new(move |t| {
@@ -268,11 +292,13 @@ impl Rig {
         let mut config =
             OmConfig::from_toml_str(include_str!("../../../../config/defaults.toml")).unwrap();
         configure(&mut config);
+        let mut actor_cfg = AccountActorConfig {
+            calendar,
+            ..AccountActorConfig::paper_default(ACCOUNT, config)
+        };
+        configure_actor(&mut actor_cfg);
         let (guard, _) = spawn_account_actor(
-            AccountActorConfig {
-                calendar,
-                ..AccountActorConfig::paper_default(ACCOUNT, config)
-            },
+            actor_cfg,
             ledger,
             Arc::clone(&broker) as Arc<dyn BrokerAdapter>,
             Arc::clone(&hub),

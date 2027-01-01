@@ -1,9 +1,9 @@
 //! One full reconciliation cycle: at start, on reconnect and at a set interval (`INT-4`).
 
+use super::eod::flag_if_prior_day_unverified;
 use super::merge::{KnownOrders, Merge, MergeFindings};
 use super::positions::{comparison_window_start, detect_position_mismatches, PositionMismatch};
 use super::report::{FillShortfallSummary, ReconciliationReport};
-use crate::clock::Now;
 use crate::market_data::MarketHub;
 use chrono::{DateTime, Duration, Utc};
 use om_broker::{
@@ -19,6 +19,7 @@ use om_risk::{
 };
 use om_storage::Ledger;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::time::Instant;
 use uuid::Uuid;
 
 /// Bound recent history only. Active orders are always included.
@@ -32,11 +33,17 @@ pub(crate) struct ReconcileContext<'c, 'a> {
     pub(crate) flatten_sessions: &'c mut Vec<FlattenSession>,
     pub(crate) known_orders: &'c mut KnownOrders,
     /// Position differences the operator accepted by resuming, by instrument. Entries whose
-    /// difference has changed or gone are removed.
+    /// difference has changed or gone are removed, and entries expire across IST date rollover.
     pub(crate) accepted_differences: &'c mut BTreeMap<String, i64>,
+    pub(crate) accepted_differences_date: &'c mut String,
+    pub(crate) accepted_differences_dirty: &'c mut bool,
     pub(crate) hub: &'c MarketHub,
     pub(crate) state: &'c dyn ExecutionStateProvider,
     pub(crate) config: &'c OmConfig,
+    /// Authoritative wall clock for this cycle (injectable for deterministic multi-day soaks).
+    pub(crate) now_utc: DateTime<Utc>,
+    /// Monotonic instant for this cycle.
+    pub(crate) now_mono: Instant,
     /// Asked between broker reads. A waiting Halt must not queue behind them.
     pub(crate) halt_waiting: &'c dyn Fn() -> bool,
 }
@@ -84,10 +91,11 @@ pub(crate) fn reconcile(
     ctx: ReconcileContext<'_, '_>,
     is_startup: bool,
 ) -> Result<(ReconciliationReport, ReconciledState), ReconcileError> {
+    let reconciled_utc = ctx.now_utc;
     Cycle {
         ctx,
         report: ReconciliationReport {
-            reconciled_utc: Now::read().utc,
+            reconciled_utc,
             ..Default::default()
         },
         halt: None,
@@ -180,14 +188,13 @@ impl Cycle<'_, '_> {
     }
 
     fn recover(&mut self) -> Result<(), ReconcileError> {
-        let now = Now::read();
         let recovery = recover_account(
             self.ctx.executor,
             self.ctx.ledger,
             self.ctx.state,
             self.ctx.config,
-            now.utc,
-            now.mono,
+            self.ctx.now_utc,
+            self.ctx.now_mono,
         )
         .map_err(|e| failed("account startup recovery failed", e))?;
         self.report.recovered_requeued = recovery.orders.requeued.len();
@@ -208,7 +215,7 @@ impl Cycle<'_, '_> {
             .map_err(|e| failed("fetch_trades failed", e))?;
         self.give_way_to_halt()?;
         let positions = adapter
-            .fetch_positions(Utc::now())
+            .fetch_positions(self.ctx.now_utc)
             .map_err(|e| failed("fetch_positions failed", e))?;
         Ok(BrokerReading {
             unsupported_positions: positions.unsupported.len(),
@@ -223,7 +230,7 @@ impl Cycle<'_, '_> {
 
     /// Margins are not needed to reconcile, and the Risk Gate refuses new risk without them.
     fn read_margins(&mut self) -> Option<MarginsSnapshot> {
-        match self.ctx.adapter.fetch_margins(Utc::now()) {
+        match self.ctx.adapter.fetch_margins(self.ctx.now_utc) {
             Ok(margins) => Some(margins),
             Err(e) => {
                 self.report
@@ -235,9 +242,23 @@ impl Cycle<'_, '_> {
     }
 
     /// An empty ledger facing an active account has no memory of who placed what (`ADR-13`).
+    /// Positions already explicitly accepted by the operator via `resume` do not re-trigger a cold
+    /// boot halt on restart; any unaccepted or changed position still halts.
     fn check_cold_boot(&mut self, reading: &BrokerReading) {
-        let broker_is_active =
-            !reading.orders.is_empty() || reading.positions.net.iter().any(|p| p.quantity != 0);
+        let has_unaccepted_position = reading.positions.net.iter().any(|p| {
+            if p.quantity == 0 {
+                return false;
+            }
+            let key = format!(
+                "{:?}:{}:{:?}",
+                p.exchange,
+                p.tradingsymbol.to_ascii_uppercase(),
+                p.product
+            );
+            let intraday = p.quantity - p.overnight_quantity;
+            self.ctx.accepted_differences.get(&key) != Some(&intraday)
+        });
+        let broker_is_active = !reading.orders.is_empty() || has_unaccepted_position;
         if broker_is_active {
             self.report.cold_boot_halted = true;
             self.halt.get_or_insert(HaltReason::EmptyDbColdBoot);
@@ -252,7 +273,7 @@ impl Cycle<'_, '_> {
             self.ctx.executor.mode(),
             self.ctx.ledger,
             self.ctx.known_orders,
-            Utc::now(),
+            self.ctx.now_utc,
         );
         work(&mut merge, &mut self.report);
         let MergeFindings {
@@ -321,17 +342,22 @@ impl Cycle<'_, '_> {
         let hub = self.ctx.hub;
         self.with_merge(|merge, report| {
             for order in &mut orders {
-                let Some(id) = order.broker_order_id.as_deref() else {
+                let Some(id) = order.broker_order_id.clone() else {
                     continue;
                 };
-                match by_id.get(id) {
+                match by_id.get(id.as_str()) {
                     Some(snapshot) => {
                         merge.apply_snapshot(order, snapshot, "ReconcileBrokerSnapshot");
                     }
-                    None if !order.state.is_terminal() => merge.warn(format!(
-                        "order {} is open in the ledger but broker order {id} is not in today's list",
-                        order.internal_id
-                    )),
+                    None if !order.state.is_terminal() => {
+                        let now_utc = merge.now_utc();
+                        if !flag_if_prior_day_unverified(merge, report, order, now_utc) {
+                            merge.warn(format!(
+                                "order {} is open in the ledger but broker order {id} is not in today's list",
+                                order.internal_id
+                            ));
+                        }
+                    }
                     None => {}
                 }
             }
@@ -364,10 +390,12 @@ impl Cycle<'_, '_> {
                 continue;
             };
             let id = order.internal_id;
-            let result =
-                self.ctx
-                    .executor
-                    .reconcile_replace(self.ctx.ledger, id, snapshot, Utc::now());
+            let result = self.ctx.executor.reconcile_replace(
+                self.ctx.ledger,
+                id,
+                snapshot,
+                self.ctx.now_utc,
+            );
             match result {
                 Ok(ReplaceReconciliation::StillPending) => {}
                 Ok(ReplaceReconciliation::Applied | ReplaceReconciliation::NotApplied) => {
@@ -406,6 +434,22 @@ impl Cycle<'_, '_> {
     /// Trades and positions are separate reads, so a fill between them looks like a difference.
     /// Everything is therefore read once more before deciding.
     fn check_positions(&mut self, reading: &mut BrokerReading) -> Result<(), ReconcileError> {
+        // Expire accepted intraday differences across IST date rollover even without a daemon
+        // restart (`X1-3`).
+        let today_ist = self
+            .ctx
+            .now_utc
+            .with_timezone(&om_broker::ist_offset())
+            .date_naive()
+            .to_string();
+        if *self.ctx.accepted_differences_date != today_ist {
+            if !self.ctx.accepted_differences.is_empty() {
+                self.ctx.accepted_differences.clear();
+                *self.ctx.accepted_differences_dirty = true;
+            }
+            *self.ctx.accepted_differences_date = today_ist.clone();
+        }
+
         // Without these there is nothing sound to compare.
         if self.report.cold_boot_halted || reading.unsupported_rows > 0 {
             return Ok(());
@@ -432,11 +476,32 @@ impl Cycle<'_, '_> {
                 detail: detail.join("; "),
             });
         }
+        let before_len = self.ctx.accepted_differences.len();
         self.ctx.accepted_differences.retain(|name, diff| {
             latest
                 .iter()
                 .any(|m| m.instrument == *name && m.difference() == *diff)
         });
+        if self.ctx.accepted_differences.len() != before_len {
+            *self.ctx.accepted_differences_dirty = true;
+        }
+        if *self.ctx.accepted_differences_dirty {
+            match self.ctx.ledger.save_accepted_position_diffs(
+                self.ctx.executor.account_id(),
+                self.ctx.executor.mode(),
+                self.ctx.accepted_differences,
+                &today_ist,
+                "reconciliation_pruned_resolved_diffs",
+                self.ctx.now_utc,
+            ) {
+                Ok(_) => *self.ctx.accepted_differences_dirty = false,
+                Err(e) => {
+                    self.report
+                        .warnings
+                        .push(format!("cannot persist pruned accepted differences: {e}"));
+                }
+            }
+        }
         self.report.position_mismatches = confirmed;
         Ok(())
     }
@@ -445,7 +510,7 @@ impl Cycle<'_, '_> {
         &self,
         reading: &BrokerReading,
     ) -> Result<Vec<PositionMismatch>, ReconcileError> {
-        let since = comparison_window_start(&reading.trades, Utc::now());
+        let since = comparison_window_start(&reading.trades, self.ctx.now_utc);
         let traded = self
             .ctx
             .ledger
@@ -493,18 +558,17 @@ impl Cycle<'_, '_> {
     /// Sends cancels that were requested before the broker's order ID was known (`ADR-08`).
     fn send_waiting_cancels(&mut self) {
         for id in std::mem::take(&mut self.cancels) {
-            let now = Now::read();
             let command = ExecutionCommand::Cancel(CancelOrderCommand {
                 internal_id: id,
                 reason: "cancel requested before the broker order ID was known".into(),
-                now_utc: now.utc,
+                now_utc: self.ctx.now_utc,
             });
             match self.ctx.executor.submit(
                 self.ctx.ledger,
                 command,
                 self.ctx.state,
                 self.ctx.config,
-                now.mono,
+                self.ctx.now_mono,
             ) {
                 Ok(_) => self.report.cancel_latches_fired.push(id),
                 Err(e) => self
@@ -517,18 +581,17 @@ impl Cycle<'_, '_> {
 
     fn update_flatten_sessions(&mut self, reading: &BrokerReading) {
         let scope = position_scope(reading.unsupported_positions);
-        let now = Now::read();
         for session in self.ctx.flatten_sessions.iter_mut() {
             let result = session
-                .refresh_barriers(self.ctx.ledger, now.utc)
+                .refresh_barriers(self.ctx.ledger, self.ctx.now_utc)
                 .and_then(|_| {
                     session.reconcile_positions(
                         self.ctx.executor,
                         self.ctx.ledger,
                         &reading.positions.net,
                         scope,
-                        now.utc,
-                        now.mono,
+                        self.ctx.now_utc,
+                        self.ctx.now_mono,
                     )
                 });
             if let Err(e) = result {
@@ -544,7 +607,6 @@ impl Cycle<'_, '_> {
         let Some(reason) = self.halt.take() else {
             return;
         };
-        let now = Now::read();
         HaltController::trigger_halt(
             self.ctx.executor,
             self.ctx.ledger,
@@ -552,8 +614,8 @@ impl Cycle<'_, '_> {
             &self.ctx.known_orders.to_vec(),
             &reading.positions.net,
             holdings,
-            now.utc,
-            now.mono,
+            self.ctx.now_utc,
+            self.ctx.now_mono,
         );
         self.report.auto_halt_triggered = Some(reason);
     }

@@ -102,6 +102,32 @@ pub struct KiteSessionManager<'a> {
     secret_store: &'a dyn SecretStore,
 }
 
+/// In-memory result of `POST /session/token` before committing to the OS secure store (`X2-2`, `X4-8`).
+///
+/// Bound strictly to the originating `(account_id, mode)` so a token fetched for one account can
+/// never be committed under another.
+pub struct ExchangedKiteSession {
+    account_id: String,
+    mode: TradingMode,
+    access_token: SecretString,
+    user_id: String,
+    login_utc: DateTime<Utc>,
+    expires_utc: DateTime<Utc>,
+}
+
+impl fmt::Debug for ExchangedKiteSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExchangedKiteSession")
+            .field("account_id", &self.account_id)
+            .field("mode", &self.mode)
+            .field("access_token", &"[REDACTED]")
+            .field("user_id", &self.user_id)
+            .field("login_utc", &self.login_utc)
+            .field("expires_utc", &self.expires_utc)
+            .finish()
+    }
+}
+
 impl fmt::Debug for KiteSessionManager<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KiteSessionManager")
@@ -257,15 +283,14 @@ impl<'a> KiteSessionManager<'a> {
     }
 
     /// Exchanges a one-time OAuth `request_token` from Zerodha's redirect callback for a daily
-    /// `access_token` (`POST /session/token`), strictly enforces dedicated `user_id` pinning
-    /// (failing closed on Keychain read errors), persists atomically to Keychain,
-    /// and returns `SessionInfo`.
-    pub fn exchange_request_token(
-        &mut self,
+    /// `access_token` (`POST /session/token`) and enforces `user_id` pinning WITHOUT writing to
+    /// Keychain yet (`X2-2`, `C3-2`). Call [`Self::commit_exchanged_session`] once authorized.
+    pub fn fetch_exchanged_session(
+        &self,
         transport: &dyn HttpTransport,
         request_token: &str,
         now_utc: DateTime<Utc>,
-    ) -> Result<SessionInfo, BrokerError> {
+    ) -> Result<ExchangedKiteSession, BrokerError> {
         let request_token = request_token.trim();
         if request_token.is_empty() {
             return Err(BrokerError::InvalidInput(
@@ -303,6 +328,7 @@ impl<'a> KiteSessionManager<'a> {
                 ("request_token".into(), request_token.to_string()),
                 ("checksum".into(), checksum),
             ],
+            json_body: None,
         };
 
         let resp = transport
@@ -370,25 +396,84 @@ impl<'a> KiteSessionManager<'a> {
                     self.account_id
                 )));
             }
-        } else {
-            self.secret_store
-                .set_secret(&self.key_pinned_user_id(), &SecretString::new(&user_id))
-                .map_err(|e| BrokerError::Storage(e.to_string()))?;
         }
-        self.expected_user_id = Some(user_id.clone());
 
         let expires_utc = compute_next_ist_expiry(now_utc, self.expiry_ist_time);
-        let bundle = PersistedSessionBundle {
-            access_token,
+        Ok(ExchangedKiteSession {
+            account_id: self.account_id.clone(),
+            mode: self.mode,
+            access_token: SecretString::new(access_token),
             user_id,
             login_utc: now_utc,
             expires_utc,
+        })
+    }
+
+    /// Commits a previously exchanged session to the OS secure store (`X2-2`, `C3-2`, `X4-8`).
+    ///
+    /// Revalidates originating `(account_id, mode)`, `expected_user_id`, and the current Keychain
+    /// `pinned_user_id` right before writing so cross-account commits or concurrent pin changes
+    /// are rejected fail-closed.
+    pub fn commit_exchanged_session(
+        &mut self,
+        exchanged: ExchangedKiteSession,
+        now_utc: DateTime<Utc>,
+    ) -> Result<SessionInfo, BrokerError> {
+        if exchanged.account_id != self.account_id || exchanged.mode != self.mode {
+            return Err(BrokerError::SessionExpired(format!(
+                "refusing cross-account session commit: token belongs to ('{}', {:?}), target is ('{}', {:?})",
+                exchanged.account_id, exchanged.mode, self.account_id, self.mode
+            )));
+        }
+        if let Some(ref exp) = self.expected_user_id {
+            if exp != &exchanged.user_id {
+                return Err(BrokerError::SessionExpired(format!(
+                    "Zerodha user_id mismatch for account '{}': expected '{exp}', got '{}'",
+                    self.account_id, exchanged.user_id
+                )));
+            }
+        }
+        let current_pinned = self
+            .get_optional_secret(&self.key_pinned_user_id())?
+            .map(|s| s.expose_secret().trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(ref pinned) = current_pinned {
+            if pinned != &exchanged.user_id {
+                return Err(BrokerError::SessionExpired(format!(
+                    "Zerodha user_id mismatch for account '{}': pinned '{pinned}', got '{}'",
+                    self.account_id, exchanged.user_id
+                )));
+            }
+        } else {
+            self.secret_store
+                .set_secret(
+                    &self.key_pinned_user_id(),
+                    &SecretString::new(&exchanged.user_id),
+                )
+                .map_err(|e| BrokerError::Storage(e.to_string()))?;
+        }
+        self.expected_user_id = Some(exchanged.user_id.clone());
+        let bundle = PersistedSessionBundle {
+            access_token: exchanged.access_token.expose_secret().to_string(),
+            user_id: exchanged.user_id,
+            login_utc: exchanged.login_utc,
+            expires_utc: exchanged.expires_utc,
             signed_out_elsewhere: false,
         };
         self.save_bundle(&bundle)?;
         self.signed_out_in_memory = false;
-
         Ok(self.session_info(now_utc))
+    }
+
+    /// Exchanges `request_token` and persists the resulting session immediately.
+    pub fn exchange_request_token(
+        &mut self,
+        transport: &dyn HttpTransport,
+        request_token: &str,
+        now_utc: DateTime<Utc>,
+    ) -> Result<SessionInfo, BrokerError> {
+        let exchanged = self.fetch_exchanged_session(transport, request_token, now_utc)?;
+        self.commit_exchanged_session(exchanged, now_utc)
     }
 
     /// Loads `(api_key, access_token)` strictly inside `om-core` for authenticated requests.
@@ -676,6 +761,70 @@ mod tests {
         assert_eq!(
             restarted.session_info(login_time).state,
             SessionState::SignedOutElsewhere
+        );
+    }
+
+    #[test]
+    fn commit_exchanged_session_rejects_cross_account_and_pin_changed_during_exchange() {
+        let store = InMemorySecretStore::default();
+        let login_time = DateTime::parse_from_rfc3339("2026-12-27T08:50:00+05:30")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mgr_a = KiteSessionManager::new("acct-a", TradingMode::Paper, "06:00", &store).unwrap();
+        mgr_a
+            .store_app_credentials(&SecretString::new("api_a"), &SecretString::new("sec_a"))
+            .unwrap();
+        let mut mgr_b =
+            KiteSessionManager::new("acct-b", TradingMode::Paper, "06:00", &store).unwrap();
+        mgr_b
+            .store_app_credentials(&SecretString::new("api_b"), &SecretString::new("sec_b"))
+            .unwrap();
+
+        let t_ok = MockTransport {
+            response: HttpResponse {
+                status: 200,
+                body: serde_json::json!({
+                    "status": "success",
+                    "data": {"user_id": "USER_A", "access_token": "tok_a"}
+                })
+                .to_string()
+                .into_bytes(),
+            },
+            last_req: Mutex::new(None),
+        };
+
+        // 1) Cross-account commit must fail closed and leave acct-b unauthenticated.
+        let exchanged_for_a = mgr_a
+            .fetch_exchanged_session(&t_ok, "req_a", login_time)
+            .unwrap();
+        assert!(matches!(
+            mgr_b.commit_exchanged_session(exchanged_for_a, login_time),
+            Err(BrokerError::SessionExpired(msg)) if msg.contains("cross-account session commit")
+        ));
+        assert_eq!(
+            mgr_b.session_info(login_time).state,
+            SessionState::Unauthenticated
+        );
+
+        // 2) Pin changed in Keychain while exchange was in flight must fail closed on commit.
+        let exchanged_before_pin = mgr_a
+            .fetch_exchanged_session(&t_ok, "req_a2", login_time)
+            .unwrap();
+        store
+            .set_secret(
+                &mgr_a.key_pinned_user_id(),
+                &SecretString::new("USER_OTHER"),
+            )
+            .unwrap();
+        let mut mgr_a_commit =
+            KiteSessionManager::new("acct-a", TradingMode::Paper, "06:00", &store).unwrap();
+        assert!(matches!(
+            mgr_a_commit.commit_exchanged_session(exchanged_before_pin, login_time),
+            Err(BrokerError::SessionExpired(msg)) if msg.contains("user_id mismatch")
+        ));
+        assert_eq!(
+            mgr_a_commit.session_info(login_time).state,
+            SessionState::Unauthenticated
         );
     }
 }

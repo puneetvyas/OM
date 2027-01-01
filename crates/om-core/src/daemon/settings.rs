@@ -1,5 +1,6 @@
 //! Environment variables and file locations.
 
+use om_core::DEFAULT_KITE_CALLBACK_PORT;
 use om_ipc::location::{self, environment as variable};
 use std::path::PathBuf;
 
@@ -16,7 +17,8 @@ pub struct Settings {
     pub simulated_quotes: Option<String>,
     /// `OM_INSTRUMENTS_CSV`, or `instruments.csv` in the home folder if it exists.
     pub instruments_csv: Option<PathBuf>,
-    pub kite_api_key: Option<String>,
+    /// Registered loopback OAuth callback port (`OM_KITE_CALLBACK_PORT`, default `8787`).
+    pub kite_callback_port: u16,
 }
 
 impl Settings {
@@ -31,6 +33,21 @@ impl Settings {
                 "OM_ACCOUNT_ID '{account_id}' may contain only letters, digits, '-' and '_'"
             ));
         }
+        let kite_callback_port = match variable("OM_KITE_CALLBACK_PORT") {
+            Some(raw) => {
+                let port: u16 = raw.trim().parse().map_err(|_| {
+                    format!("OM_KITE_CALLBACK_PORT '{raw}' must be a valid TCP port (1..=65535)")
+                })?;
+                if port == 0 {
+                    return Err(
+                        "OM_KITE_CALLBACK_PORT must be a fixed registered port (1..=65535), not 0"
+                            .into(),
+                    );
+                }
+                port
+            }
+            None => DEFAULT_KITE_CALLBACK_PORT,
+        };
         let default_csv = home.join("instruments.csv");
         Ok(Self {
             socket: location::socket(variable, None)?,
@@ -42,7 +59,7 @@ impl Settings {
             instruments_csv: variable("OM_INSTRUMENTS_CSV")
                 .map(PathBuf::from)
                 .or_else(|| default_csv.exists().then_some(default_csv)),
-            kite_api_key: variable("OM_KITE_API_KEY").filter(|_| !demo),
+            kite_callback_port,
             demo,
             home,
         })

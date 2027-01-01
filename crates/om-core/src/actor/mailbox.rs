@@ -17,6 +17,20 @@ pub(super) struct Envelope {
     pub(super) received: Instant,
 }
 
+/// Private internal actor events posted only by trusted `om-core` off-actor workers
+/// (never constructible over public IPC, `C2-4`, `C2-5`, `X2-6`).
+pub(super) enum InternalAuditEvent {
+    BackupCreated {
+        path: String,
+        reply: oneshot::Sender<Result<String, String>>,
+    },
+    SessionLoggedIn {
+        user_id: Option<String>,
+        session_state: String,
+    },
+    SessionLoggedOut,
+}
+
 /// Commands for one account. A Halt always goes first and is never refused for lack of room.
 pub(super) struct Mailbox {
     lanes: Mutex<Lanes>,
@@ -26,6 +40,7 @@ pub(super) struct Mailbox {
 #[derive(Default)]
 struct Lanes {
     halts: VecDeque<Envelope>,
+    internal: VecDeque<InternalAuditEvent>,
     commands: VecDeque<Envelope>,
     shutdown: bool,
     closed: bool,
@@ -33,6 +48,7 @@ struct Lanes {
 
 pub(super) enum Next {
     Message(Box<Envelope>),
+    Internal(InternalAuditEvent),
     Shutdown,
     DeadlineReached,
 }
@@ -73,6 +89,17 @@ impl Mailbox {
         Ok(())
     }
 
+    pub(super) fn post_internal(&self, event: InternalAuditEvent) -> Result<(), Refused> {
+        let mut lanes = self.lanes();
+        if lanes.closed {
+            return Err(Refused::Closed);
+        }
+        lanes.internal.push_back(event);
+        drop(lanes);
+        self.changed.notify_one();
+        Ok(())
+    }
+
     pub(super) fn request_shutdown(&self) {
         self.lanes().shutdown = true;
         self.changed.notify_one();
@@ -83,7 +110,7 @@ impl Mailbox {
         !self.lanes().halts.is_empty()
     }
 
-    /// Waits for the next message: Halts, then shutdown, then other commands in order.
+    /// Waits for the next message: Halts, then shutdown, then internal audit events, then commands.
     pub(super) fn next(&self, deadline: Instant) -> Next {
         let mut lanes = self.lanes();
         loop {
@@ -92,6 +119,9 @@ impl Mailbox {
             }
             if lanes.shutdown {
                 return Next::Shutdown;
+            }
+            if let Some(event) = lanes.internal.pop_front() {
+                return Next::Internal(event);
             }
             if let Some(command) = lanes.commands.pop_front() {
                 return Next::Message(Box::new(command));
@@ -114,6 +144,7 @@ impl Mailbox {
             lanes.closed = true;
             (
                 std::mem::take(&mut lanes.halts),
+                std::mem::take(&mut lanes.internal),
                 std::mem::take(&mut lanes.commands),
             )
         };
