@@ -4,6 +4,8 @@
 
 OM is a Rust order management engine for a keyboard-driven Zerodha trading terminal across equity, derivatives, currency and commodities. 
 
+Below is comprehensive documentation for both humans and agents. However, if you a human and are interested in a more interactive map then please navigate to : https://puneetvyas.github.io/OM/design-visual.html
+
 > **Current release: `v0.4` · Phases 1A–1C complete. Phase 1D is built on the `phase-1d` branch and awaits sign-off.**
 > OM now runs: the `om-core` service and the `tt` command line place, track and close paper orders, with no broker connection needed ([try it](#try-it-in-paper-mode)). Live trading stays off until the [pre-live checks (`L-1`–`L-5`)](docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live) pass; no part of OM has yet traded through a real Zerodha session.
 
