@@ -19,7 +19,7 @@ use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Instant;
 use tokio::sync::watch;
 
-/// Kite's limit for one WebSocket connection. The driver opens one connection.
+/// Kite's limit for one WebSocket connection, unless configured lower. The driver opens one.
 const MAX_SUBSCRIBED_TOKENS: usize = 3_000;
 
 /// Quote returned by `tt quote`.
@@ -83,6 +83,7 @@ pub struct MarketHub {
     tick_observers: RwLock<Vec<TickObserver>>,
     connection_epoch: AtomicU64,
     wanted_tokens: watch::Sender<Arc<BTreeSet<u64>>>,
+    max_subscriptions: usize,
 }
 
 impl MarketHub {
@@ -107,7 +108,13 @@ impl MarketHub {
             tick_observers: RwLock::new(Vec::new()),
             connection_epoch: AtomicU64::new(0),
             wanted_tokens: watch::Sender::new(Arc::new(BTreeSet::new())),
+            max_subscriptions: MAX_SUBSCRIBED_TOKENS,
         }
+    }
+
+    pub fn with_max_subscriptions(mut self, max: usize) -> Self {
+        self.max_subscriptions = max.min(MAX_SUBSCRIBED_TOKENS);
+        self
     }
 
     fn live(&self) -> RwLockReadGuard<'_, LiveState> {
@@ -406,7 +413,7 @@ impl MarketHub {
         let mut live = self.live_mut();
         live.subscriptions.insert(token, priority);
         let requested: Vec<_> = live.subscriptions.iter().map(|(&t, &p)| (t, p)).collect();
-        let plan = SubscriptionAllocator::new(MAX_SUBSCRIBED_TOKENS, 1).allocate(&requested);
+        let plan = SubscriptionAllocator::new(self.max_subscriptions, 1).allocate(&requested);
         live.unsubscribed_over_limit = plan.dropped_tokens.len();
         // Sent under the lock so that two callers cannot publish their sets in the wrong order.
         self.wanted_tokens

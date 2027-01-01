@@ -1,0 +1,14 @@
+name: Suggest a change
+description: A new capability, or a better way to do something
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem does this solve?
+    validations: { required: true }
+  - type: textarea
+    id: proposal
+    attributes:
+      label: What do you propose?
+      description: Name the requirement or decision it relates to, if you know it (for example `RSK-4` or `ADR-20`).
+    validations: { required: true }

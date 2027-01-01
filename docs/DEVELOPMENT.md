@@ -8,30 +8,38 @@ Operational reference for building, linting, testing, and verifying the OM Rust 
 
 ## 1. Prerequisites
 
-- **Rust toolchain** (edition 2021, with `rustfmt` and `clippy`)
-- **macOS `/usr/bin/curl`** (used by `CurlHttpTransport`; invoked with `-q --config -`)
-- **Zerodha `kite` CLI** (`0.2.8+`, optional for routine local dev, **required** for release verification via `OM_REQUIRE_KITE_CLI=1`)
+- **Rust** `1.100` or newer, with `rustfmt` and `clippy`. [rust-toolchain.toml](../rust-toolchain.toml) selects the version CI uses, if you have `rustup`
+- **macOS.** It is the only supported platform: credentials are kept in its Keychain. CI also runs the tests on Linux, for information
+- **`/usr/bin/curl`**, which comes with macOS
+- **Python 3**, for the document scripts
+- **Zerodha's `kite` tool** (`0.2.8` or newer), only for one release check
 
 ---
 
 ## 2. Standard Verification Commands
 
-Run all four commands before committing or tagging a release (no checked-in CI workflow exists yet, so these are the mandatory local release gates). By design (`ADR-23`), `[workspace] default-members` excludes `om-market-history-duckdb` so routine builds stay fast (~1–2s incremental):
+Run these before each commit. [CI](../.github/workflows/ci.yml) runs them again on every pull request.
 
 ```sh
-# 1. Formatting check
+# 1. Format
 cargo fmt --all -- --check
 
-# 2. Strict lint across default workspace crates (lib, tests, bins)
+# 2. Lint
 cargo clippy --all-targets --locked --offline -- -D warnings
 
-# 3. Default workspace test suite including mandatory installed `kite` CLI dry-run contract test
-OM_REQUIRE_KITE_CLI=1 cargo test --locked --offline
+# 3. Tests
+cargo test --locked --offline
 
-# 4. Rustdoc build with warnings denied
+# 4. Documentation
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --offline
+python3 scripts/blueprint_index.py --check
+python3 scripts/traceability.py --check
+python3 scripts/check_links.py
+```
 
-# 5. Optional DuckDB + Parquet adapter verification (Phase 1D-3; ~77s cold C++ compile, ~1s warm)
+If you change the market-history contract, also check the optional DuckDB store. It is outside the default build because its C++ code takes minutes to compile (`ADR-23`):
+
+```sh
 cargo clippy -p om-market-history-duckdb --all-targets --locked --offline -- -D warnings
 cargo test -p om-market-history-duckdb --locked --offline
 cargo check -p om-core --features duckdb-history --locked --offline
@@ -41,53 +49,39 @@ cargo check -p om-core --features duckdb-history --locked --offline
 
 ---
 
-## 3. Test Suite Breakdown
+## 3. Where the tests are
 
-Phase 1D Round 3 has 185 default checks plus 3 explicitly ignored integration tests. In this restricted environment 182 passed and 3 failed at socket bind. Both optional DuckDB tests passed. Run the full suite on a host that permits Unix and loopback TCP listeners before sign-off. The [review record](reviews/phase-1d-review.md#round-3) identifies the affected tests.
+CI prints the number of tests passed, failed and ignored in the summary of each run.
 
-`perf_nfr` measures durable disk writes. Its debug limit can be missed while the disk is busy, for example during a large build; repeat it on an idle machine and rely on the release figures.
+| Location | What it covers |
+| --- | --- |
+| `om-domain` unit tests | Money, the order lifecycle, client tags, risk settings, matching lost orders |
+| [`om-domain/tests/order_properties.rs`](../crates/om-domain/tests/order_properties.rs) | Random event sequences never break the order lifecycle |
+| `om-storage` unit tests, [`tests/migrations.rs`](../crates/om-storage/tests/migrations.rs) | Ledger transactions, audit chain and anchor, Keychain redaction, schema upgrades |
+| [`om-broker/tests/broker/`](../crates/om-broker/tests/broker/main.rs) | Orders, sessions, instruments, market data, Kite CLI and pre-market checks, against Zerodha's documented replies |
+| [`om-broker/tests/feed_properties.rs`](../crates/om-broker/tests/feed_properties.rs) | Random bytes never crash the feed decoder |
+| [`om-risk/tests/execution_invariants.rs`](../crates/om-risk/tests/execution_invariants.rs) | The rules in [EXECUTION-INVARIANTS.md](EXECUTION-INVARIANTS.md) |
+| [`om-risk/tests/risk/`](../crates/om-risk/tests/risk/main.rs) | Risk rules, execution, Halt and Flatten, paper trading |
+| `om-risk` doctests | Other crates cannot reach the queue. These tests pass by failing to compile |
+| [`om-core/tests/daemon.rs`](../crates/om-core/tests/daemon.rs) | Socket permissions and messages, startup, history writer |
+| [`om-core/tests/account_safety.rs`](../crates/om-core/tests/account_safety.rs), [`account_behaviour.rs`](../crates/om-core/tests/account_behaviour.rs) | One account under slow, failing and contradictory broker replies |
+| [`om-core/tests/settings.rs`](../crates/om-core/tests/settings.rs) | Every key in `defaults.toml` is read, and the safety thresholds take effect |
+| [`tt/tests/cli.rs`](../crates/tt/tests/cli.rs) | The command line from end to end, with exit codes |
+| `om-market-history` contract tests | Run against both the in-memory and the DuckDB store |
 
-| Crate / Target | Tests | Coverage |
-| --- | ---: | --- |
-| `om-domain` (unit) | 20 | Decimal money/ticks, 10-state FSM + exhaustive state×event matrix, `ClientTag`, risk config + `RSK-11` `restricted_hours` + mixed tightening split & baseline tightening merge, 3-tier reconciliation matcher |
-| `om-storage` (unit) | 20 (+1 ignored) | Atomic Migrations 001–003, chronological 1-tx admission, `find_by_internal_id`, batched Halt transitions, ledger transactions (`ledger/` split), fills, HMAC-SHA256 audit chain + external anchor failure matrix, Keychain redaction |
-| `om-market-history` (unit) | 2 | Reusable `MarketHistoryStore` contract test suite (`InMemoryMarketHistoryStore`: UTC microsecond ordering, deduplication, late ticks, monotonic candle revision corrections, retention pruning, explicit durability & fault injection) |
-| `om-broker` (unit) | 4 | Mutation failure classes, HTTP secret redaction, IST `06:00` expiry boundaries, OAuth session persistence & pinning |
-| `om-broker` (`tests/phase_1b_review.rs`) | 29 (+1 ignored) | Paper-mode isolation, 3-op REST & CLI reply matrices, Zerodha sample fixtures, `market_protection`, instrument guards & quarantine, binary WS codecs, dual-clock staleness + macOS sleep simulation, 2026–2027 holiday calendar, 7-point pre-market checks, `curl` `globoff` + `broker_order_id`, account-verified CLI reads/mutations/`session_info()` (`R8-1`), and real installed `kite` CLI dry-run contract test |
-| `om-risk` (unit + doctests) | 8 + 2 | Approval-to-order binding, exit-first queue, both rate caps, clock steps, deadlines; proof that other crates cannot reach the queue |
-| `om-risk` (`tests/execution_invariants.rs`) | 39 | One or more tests per Phase 1C Round 3, 4 and 5 finding, including restarts with a new executor, and 4 for Phase 1D Round 2 (Flatten retries and saved pricing, delivery stock, margin estimates). See [EXECUTION-INVARIANTS.md](EXECUTION-INVARIANTS.md) |
-| `om-risk` (`tests/phase_1c_review.rs`) | 12 | Full `RSK-1..11` + `MarginFresh` + MCX multiplier + `G-5.3` `InstrumentMeta` in Flatten + `P0-E` double-sell block, baseline-aware `defaults.toml` tightening merge + rollover persistence, `AccountExecutor`, batched Halt, durable per-`(Exchange, Symbol, Product)` Flatten, modular `paper/` engine, and `NFR-7` 5s feed warning |
-| `om-risk` (`tests/perf_nfr.rs`) | 4 | `NFR-2` wall time from confirmation to broker entry (p99 limit 50 ms in release), 50-order Halt, paper trading with saves on every change, and `NFR-3` tick scaling |
-| `om-core` (`tests/phase_1d_core.rs`) | 4 (+1 ignored) | History flush error recovery,  `0600` Unix socket permissions, IPC `schema_version` enforcement, zero secrets, off-path `MarketHistoryStore` fault isolation & production backend guard (`ADR-23`), 44B Kite binary frame decode, dual-clock macOS sleep staleness (`R7-1`), Empty-DB Cold Boot `HALTED` + external order import (`ADR-13`), Tier-1 `client_tag` match + `cancel_requested` latch auto-cancel (`ADR-08`), and WS-Buffer-First postback drain (`ADR-09`) |
-| `om-core` (`tests/phase_1d_review_r1.rs`) | 7 | Phase 1D Round-1 regressions: `P0-1` Flatten barrier continuation via `AccountRuntime::tick()`, `P0-2` fail-closed halted exit when position fetch fails, `P0-3` exclusive home lock + socket non-file protection + dual-daemon refusal, `P0-4` broker-reduced `Complete` exact fill quantity, `P1` Paper fill immediate persistence under 15ms continuous polling, autonomous `RSK-4` daily loss auto-Halt, immediate Halt despite 1.5s broker reads, failed-reconcile postback requeue + error reporting, WS reconnect reconcile when flat, `STP-4` position mismatch auto-Halt, `P2` same-second tick sequencing + 1m candle aggregation + `0600` ledger/anchor + bounded 1 MiB IPC line read + WS backoff + explicit MCX/CDS multipliers |
-| `om-core` (unit, library and daemon) | 8 + 3 | Feed shutdown after owner loss, mailbox order and shutdown, retry schedules, P&L, contract sizes; Paper restart, simulated prices, audit key creation |
-| `om-core` (`tests/phase_1d_review_r2.rs`) | 21 | Includes three [identity regressions](../crates/om-core/tests/regressions/identity.rs). Phase 1D Round 2 findings, named `r2_<finding>_…`. [`tests/support`](../crates/om-core/tests/support/mod.rs) runs an account against a Paper broker whose faults and delays the test controls |
-| `tt` (`tests/phase_1d_cli.rs`) | 2 | Exit 7 for lost answers, and the full CLI end-to-end suite: `completions`, `quote`, `instruments search`, preview-first `order buy`, `--request-id` idempotency (`CLI-6`), `RSK-1` block (`exit 3`), `RSK-7` draft + `confirm-draft` preview & `--confirm`, broker reject (`exit 4`), ambiguous reply (`exit 7`) + `reconcile`, immediate `risk halt`, confirmed `risk resume` & `risk flatten`, `doctor --json`, transport unavailable (`exit 6`), and post-send order timeout (`exit 7` + auto-generated `request_id`) |
-| `om-market-history-duckdb` (`tests/contract.rs`, optional) | 2 | Runs the full shared `run_market_history_contract_suite` against `DuckDbMarketHistoryStore`, plus reopen durability (`DECIMAL(18, 4)` + UTC micros) and atomic ZSTD Parquet partition export verified via `read_parquet` |
+[`om-core/tests/support`](../crates/om-core/tests/support/mod.rs) runs an account against a Paper broker whose delays and faults the test controls. Start there for a new service test. Older review records use [earlier test names](history/test-names.md).
 
-### Release Performance Regression Command (`NFR-2` & `NFR-3`)
+### Tests that run only on request
 
-```sh
-cargo test --release --locked --offline -p om-risk --test perf_nfr -- --nocapture
-```
+| Test | Why it is separate | Command |
+| --- | --- | --- |
+| Latency (`NFR-2`, `NFR-3`) | Needs an idle machine and a release build | `cargo test --release --locked -p om-risk --test perf_nfr -- --ignored --nocapture` |
+| Sign-in callback, clock and `curl` | Opens local network sockets | `cargo test -p om-broker -- --ignored real_loopback_oauth` |
+| Socket round trip | Opens a Unix socket | `cargo test -p om-core -- --ignored real_unix_domain_socket` |
+| `kite` contract | Needs Zerodha's tool. Dry run only, nothing is sent | `cargo test -p om-broker -- --ignored kite_cli_contract` |
+| Keychain | Writes to your login Keychain, then deletes the entry | `cargo test -p om-storage -- --ignored macos_native_keychain` |
 
-### Ignored Integration Tests (Run Explicitly Outside Restricted Sandboxes)
-
-1. **Loopback TCP/UDP OAuth + SNTP + real `curl` `.curlrc`/`globoff` test** (requires loopback sockets, zero live broker calls):
-   ```sh
-   cargo test --offline -p om-broker --test phase_1b_review \
-     real_loopback_oauth_callback_and_sntp_udp_round_trip -- --ignored
-   ```
-2. **Native macOS Login Keychain test** (writes and deletes a temporary test item in your unlocked macOS Login Keychain):
-   ```sh
-   cargo test --offline -p om-storage \
-     macos_native_keychain_round_trip_with_special_chars -- --ignored
-   ```
-3. **Real Unix domain socket IPC round-trip test** (binds `0600` Unix socket and connects via `UnixStream` outside restricted sandboxes):
-   ```sh
-   cargo test --offline -p om-core --test phase_1d_core \
-     real_unix_domain_socket_round_trip_0600 -- --ignored
-   ```
+Run all of them before a release. The latency figures depend on the disk, because each order is saved twice before it is sent. The latency tests take turns by themselves, but nothing else should use the disk while they run.
 
 ---
 
@@ -97,17 +91,18 @@ Rules `om-core` follows, and any other caller of these libraries must follow too
 
 - **Market freshness (`StalenessTracker`):** Always call `record_tick_mono` / `record_heartbeat_mono` paired with the default dual-clock methods `freshness(tok, utc, mono)`, `is_stale(tok, utc, mono)`, `stale_tokens(utc, mono)`, and `is_feed_healthy(utc, mono)`. Never use `*_utc_replay` in live daemon paths.
 - **OAuth login (`KiteSessionManager` + `OAuthCallbackListener`):** Always call `generate_oauth_state()`, `build_login_url_with_state(&state)`, and `wait_for_request_token_with_state(timeout, Some(&state))`, and configure `expected_user_id` before the first sign-in.
-- **Kite CLI fallback (`KiteCliAdapter`):** Always configure `.with_expected_user_id(...)` and `.with_policy_recorder(...)`, and re-run `r5_1_kite_cli_contract_against_installed_binary_place_modify_cancel` after any `kite` CLI binary upgrade.
+- **Kite CLI fallback (`KiteCliAdapter`):** Always configure `.with_expected_user_id(...)` and `.with_policy_recorder(...)`, and re-run the `kite` contract test after any `kite` CLI binary upgrade.
 - **Execution, Risk Gate & Stop Controls (`om-risk`):** Create one `AccountExecutor` per `(account_id, TradingMode)` (which owns the broker handle and the rate queue), implement `ExecutionStateProvider` for authoritative portfolio/market reads, submit all mutations exclusively via `AccountExecutor::submit(ExecutionCommand::{Place, ConfirmWarningDraft, Replace, Cancel})` and drain with `AccountExecutor::dispatch_ready(...)`, handling every event in the returned `DispatchBatch` before its `interruption`. Call `recover_account` for each new executor; it returns `RecoveryRequired` for orders until then. Run each account on its own blocking thread or actor, never on an async worker. The full caller duties are in [EXECUTION-INVARIANTS.md](EXECUTION-INVARIANTS.md#duties-of-the-caller). Feed every `Order::apply` result through `classify_fsm_auto_halt` (catching both `AnomalyRequireHalt` and `TransitionError::InvalidFillQuantity`), trigger `HaltController::trigger_halt` whenever `RiskEvaluationResult::trigger_auto_halt` is `true`, and drive Flatten exclusively through `FlattenSession::{initiate, refresh_barriers, submit_ready_legs, apply_execution_events, reconcile_positions}` (sealing `Completed` only after verified flat positions).
 
 ---
 
 ## 5. Running the Service
 
-See the [README](../README.md#try-it-in-paper-mode) for a first session. Settings are environment variables, read in `crates/om-core/src/daemon/settings.rs`:
+See the [README](../README.md#try-it-in-five-minutes) for a first session. Settings are environment variables, read in `crates/om-core/src/daemon/settings.rs`:
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
+| `OM_DEMO` | off | `1` uses 20 sample instruments with invented prices, `~/.om-demo`, a published audit key and no Keychain. NSE counts as open all day. Cannot be combined with `OM_HOME`, or with any other socket. Also read by `tt` |
 | `OM_HOME` | `~/.om` | Folder for the ledger, audit anchor, Paper book and history. Also read by `tt` |
 | `OM_SOCKET` | `$OM_HOME/core.sock` | Local socket. Also read by `tt` |
 | `OM_ACCOUNT_ID` | `PAPER-DEFAULT` | Account. Letters, digits, `-` and `_`. Also read by `tt` |
@@ -117,6 +112,14 @@ See the [README](../README.md#try-it-in-paper-mode) for a first session. Setting
 | `OM_KITE_API_KEY` | none | Starts the live feed if an access token is in the Keychain |
 | `OM_AUDIT_HMAC_KEY` | from the Keychain | Overrides the audit key, for development without a Keychain |
 
+To trade on paper with the full instrument list, save Zerodha's [public list](https://kite.trade/docs/connect/v3/market-quotes/) as `~/.om/instruments.csv`, then start the service with fixed prices:
+
+```sh
+OM_DEV_IN_MEMORY_HISTORY=1 OM_PAPER_SEED_QUOTES='NSE:INFY=1500.00' target/release/om-core
+```
+
+Risk limits and operating thresholds are in [defaults.toml](../config/defaults.toml), which is compiled in. Unknown keys are an error, and no time may be longer than one day.
+
 If startup reports that the audit key is missing, restore it from the Keychain backup. Do not delete the ledger: a new key cannot verify it.
 
 ---
@@ -125,4 +128,4 @@ If startup reports that the audit key is missing, restore it from the Keychain b
 
 - **Git tags:** Milestone releases use `v0.01`, `v0.02`, `v0.3`, `v0.4`, ... alongside phase tags (`phase1A`, `phase1B`, `phase1C`, ...).
 - **Cargo workspace version:** Internal crate versions stay `0.1.0` in `Cargo.toml` until Release 1 (`v1.0.0`).
-- **Review logs:** Every phase keeps its audit trail and verified proof-test table under `docs/reviews/phase-<id>-review.md`.
+- **Review logs:** Every phase keeps its findings and fixes in [docs/history](history/README.md). Add the release to the [changelog](../CHANGELOG.md).

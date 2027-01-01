@@ -1,10 +1,7 @@
 //! Loading the day's instrument master.
 
 use chrono::Utc;
-use om_broker::{
-    ist_offset, load_instruments_from_sqlite, parse_kite_instruments_csv,
-    save_instruments_to_sqlite,
-};
+use om_broker::{ist_offset, parse_kite_instruments_csv, save_instruments};
 use om_core::MarketHub;
 use om_storage::Ledger;
 use std::path::Path;
@@ -20,11 +17,12 @@ pub fn load(csv: Option<&Path>, ledger: &Ledger, hub: &MarketHub) -> Result<(), 
             let today = Utc::now().with_timezone(&ist_offset()).date_naive();
             let report = parse_kite_instruments_csv(&raw, today)
                 .map_err(|e| format!("cannot parse instruments '{shown}': {e}"))?;
-            save_instruments_to_sqlite(ledger.connection(), &report.instruments)
+            save_instruments(ledger, &report.instruments)
                 .map_err(|e| format!("cannot save instruments: {e}"))?;
             report.instruments
         }
-        None => load_instruments_from_sqlite(ledger.connection())
+        None => ledger
+            .load_instruments()
             .map_err(|e| format!("cannot load saved instruments: {e}"))?,
     };
     let valid_date = instruments.iter().map(|i| i.valid_date).max();

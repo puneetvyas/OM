@@ -13,6 +13,7 @@ pub enum ConfigError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OmConfig {
     pub general: GeneralConfig,
     pub broker: BrokerSection,
@@ -21,32 +22,26 @@ pub struct OmConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GeneralConfig {
-    pub default_mode: String,
-    pub display_timezone: String,
-    pub ledger_retention_years: u16,
     pub tick_retention_days: u16,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BrokerSection {
     pub zerodha_limits: ZerodhaLimitsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ZerodhaLimitsConfig {
     pub max_orders_per_sec: u32,
     pub max_orders_per_min: u32,
     pub max_orders_per_day: u32,
     pub max_modifications_per_order: u8,
     pub modification_warn_at: u8,
-    pub max_quote_requests_per_sec: u32,
-    pub max_historical_requests_per_sec: u32,
-    pub max_other_requests_per_sec: u32,
     pub max_ws_instruments_per_conn: u32,
-    pub max_ws_connections_per_key: u32,
-    pub token_expiry_ist: String,
-    pub default_market_protection_pct: String,
 }
 
 /// User-configured restricted trading window in IST (`RSK-11`).
@@ -54,6 +49,7 @@ pub struct ZerodhaLimitsConfig {
 /// Interval semantics are half-open `[start_ist, end_ist)` so adjacent windows
 /// (e.g., `09:15-09:20` and `09:20-09:30`) compose cleanly without boundary overlap.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RestrictedTimeWindow {
     /// Inclusive start time in IST (`HH:MM`, 24-hour).
     pub start_ist: String,
@@ -102,11 +98,18 @@ impl RestrictedTimeWindow {
     }
 }
 
+/// Longest time any setting may ask for: one day. Date arithmetic cannot overflow below it, and a
+/// longer wait would outlast the trading day it protects.
+pub const MAX_TIMER_SECS: u64 = 24 * 60 * 60;
+
 fn default_max_margin_snapshot_age_secs() -> u64 {
     300
 }
 
+/// Risk limits. Also saved as JSON in the ledger, where unknown fields are refused too: removing or
+/// renaming a field here needs a migration of `risk_config_state`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RiskConfig {
     #[serde(with = "rust_decimal::serde::str")]
     pub max_order_size_pct_capital: Decimal,
@@ -127,7 +130,7 @@ pub struct RiskConfig {
     pub queue_ttl_secs: u64,
     pub internal_max_orders_per_day: u32,
     pub stale_price_threshold_secs: u64,
-    /// Maximum permissible age of a margin snapshot before `RSK-5` fails closed (default 300s, `P1-2`).
+    /// Maximum permissible age of a margin snapshot before `RSK-5` fails closed (default 300s).
     #[serde(default = "default_max_margin_snapshot_age_secs")]
     pub max_margin_snapshot_age_secs: u64,
     pub consecutive_reject_halt_threshold: u32,
@@ -140,11 +143,11 @@ pub struct RiskConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OperationsConfig {
     pub clock_warn_drift_ms: u64,
     pub clock_halt_automation_drift_ms: u64,
     pub reconcile_open_orders_interval_secs: u64,
-    pub idle_lock_minutes: u64,
 }
 
 /// Asymmetric risk-limit change rule: tightening applies immediately; loosening waits for next trading day.
@@ -225,15 +228,38 @@ impl OmConfig {
                 "internal_max_orders_per_day must be in 1..=max_orders_per_day".into(),
             ));
         }
-        if self.risk.duplicate_order_window_secs == 0
-            || self.risk.queue_ttl_secs == 0
-            || self.risk.stale_price_threshold_secs == 0
-            || self.risk.max_margin_snapshot_age_secs == 0
-            || self.risk.consecutive_reject_halt_threshold == 0
-            || self.risk.unknown_escalation_secs == 0
+        for (name, secs) in [
+            (
+                "duplicate_order_window_secs",
+                self.risk.duplicate_order_window_secs,
+            ),
+            ("queue_ttl_secs", self.risk.queue_ttl_secs),
+            (
+                "stale_price_threshold_secs",
+                self.risk.stale_price_threshold_secs,
+            ),
+            (
+                "max_margin_snapshot_age_secs",
+                self.risk.max_margin_snapshot_age_secs,
+            ),
+            ("unknown_escalation_secs", self.risk.unknown_escalation_secs),
+            (
+                "reconcile_open_orders_interval_secs",
+                self.operations.reconcile_open_orders_interval_secs,
+            ),
+        ] {
+            if !(1..=MAX_TIMER_SECS).contains(&secs) {
+                return Err(ConfigError::Validation(format!(
+                    "{name} must be in 1..={MAX_TIMER_SECS}, got {secs}"
+                )));
+            }
+        }
+        if self.risk.consecutive_reject_halt_threshold == 0
+            || self.general.tick_retention_days == 0
+            || self.broker.zerodha_limits.max_ws_instruments_per_conn == 0
         {
             return Err(ConfigError::Validation(
-                "risk timers and thresholds must be > 0".into(),
+                "thresholds and retention must be > 0".into(),
             ));
         }
         if self.broker.zerodha_limits.modification_warn_at
@@ -242,23 +268,6 @@ impl OmConfig {
             return Err(ConfigError::Validation(
                 "modification_warn_at must be strictly below max_modifications_per_order".into(),
             ));
-        }
-        let mp = self
-            .broker
-            .zerodha_limits
-            .default_market_protection_pct
-            .trim();
-        if !mp.eq_ignore_ascii_case("auto") {
-            let parsed = mp.parse::<Decimal>().map_err(|_| {
-                ConfigError::Validation(format!(
-                    "default_market_protection_pct must be 'auto' or positive decimal, got '{mp}'"
-                ))
-            })?;
-            if parsed <= Decimal::ZERO || parsed > h100 {
-                return Err(ConfigError::Validation(format!(
-                    "default_market_protection_pct must be in (0, 100], got '{mp}'"
-                )));
-            }
         }
         for sym in &self.risk.restricted_symbols {
             if sym.trim().is_empty() {
@@ -341,8 +350,7 @@ impl OmConfig {
         }
     }
 
-    /// Splits a proposed `RiskConfig` update field-by-field so mixed updates NEVER delay tightening
-    /// (Reviewer A #15, Reviewer B `P1-6`):
+    /// Splits a proposed `RiskConfig` update field-by-field so mixed updates never delay tightening:
     /// - `immediate_active`: merges every tightened field (and added restrictions) into `current`.
     /// - `queued_next_day`: `Some(proposed)` whenever ANY field loosened, so loosened fields take
     ///   effect on the next IST trading day while tightened fields take effect right now.
@@ -480,7 +488,7 @@ impl OmConfig {
     }
 
     /// Merges ONLY fields where `new_default` became strictly tighter than `old_default` onto
-    /// `current` (#13). Unchanged fields in `defaults.toml` NEVER clobber deliberate next-day
+    /// `current`. Unchanged fields in `defaults.toml` NEVER clobber deliberate next-day
     /// operator loosenings that already rolled over.
     pub fn apply_tightened_defaults(
         current: &RiskConfig,
@@ -672,16 +680,63 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_market_protection_and_negative_limits() {
+    fn rejects_zero_timers_and_negative_limits() {
         let raw = include_str!("../../../config/defaults.toml");
-        for bad_mp in ["0", "0.0", "-1", "abc", "105"] {
-            let mut cfg = OmConfig::from_toml_str(raw).unwrap();
-            cfg.broker.zerodha_limits.default_market_protection_pct = bad_mp.into();
-            assert!(cfg.validate().is_err(), "expected error for mp={bad_mp}");
-        }
+        let mut no_reconcile = OmConfig::from_toml_str(raw).unwrap();
+        no_reconcile.operations.reconcile_open_orders_interval_secs = 0;
+        assert!(no_reconcile.validate().is_err());
         let mut neg_loss = OmConfig::from_toml_str(raw).unwrap();
         neg_loss.risk.max_daily_loss_pct_capital = "-3.0".parse().unwrap();
         assert!(neg_loss.validate().is_err());
+    }
+
+    #[test]
+    fn a_misspelled_risk_setting_is_an_error() {
+        let raw = include_str!("../../../config/defaults.toml");
+        OmConfig::from_toml_str(raw).unwrap();
+        let misspelled = raw.replacen("[risk]", "[risk]\nmax_daily_los_pct_capital = \"1.0\"", 1);
+        assert_ne!(misspelled, raw);
+        let error = OmConfig::from_toml_str(&misspelled).unwrap_err();
+        assert!(error.to_string().contains("max_daily_los_pct_capital"));
+    }
+
+    #[test]
+    fn a_misspelled_restricted_window_does_not_apply_everywhere() {
+        let window = |key: &str| {
+            toml::from_str::<RestrictedTimeWindow>(&format!(
+                "start_ist = \"09:15\"\nend_ist = \"09:30\"\n{key} = \"NSE\""
+            ))
+        };
+        assert_eq!(window("exchange").unwrap().exchange, Some(Exchange::NSE));
+        assert!(window("exchnage").is_err());
+    }
+
+    #[test]
+    fn timers_are_limited_to_one_day() {
+        let raw = include_str!("../../../config/defaults.toml");
+        type Timer = fn(&mut OmConfig) -> &mut u64;
+        let timers: [Timer; 6] = [
+            |c| &mut c.risk.duplicate_order_window_secs,
+            |c| &mut c.risk.queue_ttl_secs,
+            |c| &mut c.risk.stale_price_threshold_secs,
+            |c| &mut c.risk.max_margin_snapshot_age_secs,
+            |c| &mut c.risk.unknown_escalation_secs,
+            |c| &mut c.operations.reconcile_open_orders_interval_secs,
+        ];
+        for (n, timer) in timers.into_iter().enumerate() {
+            for (value, allowed) in [
+                (0, false),
+                (1, true),
+                (MAX_TIMER_SECS, true),
+                (MAX_TIMER_SECS + 1, false),
+                (i64::MAX as u64, false),
+                (u64::MAX, false),
+            ] {
+                let mut config = OmConfig::from_toml_str(raw).unwrap();
+                *timer(&mut config) = value;
+                assert_eq!(config.validate().is_ok(), allowed, "timer {n} = {value}");
+            }
+        }
     }
 
     #[test]

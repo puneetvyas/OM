@@ -171,6 +171,13 @@ CREATE TABLE IF NOT EXISTS paper_snapshots (
 );
 "#;
 
+/// Every order reads recent submissions and today's count. Without these, both reads slow down as the
+/// ledger grows.
+const MIGRATION_004_ORDER_TIME_INDEXES: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_orders_submitted ON orders(account_id, mode, submitted_utc);
+CREATE INDEX IF NOT EXISTS idx_orders_created ON orders(account_id, mode, created_utc);
+"#;
+
 pub fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
@@ -231,6 +238,24 @@ pub fn run_migrations(conn: &mut Connection) -> rusqlite::Result<()> {
             tx.execute_batch(MIGRATION_003_RISK_AND_PAPER_STATE)?;
             tx.execute(
                 "INSERT INTO schema_migrations (version, applied_utc) VALUES (3, ?1)",
+                [chrono::Utc::now().to_rfc3339()],
+            )?;
+        }
+        tx.commit()?;
+    }
+
+    // Migration 004: indexes only, so an older build can still open the ledger.
+    {
+        let tx = conn.transaction()?;
+        let v4_applied: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 4",
+            [],
+            |r| r.get(0),
+        )?;
+        if v4_applied == 0 {
+            tx.execute_batch(MIGRATION_004_ORDER_TIME_INDEXES)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_utc) VALUES (4, ?1)",
                 [chrono::Utc::now().to_rfc3339()],
             )?;
         }

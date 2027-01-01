@@ -85,39 +85,28 @@ impl HaltReason {
     }
 }
 
-/// Tracks consecutive broker rejections per account to trigger `STP-4` auto-Halt.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Counts consecutive broker rejections per account to trigger `STP-4` auto-Halt.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConsecutiveRejectTracker {
-    threshold: u32,
     consecutive_rejects: u32,
 }
 
 impl ConsecutiveRejectTracker {
-    pub fn new(threshold: u32) -> Self {
-        Self {
-            threshold: threshold.max(1),
-            consecutive_rejects: 0,
-        }
-    }
-
     pub fn count(&self) -> u32 {
         self.consecutive_rejects
-    }
-
-    pub fn threshold(&self) -> u32 {
-        self.threshold
     }
 
     pub fn record_accepted(&mut self) {
         self.consecutive_rejects = 0;
     }
 
-    pub fn record_rejection(&mut self) -> Option<HaltReason> {
+    /// Takes the limit on every call, because the operator can tighten it while OM runs.
+    pub fn record_rejection(&mut self, threshold: u32) -> Option<HaltReason> {
         self.consecutive_rejects = self.consecutive_rejects.saturating_add(1);
-        if self.consecutive_rejects >= self.threshold {
+        if self.consecutive_rejects >= threshold.max(1) {
             Some(HaltReason::ConsecutiveBrokerRejections {
                 count: self.consecutive_rejects,
-                threshold: self.threshold,
+                threshold,
             })
         } else {
             None
@@ -259,7 +248,7 @@ impl HaltController {
         let account_id = executor.account_id().to_string();
         let mode = executor.mode();
 
-        // 1. Persist Halt first (best-effort so audit/disk failure never blocks broker cancels, #3).
+        // 1. Persist Halt first (best-effort so audit/disk failure never blocks broker cancels).
         let halt_persisted =
             match ledger.set_account_halted(&account_id, true, Some(&reason_text), now_utc) {
                 Ok(WriteOutcome::Committed) => true,
@@ -327,7 +316,7 @@ impl HaltController {
                     Side::Buy => rem_signed < 0 && order_rem <= rem_signed.unsigned_abs(),
                 };
 
-            // #5: Preserve active risk-reducing Flatten close orders during a subsequent Halt!
+            // Preserve active risk-reducing Flatten close orders during a subsequent Halt!
             if order.role == OrderRole::Flatten && fits_coverage {
                 consume_coverage(&mut remaining_coverage, key, order.side, order_rem);
                 preserved_flatten_close_ids.push(order.internal_id);
@@ -341,7 +330,7 @@ impl HaltController {
                 continue;
             }
 
-            // STP-1 + #8 + P0-4: Preserve protective stops ONLY up to aggregate inventory!
+            // STP-1: Preserve protective stops ONLY up to aggregate inventory!
             if fits_coverage
                 && is_protective_stop(
                     Some(&order.client_tag),
@@ -379,7 +368,7 @@ impl HaltController {
             order_outcomes.push(outcome);
         }
 
-        // 4. Persist all mutated orders in ONE atomic SQLite batch (fallback per-order on stale version #2)!
+        // 4. Persist all mutated orders in ONE atomic SQLite batch (fallback per-order on stale version)!
         persist_halt_batch_with_fallback(
             ledger,
             &mut orders,
@@ -701,7 +690,7 @@ pub(super) fn persist_halt_batch_with_fallback(
         return;
     }
 
-    // Fallback: isolate individual stale-version / ledger errors so every valid order still saves (#2)!
+    // Fallback: isolate individual stale-version / ledger errors so every valid order still saves!
     for (idx, from, label, detail) in mutated_specs {
         match ledger.save_order_transition(&mut orders[*idx], Some(*from), label, detail, now_utc) {
             Ok(WriteOutcome::Committed) => {}

@@ -1,11 +1,11 @@
 //! Placement identity and reconciliation across retries, restarts and delayed updates.
 use super::support::{ledger, price, Rig, ACCOUNT, INFY, PAPER};
 use chrono::{DateTime, Duration, Utc};
-use om_core::IpcCommand;
 use om_domain::{
     Exchange, Order, OrderEvent, OrderRole, OrderSource, OrderState, OrderType, Product, Side,
     Validity,
 };
+use om_ipc::IpcCommand;
 use om_storage::Ledger;
 
 fn unknown_order(now: DateTime<Utc>) -> (Ledger, Order) {
@@ -51,7 +51,7 @@ fn unknown_order(now: DateTime<Utc>) -> (Ledger, Order) {
 #[tokio::test]
 async fn replay_compares_original_placement_even_after_modify() {
     let rig = Rig::start();
-    let original = |p: &mut om_core::PlaceOrderParams| {
+    let original = |p: &mut om_ipc::PlaceOrderParams| {
         p.request_id = Some("initial".into());
         p.price = Some(price("1490"));
     };
@@ -59,7 +59,7 @@ async fn replay_compares_original_placement_even_after_modify() {
     let id = serde_json::from_value(first["internal_id"].clone()).unwrap();
     let modified = rig
         .send(IpcCommand::OrderModify(Box::new(
-            om_core::ModifyOrderParams {
+            om_ipc::ModifyOrderParams {
                 account_id: ACCOUNT.into(),
                 mode: PAPER,
                 internal_id: id,
@@ -115,7 +115,7 @@ async fn lone_postback_cannot_prove_a_unique_tag_match() {
         filled_quantity: 0,
         price: order.price,
         trigger_price: None,
-        status: om_domain::KiteBrokerStatus::Open,
+        status: om_domain::BrokerOrderStatus::Open,
         status_message: None,
         order_timestamp_utc: now,
     });

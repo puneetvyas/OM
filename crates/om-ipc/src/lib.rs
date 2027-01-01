@@ -1,17 +1,20 @@
 //! Versioned local IPC protocol (`schema_version: 1`) between `om-core`, `tt`, and `om-desktop`.
 //!
+//! This crate holds only the messages, so `tt` and the desktop app can talk to the daemon without
+//! linking the trading engine.
+//!
 //! Security boundary (`SEC-1`, `CLI-7`):
 //! - Served exclusively over a `0600` local Unix domain socket (`~/.om/core.sock`).
 //! - Never transmits API keys, API secrets, access tokens, or HMAC audit keys.
 //! - Maps every error deterministically to the `CLI-5` exit code table (`0, 2, 3, 4, 5, 6, 7`).
 
+pub mod location;
+
 use chrono::{DateTime, Utc};
-use om_broker::BrokerError;
 use om_domain::{
     Exchange, MarketProtection, OrderRole, OrderType, Price, Product, Side, TradingMode, Validity,
 };
 use om_market_history::CandleInterval;
-use om_risk::{ExecutionError, StopControlError};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -144,7 +147,7 @@ pub struct PlaceOrderParams {
 
 impl PlaceOrderParams {
     /// Apply the same default on first submission and on a request-ID replay.
-    pub(crate) fn effective_protection(&self) -> Option<MarketProtection> {
+    pub fn effective_protection(&self) -> Option<MarketProtection> {
         let market = matches!(
             self.order_type,
             OrderType::Market | OrderType::StopLossMarket
@@ -305,7 +308,7 @@ impl IpcCommand {
     }
 
     /// Whether this command sends prices and quantities that go out of date while it waits.
-    pub(crate) fn sends_order_terms(&self) -> bool {
+    pub fn sends_order_terms(&self) -> bool {
         match self {
             Self::OrderPlace(p) => p.confirm,
             Self::OrderModify(p) => p.confirm,
@@ -359,48 +362,9 @@ impl IpcCommand {
     }
 }
 
-/// Maps a [`BrokerError`] to its deterministic `CLI-5` exit code.
-pub fn exit_code_for_broker_error(err: &BrokerError) -> u8 {
-    u8::try_from(err.cli_exit_code()).unwrap_or(exit_codes::INFRA_ERROR)
-}
-
-/// Maps an [`ExecutionError`] to its deterministic `CLI-5` exit code.
-pub fn exit_code_for_execution_error(err: &ExecutionError) -> u8 {
-    match err {
-        ExecutionError::InvalidCommand(_)
-        | ExecutionError::OrderNotFound(_)
-        | ExecutionError::DraftNotConfirmable { .. } => exit_codes::INVALID_INPUT,
-        ExecutionError::ModeAdapterMismatch { .. }
-        | ExecutionError::AccountMismatch { .. }
-        | ExecutionError::RecoveryRequired => exit_codes::BLOCKED,
-        ExecutionError::RateCapacityExhausted { .. }
-        | ExecutionError::RateLimit(_)
-        | ExecutionError::Storage(_) => exit_codes::INFRA_ERROR,
-        ExecutionError::AdmissionMismatch(_) | ExecutionError::Transition(_) => exit_codes::BLOCKED,
-    }
-}
-
-/// Maps a [`StopControlError`] to its deterministic `CLI-5` exit code.
-pub fn exit_code_for_stop_error(err: &StopControlError) -> u8 {
-    match err {
-        StopControlError::ConfirmationRequired { .. }
-        | StopControlError::MissingOperatorNote
-        | StopControlError::FlattenAlreadyCompleted { .. }
-        | StopControlError::MissingBoundedLimitPrice { .. }
-        | StopControlError::MissingBoundedLimitNote => exit_codes::INVALID_INPUT,
-        StopControlError::LedgerIntegrityFailed | StopControlError::Transition(_) => {
-            exit_codes::BLOCKED
-        }
-        StopControlError::WrongExecutor(e) | StopControlError::Execution(e) => {
-            exit_code_for_execution_error(e)
-        }
-        StopControlError::Storage(_) => exit_codes::INFRA_ERROR,
-    }
-}
-
 /// Structured transport error returned by [`send_ipc_request_typed`], distinguishing pre-send
 /// failures (exit `6`) from post-send read timeouts where `om-core` may already be executing an
-/// order (`P1` -> exit `7` for mutating orders).
+/// order (exit `7` for mutating orders).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpcTransportError {
     /// Failed before the request reached `om-core` (socket missing, connect refused).
@@ -422,7 +386,7 @@ impl std::fmt::Display for IpcTransportError {
 }
 
 /// Synchronous NDJSON IPC client returning typed [`IpcTransportError`] so `tt` can return exit `7`
-/// (`UNKNOWN_ORDER`) when a mutating order times out after being written to `om-core` (`P1`).
+/// (`UNKNOWN_ORDER`) when a mutating order times out after being written to `om-core`.
 pub fn send_ipc_request_typed(
     socket_path: &Path,
     request: &IpcRequest,

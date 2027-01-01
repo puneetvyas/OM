@@ -1,4 +1,4 @@
-//! Permanent regression tests for every Phase 1D Round-1 review finding (P0-1..4, P1, P2).
+//! Failures that could cost money: lost replies, stale reads, two daemons, unsaved fills.
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use om_broker::{
@@ -10,14 +10,14 @@ use om_broker::{
 use om_core::{
     apply_broker_snapshot_to_order, default_contract_multiplier, detect_position_mismatches,
     next_ws_backoff, read_bounded_line, spawn_account_actor, AccountActorConfig, BoundedLineError,
-    CandleInterval, CoreRouter, ExclusiveFileLock, IpcCommand, IpcServer, MarketHub,
-    OffPathHistorySink, PlaceOrderParams,
+    CandleInterval, CoreRouter, ExclusiveFileLock, IpcServer, MarketHub, OffPathHistorySink,
 };
 use om_domain::{
-    BrokerOrderSnapshot, Exchange, Instrument, KiteBrokerStatus, Money, OmConfig, Order,
+    BrokerOrderSnapshot, BrokerOrderStatus, Exchange, Instrument, Money, OmConfig, Order,
     OrderEvent, OrderRole, OrderSource, OrderState, OrderType, Price, Product, Side, TradingMode,
     TransitionOutcome, Validity,
 };
+use om_ipc::{IpcCommand, PlaceOrderParams};
 use om_market_history::{
     CandleQuery, InMemoryMarketHistoryStore, MarketHistoryStore, TickQuery, TimeRange,
 };
@@ -225,7 +225,7 @@ impl BrokerAdapter for FaultableBroker {
 }
 
 #[tokio::test]
-async fn p0_1_flatten_continues_after_cancel_barrier_clears_via_actor_tick() {
+async fn flatten_continues_after_cancel_barrier_clears_via_actor_tick() {
     let dir = make_temp_dir("p01-flatten");
     let account = "ACC-P01";
     let now = Utc::now();
@@ -364,7 +364,7 @@ async fn p0_1_flatten_continues_after_cancel_barrier_clears_via_actor_tick() {
         filled_quantity: 0,
         price: Some(Price::from_str_exact("1520.00").unwrap()),
         trigger_price: None,
-        status: KiteBrokerStatus::Cancelled,
+        status: BrokerOrderStatus::Cancelled,
         status_message: Some("cancelled".into()),
         order_timestamp_utc: Utc::now(),
     });
@@ -430,7 +430,7 @@ async fn p0_1_flatten_continues_after_cancel_barrier_clears_via_actor_tick() {
         .await;
     assert!(
         flat_done,
-        "P0-1: Flatten leg that waited on cancel barrier must auto-submit close and reach flat!\norders={last_orders:?}\nrisk_status={last_rs:?}"
+        "Flatten leg that waited on cancel barrier must auto-submit close and reach flat!\norders={last_orders:?}\nrisk_status={last_rs:?}"
     );
 
     guard.shutdown();
@@ -438,7 +438,7 @@ async fn p0_1_flatten_continues_after_cancel_barrier_clears_via_actor_tick() {
 }
 
 #[tokio::test]
-async fn p0_2_failed_position_fetch_while_halted_refuses_order_fail_closed() {
+async fn failed_position_fetch_while_halted_refuses_order_fail_closed() {
     let dir = make_temp_dir("p02-stale-pos");
     let account = "ACC-P02";
     let now = Utc::now();
@@ -559,7 +559,7 @@ async fn p0_2_failed_position_fetch_while_halted_refuses_order_fail_closed() {
         .await;
     assert!(
         !sell.ok,
-        "P0-2: failed position fetch while halted MUST refuse exit instead of opening a short: {sell:?}"
+        "Failed position fetch while halted MUST refuse exit instead of opening a short: {sell:?}"
     );
 
     // Confirm broker position is still strictly 0 (never went to -10!).
@@ -579,7 +579,7 @@ async fn p0_2_failed_position_fetch_while_halted_refuses_order_fail_closed() {
 }
 
 #[tokio::test]
-async fn p0_3_home_lock_and_socket_bind_prevent_dual_daemons_and_protect_ordinary_files() {
+async fn home_lock_and_socket_bind_prevent_dual_daemons_and_protect_ordinary_files() {
     let dir = make_temp_dir("p03-lock");
 
     // 1. Exclusive home lock rejects second instance immediately.
@@ -619,7 +619,7 @@ async fn p0_3_home_lock_and_socket_bind_prevent_dual_daemons_and_protect_ordinar
 }
 
 #[test]
-fn p0_4_broker_reduced_complete_order_never_inflates_filled_quantity() {
+fn broker_reduced_complete_order_never_inflates_filled_quantity() {
     let now = Utc::now();
     let mut order = Order::new_draft(
         "ACC-P04",
@@ -668,7 +668,7 @@ fn p0_4_broker_reduced_complete_order_never_inflates_filled_quantity() {
         filled_quantity: 5,
         price: Some(Price::from_str_exact("1500.00").unwrap()),
         trigger_price: None,
-        status: KiteBrokerStatus::Complete,
+        status: BrokerOrderStatus::Complete,
         status_message: None,
         order_timestamp_utc: now,
     };
@@ -676,7 +676,7 @@ fn p0_4_broker_reduced_complete_order_never_inflates_filled_quantity() {
     assert_eq!(outcome, TransitionOutcome::Transitioned);
     assert_eq!(
         order.filled_quantity, 5,
-        "P0-4: filled_quantity must be exact 5, NEVER inflated to 20"
+        "Filled_quantity must be exact 5, NEVER inflated to 20"
     );
     assert_eq!(order.state, OrderState::PartiallyCancelled);
     assert_eq!(order.remaining_quantity(), 0);
@@ -729,9 +729,9 @@ fn p0_4_broker_reduced_complete_order_never_inflates_filled_quantity() {
 }
 
 #[tokio::test]
-async fn p1_paper_fills_reach_ledger_immediately_under_continuous_polling_and_daily_loss_halts() {
+async fn paper_fills_reach_ledger_immediately_under_continuous_polling_and_daily_loss_halts() {
     let dir = make_temp_dir("p1-fills-loss");
-    let account = "ACC-P1A";
+    let account = "ACC-FILLS";
     let now = Utc::now();
     // 100,000 BOD capital -> 3% daily loss limit = 3,000.
     let ledger = open_seeded_ledger(&dir, account, "100000.00");
@@ -823,7 +823,7 @@ async fn p1_paper_fills_reach_ledger_immediately_under_continuous_polling_and_da
     }
     assert!(
         filled_in_ledger,
-        "P1: Paper fill must reach SQLite immediately even under continuous 15ms command polling!"
+        "Paper fill must reach SQLite immediately even under continuous 15ms command polling!"
     );
 
     // Autonomous daily loss auto-Halt (`RSK-4`, `STP-4`): drop INFY from 1494 to 900 -> 6 * 594 = 3,564 > 3,000 (3% BOD)!
@@ -852,7 +852,7 @@ async fn p1_paper_fills_reach_ledger_immediately_under_continuous_polling_and_da
     }
     assert!(
         auto_halted,
-        "P1: Daily loss breach (>3% BOD) must halt the account autonomously without order placement!"
+        "Daily loss breach (>3% BOD) must halt the account autonomously without order placement!"
     );
 
     guard.shutdown();
@@ -860,10 +860,10 @@ async fn p1_paper_fills_reach_ledger_immediately_under_continuous_polling_and_da
 }
 
 #[tokio::test]
-async fn p1_halt_is_immediate_despite_slow_broker_reads_and_failed_reconcile_never_strands_postbacks(
-) {
+async fn halt_is_immediate_despite_slow_broker_reads_and_failed_reconcile_never_strands_postbacks()
+{
     let dir = make_temp_dir("p1-halt-reconcile");
-    let account = "ACC-P1B";
+    let account = "ACC-HALT";
     let now = Utc::now();
     let ledger = open_seeded_ledger(&dir, account, "1000000.00");
     let hub = Arc::new(MarketHub::new(5, MarketCalendar::default(), None));
@@ -907,7 +907,7 @@ async fn p1_halt_is_immediate_despite_slow_broker_reads_and_failed_reconcile_nev
     assert!(halt_resp.ok);
     assert!(
         halt_elapsed < StdDuration::from_millis(250),
-        "P1: Halt took {halt_elapsed:?}; must NOT wait for broker reads!"
+        "Halt took {halt_elapsed:?}; must NOT wait for broker reads!"
     );
     broker.delay_reads_ms.store(0, Ordering::Relaxed);
 
@@ -925,7 +925,7 @@ async fn p1_halt_is_immediate_despite_slow_broker_reads_and_failed_reconcile_nev
     assert!(!rec_fail.ok);
     assert!(
         !hub.is_postback_buffering(),
-        "P1: failed reconcile must disarm postback buffering so live updates are never stranded"
+        "Failed reconcile must disarm postback buffering so live updates are never stranded"
     );
     let doc = handle
         .execute(
@@ -940,7 +940,7 @@ async fn p1_halt_is_immediate_despite_slow_broker_reads_and_failed_reconcile_nev
         doc.data.as_ref().unwrap()["last_reconcile_error"]
             .as_str()
             .is_some(),
-        "P1: doctor must surface last_reconcile_error"
+        "Doctor must surface last_reconcile_error"
     );
     broker.fail_orders.store(false, Ordering::Relaxed);
 
@@ -983,7 +983,7 @@ async fn p1_halt_is_immediate_despite_slow_broker_reads_and_failed_reconcile_nev
     }
     assert!(
         imported,
-        "P1: WS reconnect must trigger reconciliation even when no local orders are open!"
+        "WS reconnect must trigger reconciliation even when no local orders are open!"
     );
 
     // 4. Unexplained broker position mismatch triggers STP-4 auto-Halt!
@@ -1026,7 +1026,7 @@ async fn p1_halt_is_immediate_despite_slow_broker_reads_and_failed_reconcile_nev
             .as_array()
             .unwrap()
             .is_empty(),
-        "P1: reconcile must detect unexplained position mismatch"
+        "Reconcile must detect unexplained position mismatch"
     );
     let rs = handle
         .execute(
@@ -1067,7 +1067,7 @@ async fn p1_halt_is_immediate_despite_slow_broker_reads_and_failed_reconcile_nev
 }
 
 #[tokio::test]
-async fn p2_same_second_ticks_candles_0600_ledger_bounded_line_ws_backoff_and_mcx_multiplier() {
+async fn same_second_ticks_candles_0600_ledger_bounded_line_ws_backoff_and_mcx_multiplier() {
     // 1. MCX/CDS explicit multiplier (NOT lot_size = 1).
     assert_eq!(
         default_contract_multiplier(Exchange::MCX, "CRUDEOIL"),
@@ -1107,7 +1107,7 @@ async fn p2_same_second_ticks_candles_0600_ledger_bounded_line_ws_backoff_and_mc
     assert_eq!(
         ticks.len(),
         4,
-        "P2: all 3 same-second ticks + next-minute tick must be stored without loss"
+        "All 3 same-second ticks + next-minute tick must be stored without loss"
     );
     assert_eq!(
         ticks.iter().take(3).map(|t| t.sequence).collect::<Vec<_>>(),
@@ -1123,19 +1123,15 @@ async fn p2_same_second_ticks_candles_0600_ledger_bounded_line_ws_backoff_and_mc
             limit: None,
         })
         .unwrap();
-    assert_eq!(
-        candles.len(),
-        1,
-        "P2: finalized 1m candle must be persisted"
-    );
-    // The feed started at :10, so this bar lacks its first ten seconds. Round 1 called it
-    // complete; Round 2 corrected that (see `docs/reviews/phase-1d-review.md`).
+    assert_eq!(candles.len(), 1, "Finalized 1m candle must be persisted");
+    // The feed started at :10, so this bar lacks its first ten seconds and must not
+    // be reported as complete.
     assert!(!candles[0].is_complete);
     assert_eq!(candles[0].open, Price::from_str_exact("1500.00").unwrap());
     assert_eq!(candles[0].high, Price::from_str_exact("1502.00").unwrap());
     assert_eq!(candles[0].close, Price::from_str_exact("1502.00").unwrap());
 
-    // 3. Ledger DB & audit anchor created as 0600 (`P2`).
+    // 3. Ledger DB & audit anchor created as 0600.
     let dir = make_temp_dir("p2-perms");
     let mut ledger = open_seeded_ledger(&dir, "ACC-PERM", "100000.00");
     let db_mode = std::fs::metadata(dir.join("ledger.db"))
@@ -1154,13 +1150,13 @@ async fn p2_same_second_ticks_candles_0600_ledger_bounded_line_ws_backoff_and_mc
     assert!(ledger.verify_audit_head_fast().is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 
-    // 4. Bounded line read refuses > max_bytes BEFORE buffering gigabytes (`P2`).
+    // 4. Bounded line read refuses > max_bytes BEFORE buffering gigabytes.
     let huge = vec![b'a'; 2048];
     let mut cursor = tokio::io::BufReader::new(std::io::Cursor::new(huge));
     let err = read_bounded_line(&mut cursor, 512).await.unwrap_err();
     assert!(matches!(err, BoundedLineError::TooLarge { max_bytes: 512 }));
 
-    // 5. WS backoff doubles on short drops and resets only after stable >= 10s (`P2`).
+    // 5. WS backoff doubles on short drops and resets only after stable >= 10s.
     let max_b = StdDuration::from_secs(30);
     let stable = StdDuration::from_secs(10);
     let b1 = next_ws_backoff(

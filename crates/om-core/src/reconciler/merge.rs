@@ -1,9 +1,9 @@
-//! Writing broker order and trade news into the ledger.
+//! Writing broker order and trade news into the ledger. The broker's records are final (`INT-3`).
 
 use chrono::{DateTime, Utc};
 use om_broker::{BrokerExecutionUpdate, BrokerTradeSnapshot};
 use om_domain::{
-    BrokerOrderSnapshot, KiteBrokerStatus, Money, Order, OrderEvent, OrderState, TradingMode,
+    BrokerOrderSnapshot, BrokerOrderStatus, Money, Order, OrderEvent, OrderState, TradingMode,
     TransitionError, TransitionOutcome,
 };
 use om_risk::{classify_fsm_auto_halt, HaltReason};
@@ -53,7 +53,7 @@ pub fn apply_broker_snapshot_to_order(
     };
 
     let event = match snapshot.status {
-        KiteBrokerStatus::Complete if filled == 0 => {
+        BrokerOrderStatus::Complete if filled == 0 => {
             return Ok(TransitionOutcome::AnomalyRequireHalt {
                 reason: format!(
                     "broker reported Complete for {broker_order_id} with filled_quantity=0 (local qty={})",
@@ -61,7 +61,7 @@ pub fn apply_broker_snapshot_to_order(
                 ),
             });
         }
-        KiteBrokerStatus::Complete if filled < order.quantity => {
+        BrokerOrderStatus::Complete if filled < order.quantity => {
             OrderEvent::ClosedPartialCancelled {
                 broker_order_id,
                 cumulative_filled: filled,
@@ -71,22 +71,22 @@ pub fn apply_broker_snapshot_to_order(
                 ),
             }
         }
-        KiteBrokerStatus::Complete => fill(),
-        KiteBrokerStatus::Cancelled | KiteBrokerStatus::Rejected if filled == 0 => {
+        BrokerOrderStatus::Complete => fill(),
+        BrokerOrderStatus::Cancelled | BrokerOrderStatus::Rejected if filled == 0 => {
             OrderEvent::ClosedZeroFill {
                 broker_order_id: Some(broker_order_id),
                 plain_reason: reason,
                 raw_reason: snapshot.status_message.clone(),
             }
         }
-        KiteBrokerStatus::Cancelled | KiteBrokerStatus::Rejected if filled < order.quantity => {
+        BrokerOrderStatus::Cancelled | BrokerOrderStatus::Rejected if filled < order.quantity => {
             OrderEvent::ClosedPartialCancelled {
                 broker_order_id,
                 cumulative_filled: filled,
                 reason,
             }
         }
-        KiteBrokerStatus::Cancelled | KiteBrokerStatus::Rejected => fill(),
+        BrokerOrderStatus::Cancelled | BrokerOrderStatus::Rejected => fill(),
         _ if filled > order.filled_quantity => fill(),
         _ => OrderEvent::BrokerAcknowledged {
             broker_order_id,

@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Design](DESIGN.md) · [Decisions](DECISIONS.md)
 
-Authoritative specification of the 7-point pre-market readiness evaluator implemented in [`crates/om-broker/src/premarket.rs`](../crates/om-broker/src/premarket.rs) (planned consumers: Phase 1C `om-risk` and Phase 1D `om-core` / `tt doctor`).
+Authoritative specification of the 7-point pre-market readiness evaluator implemented in [`crates/om-broker/src/premarket.rs`](../crates/om-broker/src/premarket.rs). `om-core` runs it for `tt doctor`. It passes no instrument differences or duplicates yet, so those two warnings cannot appear there.
 
 ---
 
@@ -23,7 +23,7 @@ Authoritative specification of the 7-point pre-market readiness evaluator implem
 | --- | ---: | --- | --- |
 | `MAX_MARGIN_SNAPSHOT_AGE_SECS` | `300 s` (5 min) | `premarket.rs` | Rejects stale margin snapshots (also rejects timestamps >60s in future) |
 | `MAX_CLOCK_MEASUREMENT_AGE_SECS` | `300 s` (5 min) | `premarket.rs` | Rejects stale SNTP measurements (also rejects timestamps >60s in future) |
-| `MAX_SNTP_ROUND_TRIP_DELAY_MS` | `1000 ms` | `net.rs` | Rejects high-RTT SNTP measurements (>±500ms asymmetric uncertainty) |
+| `MAX_SNTP_ROUND_TRIP_DELAY_MS` | `1000 ms` | `premarket/clock.rs` | Rejects high-RTT SNTP measurements (>±500ms asymmetric uncertainty) |
 | `UNCONFIRMED_SESSION_WARN_HORIZON_DAYS` | `14 days` | `premarket.rs` | Advance warning window before unconfirmed special sessions (e.g., Muhurat Trading) |
 | `operations.clock_warn_drift_ms` | `500 ms` | `config/defaults.toml` | `abs(offset_ms) >= 500ms` emits `Warn` |
 | `operations.clock_halt_automation_drift_ms` | `2000 ms` | `config/defaults.toml` | `abs(offset_ms) > 2000ms` sets `Fail` + `halt_automation = true` (both Paper & Live) |
@@ -44,7 +44,7 @@ Authoritative specification of the 7-point pre-market readiness evaluator implem
 
 ---
 
-## 4. Interaction with `kite_ws::market_hours_status_ist` & `StalenessTracker`
+## 4. Interaction with `market_hours::market_hours_status_ist` & `StalenessTracker`
 
 > **Scope distinction:** The `holiday_calendar` pre-market check is evaluated **globally** across all loaded exchanges for the current IST year, whereas `market_hours_status_ist` and `StalenessTracker` are **exchange-specific**. For example, on a regular `NSE` weekday in 2027 (such as `2027-01-04`), `NSE` evaluates as `Open` while the global `holiday_calendar` check returns `Warn` because `MCX` and `CDS` 2027 calendars remain marked provisional.
 

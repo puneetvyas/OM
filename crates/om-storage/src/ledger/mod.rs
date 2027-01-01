@@ -1,5 +1,7 @@
 mod fills;
+mod instruments;
 mod orders;
+pub use orders::RecentSubmission;
 mod state_blobs;
 #[cfg(test)]
 mod tests;
@@ -139,7 +141,7 @@ pub struct RiskDecisionRecord {
 
 /// Transactional SQLite Ledger & Keyed Tamper-Evident Audit Store (INT-1..2, INT-5, STP-5, SEC-7).
 ///
-/// ## Audit Failure-Handling Contract (Round 8 Matrix)
+/// ## Audit Failure-Handling Contract
 ///
 /// | Failure | Latch `integrity_failed` | Allow SQLite commit | Replace external anchor |
 /// | --- | --- | --- | --- |
@@ -161,9 +163,9 @@ pub struct Ledger {
     audit_anchor: Option<Box<dyn AuditAnchorStore>>,
     /// Tracks whether an anchor has ever been persisted (prevents deleted anchor auto-recovery).
     anchor_ever_persisted: bool,
-    /// Expected `(seq, entry_hash)` of the `audit_log` head verified inside every write tx (R4-3).
+    /// Expected `(seq, entry_hash)` of the `audit_log` head verified inside every write tx.
     expected_head: Option<(i64, String)>,
-    /// Set to `true` (fail-closed) if active-session audit divergence is detected (R4-3).
+    /// Set to `true` (fail-closed) if active-session audit divergence is detected.
     /// While `true`, all writes/syncs fail closed and `is_account_halted` reports `true`.
     integrity_failed: bool,
 }
@@ -235,7 +237,7 @@ impl Ledger {
     }
 
     /// Explicit operator-only recovery step when an anchor file was legitimately lost or damaged
-    /// (e.g., backup restore or zero-byte file after power loss — R7-4).
+    /// (e.g., backup restore or zero-byte file after power loss).
     ///
     /// - Refuses if a parseable anchor already exists (never masks an ahead or forged anchor).
     /// - Verifies the full HMAC-keyed chain and non-wiped ledger invariant BEFORE moving any file.
@@ -350,6 +352,8 @@ impl Ledger {
         })
     }
 
+    /// Lets tests corrupt or inspect rows. Production code uses the methods of `Ledger`.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn connection(&self) -> &Connection {
         &self.conn
     }
@@ -369,12 +373,12 @@ impl Ledger {
         Ok(())
     }
 
-    /// Pre-write fail-closed guard enforcing the Round 8 failure-handling matrix:
+    /// Pre-write fail-closed guard enforcing the failure-handling contract:
     /// - Refuses & latches `integrity_failed` on malformed/non-UTF-8 anchor, invalid signature,
     ///   or mid-session anchor deletion (preserving evidence untouched).
     /// - On transient `AnchorStoreError::Io` during anchor read, does NOT latch and allows the
     ///   SQLite commit for fill durability, but returns `AnchorWritePolicy::DeferReplace` so an
-    ///   unverified external anchor is NEVER overwritten (`CommittedAnchorPending`, R8-3).
+    ///   unverified external anchor is NEVER overwritten (`CommittedAnchorPending`).
     fn ensure_writable_integrity(&mut self) -> Result<AnchorWritePolicy, StorageError> {
         self.ensure_integrity_ok()?;
         let anchor_check = match &self.audit_anchor {
@@ -395,7 +399,7 @@ impl Ledger {
                 Err(AnchorStoreError::Malformed(msg)) => Err(StorageError::AuditIntegrity(
                     format!("external audit anchor malformed/corrupted: {msg}"),
                 )),
-                // R8-3: Never overwrite an anchor whose existing contents could not be verified!
+                // Never overwrite an anchor whose existing contents could not be verified!
                 Err(AnchorStoreError::Io(msg)) => {
                     Ok(AnchorWritePolicy::DeferReplace { read_error: msg })
                 }
@@ -453,7 +457,7 @@ impl Ledger {
 
     /// Advances the signed external anchor to the committed `audit_log` head **only after**
     /// centralized audit validation (chain, external anchor, non-wiped invariant, and active-session
-    /// `expected_head`) succeeds. Latches `integrity_failed` on any integrity or malformed-anchor error (R6-3).
+    /// `expected_head`) succeeds. Latches `integrity_failed` on any integrity or malformed-anchor error.
     pub fn sync_anchor(&mut self) -> Result<(), StorageError> {
         self.ensure_integrity_ok()?;
         let res = validate_audit_integrity(AuditValidationRequest {
@@ -493,7 +497,7 @@ impl Ledger {
         Ok(order_count == 0 && audit_count == 0)
     }
 
-    /// O(1) steady-state audit head check for periodic reconciliation loops (`P2`).
+    /// O(1) steady-state audit head check for periodic reconciliation loops.
     ///
     /// Verifies that `integrity_failed` is false and the latest `audit_log` row matches the
     /// active session's `expected_head` without scanning the entire history on every tick.
@@ -587,7 +591,7 @@ impl Ledger {
 
     /// Inserts a new account or refreshes metadata/capital on conflict.
     ///
-    /// **STP-5 (Blocker #9):** Never overwrites `is_halted` or `halt_reason` on an existing account.
+    /// **STP-5:** Never overwrites `is_halted` or `halt_reason` on an existing account.
     pub fn upsert_account(&mut self, acc: &AccountRecord) -> Result<WriteOutcome, StorageError> {
         let anchor_policy = self.ensure_writable_integrity()?;
         let key = self.audit_hmac_key.clone();
@@ -637,7 +641,7 @@ impl Ledger {
         Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
     }
 
-    /// Persists Halt / Resume state across restarts (STP-5, Blocker #8).
+    /// Persists Halt / Resume state across restarts (STP-5).
     pub fn set_account_halted(
         &mut self,
         account_id: &str,
@@ -699,8 +703,8 @@ impl Ledger {
     }
 
     /// Verifies the full HMAC-SHA256 audit chain, signed external anchor, non-wiped invariant,
-    /// and active-session `expected_head` via the centralized audit validator (R6-2).
-    /// Latches `integrity_failed = true` (halting trading) on any `AuditIntegrity` error (R7-2).
+    /// and active-session `expected_head` via the centralized audit validator.
+    /// Latches `integrity_failed = true` (halting trading) on any `AuditIntegrity` error.
     pub fn verify_audit_chain(&mut self) -> Result<audit::AuditVerification, StorageError> {
         self.ensure_integrity_ok()?;
         let res = validate_audit_integrity(AuditValidationRequest {
@@ -741,7 +745,7 @@ fn map_anchor_store_error(err: AnchorStoreError) -> StorageError {
 }
 
 /// Centralized audit integrity validator shared by `open`, `operator_recover_missing_anchor`,
-/// `verify_audit_chain`, and `sync_anchor` (R6-2, R6-3, R7-1).
+/// `verify_audit_chain`, and `sync_anchor`.
 fn validate_audit_integrity(
     req: AuditValidationRequest<'_>,
 ) -> Result<(audit::AuditVerification, bool), StorageError> {

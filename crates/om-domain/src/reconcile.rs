@@ -5,40 +5,20 @@ use crate::tag::{ClientTag, OrderRole};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
-/// Zerodha Kite Connect order statuses mapped deterministically into OM's 10-state FSM.
+/// What a broker says about an order. Each adapter translates its broker's own words into this.
+///
+/// The Paper engine saves this enum in its book, so renaming a variant needs a `serde` alias.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum KiteBrokerStatus {
+pub enum BrokerOrderStatus {
     Open,
-    OpenPending,
-    PutOrderReqReceived,
-    ValidationPending,
     TriggerPending,
-    AmoReqReceived,
     ModifyPending,
     CancelPending,
     Complete,
     Cancelled,
     Rejected,
+    /// Live at the broker, in the broker's own words. Treated like `Open`.
     Other(String),
-}
-
-impl KiteBrokerStatus {
-    pub fn from_kite_str(raw: &str) -> Self {
-        match raw.trim().to_ascii_uppercase().as_str() {
-            "OPEN" => Self::Open,
-            "OPEN PENDING" => Self::OpenPending,
-            "PUT ORDER REQ RECEIVED" => Self::PutOrderReqReceived,
-            "VALIDATION PENDING" => Self::ValidationPending,
-            "TRIGGER PENDING" => Self::TriggerPending,
-            "AMO REQ RECEIVED" => Self::AmoReqReceived,
-            "MODIFY PENDING" => Self::ModifyPending,
-            "CANCEL PENDING" => Self::CancelPending,
-            "COMPLETE" => Self::Complete,
-            "CANCELLED" => Self::Cancelled,
-            "REJECTED" => Self::Rejected,
-            other => Self::Other(other.to_string()),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,9 +27,9 @@ pub struct MappedBrokerState {
     pub in_flight: InFlightOps,
 }
 
-/// Deterministic Kite status -> OM 10-state + overlay mapping (ADR-09, ADR-11, ADR-13).
-pub fn map_kite_status(
-    status: &KiteBrokerStatus,
+/// Deterministic broker status -> OM 10-state + overlay mapping (ADR-09, ADR-11, ADR-13).
+pub fn map_broker_status(
+    status: &BrokerOrderStatus,
     quantity: u64,
     filled_quantity: u64,
 ) -> MappedBrokerState {
@@ -60,17 +40,13 @@ pub fn map_kite_status(
     };
 
     match status {
-        KiteBrokerStatus::Open
-        | KiteBrokerStatus::OpenPending
-        | KiteBrokerStatus::PutOrderReqReceived
-        | KiteBrokerStatus::ValidationPending
-        | KiteBrokerStatus::TriggerPending
-        | KiteBrokerStatus::AmoReqReceived
-        | KiteBrokerStatus::Other(_) => MappedBrokerState {
+        BrokerOrderStatus::Open
+        | BrokerOrderStatus::TriggerPending
+        | BrokerOrderStatus::Other(_) => MappedBrokerState {
             state: base_live,
             in_flight: InFlightOps::default(),
         },
-        KiteBrokerStatus::ModifyPending => MappedBrokerState {
+        BrokerOrderStatus::ModifyPending => MappedBrokerState {
             state: base_live,
             in_flight: InFlightOps {
                 pending_replace: Some(PendingReplace {
@@ -83,19 +59,19 @@ pub fn map_kite_status(
                 pending_cancel: false,
             },
         },
-        KiteBrokerStatus::CancelPending => MappedBrokerState {
+        BrokerOrderStatus::CancelPending => MappedBrokerState {
             state: base_live,
             in_flight: InFlightOps {
                 pending_replace: None,
                 pending_cancel: true,
             },
         },
-        KiteBrokerStatus::Complete => MappedBrokerState {
+        BrokerOrderStatus::Complete => MappedBrokerState {
             state: OrderState::Filled,
             in_flight: InFlightOps::default(),
         },
         // Never discard executed fills on Cancelled OR Rejected!
-        KiteBrokerStatus::Cancelled | KiteBrokerStatus::Rejected => {
+        BrokerOrderStatus::Cancelled | BrokerOrderStatus::Rejected => {
             let state = if quantity > 0 && filled_quantity >= quantity {
                 OrderState::Filled
             } else if filled_quantity > 0 {
@@ -152,7 +128,7 @@ pub struct BrokerOrderSnapshot {
     pub price: Option<Price>,
     /// Needed to confirm a trigger-only modify of a stop order whose reply was lost.
     pub trigger_price: Option<Price>,
-    pub status: KiteBrokerStatus,
+    pub status: BrokerOrderStatus,
     /// Broker-supplied rejection / cancellation status detail preserved for ORD-13.
     pub status_message: Option<String>,
     pub order_timestamp_utc: DateTime<Utc>,
@@ -173,7 +149,7 @@ pub enum ReconcileMatch {
 
 /// Runs the 3-Tier Kite `tag` Reconciliation Ladder against broker orders (ADR-10).
 ///
-/// Uses immutable `submitted_utc` (Blocker #7) so 30s escalation never shifts the Tier-3 search window.
+/// Uses immutable `submitted_utc` so 30s escalation never shifts the Tier-3 search window.
 pub fn reconcile_unknown_order(
     local: &Order,
     broker_orders: &[BrokerOrderSnapshot],
@@ -238,22 +214,22 @@ mod tests {
     #[test]
     fn maps_cancelled_and_rejected_with_partial_fills_without_losing_fills() {
         assert_eq!(
-            map_kite_status(&KiteBrokerStatus::Cancelled, 100, 40).state,
+            map_broker_status(&BrokerOrderStatus::Cancelled, 100, 40).state,
             OrderState::PartiallyCancelled
         );
         assert_eq!(
-            map_kite_status(&KiteBrokerStatus::Rejected, 100, 40).state,
+            map_broker_status(&BrokerOrderStatus::Rejected, 100, 40).state,
             OrderState::PartiallyCancelled
         );
         assert_eq!(
-            map_kite_status(&KiteBrokerStatus::Rejected, 100, 100).state,
+            map_broker_status(&BrokerOrderStatus::Rejected, 100, 100).state,
             OrderState::Filled
         );
         assert_eq!(
-            map_kite_status(&KiteBrokerStatus::Rejected, 100, 0).state,
+            map_broker_status(&BrokerOrderStatus::Rejected, 100, 0).state,
             OrderState::NotFilled
         );
-        let pend = map_kite_status(&KiteBrokerStatus::CancelPending, 100, 25);
+        let pend = map_broker_status(&BrokerOrderStatus::CancelPending, 100, 25);
         assert_eq!(pend.state, OrderState::PartiallyFilled);
         assert!(pend.in_flight.pending_cancel);
     }
@@ -298,7 +274,7 @@ mod tests {
     }
 
     #[test]
-    fn blocker_7_tier3_search_still_matches_after_30s_escalation() {
+    fn tier3_search_still_matches_after_30s_escalation() {
         let t0 = Utc::now();
         let mut local = Order::new_draft(
             "acc-1",
@@ -348,7 +324,7 @@ mod tests {
             filled_quantity: 0,
             trigger_price: None,
             price: Some(Price::from_str_exact("1500.00").unwrap()),
-            status: KiteBrokerStatus::Open,
+            status: BrokerOrderStatus::Open,
             status_message: None,
             order_timestamp_utc: t0 + Duration::seconds(1),
         };

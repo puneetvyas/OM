@@ -11,7 +11,7 @@
 [meta]
 covered_years = [2026, 2027]
 
-# Exchanges whose holiday dates for a given year are still pending official circular confirmation (`R6-2`).
+# Exchanges whose holiday dates for a given year are still pending official circular confirmation.
 # Pre-market checks warn whenever trading in a year with provisional exchange calendars.
 [[provisional_calendars]]
 exchange = "MCX"

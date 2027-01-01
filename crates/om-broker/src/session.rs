@@ -54,7 +54,7 @@ pub fn compute_next_ist_expiry(
 }
 
 /// Generates a random per-login OAuth `state` nonce for binding Zerodha's redirect callback
-/// via `redirect_params` (R3-M2).
+/// via `redirect_params`.
 pub fn generate_oauth_state() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
@@ -75,7 +75,7 @@ pub fn compute_kite_checksum(api_key: &str, request_token: &str, api_secret: &st
 }
 
 /// Atomic Keychain session bundle: stores token, `user_id`, expiry, and `signed_out_elsewhere`
-/// in ONE Keychain entry so partial write mismatches and restart state loss cannot occur (SF-S1, SF-S5).
+/// in ONE Keychain entry so partial write mismatches and restart state loss cannot occur.
 #[derive(Clone, Serialize, Deserialize)]
 struct PersistedSessionBundle {
     pub access_token: String,
@@ -87,8 +87,8 @@ struct PersistedSessionBundle {
 }
 
 /// Manages Kite Connect OAuth login URLs, token exchange, OS Keychain secret isolation (`SEC-1`),
-/// dedicated pinned `user_id` persistence (survives `clear_session`, fails closed on read errors — R2-INC1),
-/// in-memory + persisted `signed_out_elsewhere` latch (R2-INC2), late-403 token comparison (R2-SF2),
+/// dedicated pinned `user_id` persistence (survives `clear_session`, fails closed on read errors),
+/// in-memory + persisted `signed_out_elsewhere` latch, late-403 token comparison,
 /// and continuous `ACC-2` session state tracking.
 pub struct KiteSessionManager<'a> {
     account_id: String,
@@ -97,7 +97,7 @@ pub struct KiteSessionManager<'a> {
     expiry_ist_time: NaiveTime,
     expiring_soon_window: Duration,
     expected_user_id: Option<String>,
-    /// In-memory latch ensuring a failed Keychain write on `TokenException` still halts the session (R2-INC2).
+    /// In-memory latch ensuring a failed Keychain write on `TokenException` still halts the session.
     signed_out_in_memory: bool,
     secret_store: &'a dyn SecretStore,
 }
@@ -142,7 +142,7 @@ impl<'a> KiteSessionManager<'a> {
     }
 
     /// Pins this OM account to a specific Zerodha `user_id` so a different family/broker user
-    /// can never silently sign into the wrong account (SF-S3, R2-INC1).
+    /// can never silently sign into the wrong account.
     pub fn with_expected_user_id(mut self, user_id: impl Into<String>) -> Self {
         let uid = user_id.into().trim().to_string();
         self.expected_user_id = (!uid.is_empty()).then_some(uid);
@@ -169,7 +169,7 @@ impl<'a> KiteSessionManager<'a> {
         format!("om:{}:kite_session", self.account_id)
     }
 
-    /// Dedicated Keychain key for the pinned Zerodha `user_id` — survives `clear_session()` (R2-INC1).
+    /// Dedicated Keychain key for the pinned Zerodha `user_id` — survives `clear_session()`.
     fn key_pinned_user_id(&self) -> String {
         format!("om:{}:kite_pinned_user_id", self.account_id)
     }
@@ -240,7 +240,7 @@ impl<'a> KiteSessionManager<'a> {
 
     /// Builds the official Zerodha browser login URL with an OAuth `state` nonce carried via
     /// Kite Connect v3's `redirect_params` so the loopback callback can verify it belongs to
-    /// this login attempt (R3-M2).
+    /// this login attempt.
     pub fn build_login_url_with_state(&self, state: &str) -> Result<String, BrokerError> {
         let trimmed = state.trim();
         if trimmed.is_empty()
@@ -258,7 +258,7 @@ impl<'a> KiteSessionManager<'a> {
 
     /// Exchanges a one-time OAuth `request_token` from Zerodha's redirect callback for a daily
     /// `access_token` (`POST /session/token`), strictly enforces dedicated `user_id` pinning
-    /// (failing closed on Keychain read errors — R2-INC1), persists atomically to Keychain,
+    /// (failing closed on Keychain read errors), persists atomically to Keychain,
     /// and returns `SessionInfo`.
     pub fn exchange_request_token(
         &mut self,
@@ -283,7 +283,7 @@ impl<'a> KiteSessionManager<'a> {
                 BrokerError::SessionExpired("Kite API secret missing in Keychain".into())
             })?;
 
-        // R2-INC1: Read pinned user_id BEFORE network call; fail closed if Keychain read errors!
+        // Read pinned user_id BEFORE network call; fail closed if Keychain read errors!
         let stored_pinned_uid = self
             .get_optional_secret(&self.key_pinned_user_id())?
             .map(|s| s.expose_secret().trim().to_string())
@@ -309,7 +309,7 @@ impl<'a> KiteSessionManager<'a> {
             .execute(&req)
             .map_err(|e| BrokerError::Connectivity(e.to_string()))?;
 
-        // SF-S4: 5xx / 408 / 429 during login is a network/service error, NOT SessionExpired!
+        // 5xx / 408 / 429 during login is a network/service error, NOT SessionExpired!
         if resp.status >= 500 || resp.status == 408 {
             return Err(BrokerError::Connectivity(format!(
                 "Kite /session/token returned HTTP {}",
@@ -354,7 +354,7 @@ impl<'a> KiteSessionManager<'a> {
             })?
             .to_string();
 
-        // R2-INC1: Enforce both configured expected_user_id AND stored dedicated pinned user_id!
+        // Enforce both configured expected_user_id AND stored dedicated pinned user_id!
         if let Some(ref exp) = self.expected_user_id {
             if exp != &user_id {
                 return Err(BrokerError::SessionExpired(format!(
@@ -414,8 +414,8 @@ impl<'a> KiteSessionManager<'a> {
     }
 
     /// Marks the session `SignedOutElsewhere` ONLY if `failed_token` matches the currently active
-    /// token (so a late 403 for an older token never kills a fresh re-login, R2-SF2).
-    /// Always sets the in-memory flag FIRST so even a failed Keychain write halts the session (R2-INC2).
+    /// token (so a late 403 for an older token never kills a fresh re-login).
+    /// Always sets the in-memory flag FIRST so even a failed Keychain write halts the session.
     pub fn mark_signed_out_elsewhere_for_token(
         &mut self,
         failed_token: &str,
@@ -453,7 +453,7 @@ impl<'a> KiteSessionManager<'a> {
     }
 
     /// Clears the daily session bundle from Keychain while PRESERVING `api_key`, `api_secret`,
-    /// and the dedicated pinned `user_id` (`kite_pinned_user_id`, R2-INC1).
+    /// and the dedicated pinned `user_id` (`kite_pinned_user_id`).
     /// Only clears `signed_out_in_memory` AFTER Keychain deletion succeeds so a failed delete
     /// can never unmask a stale session bundle as `SignedIn`.
     pub fn clear_session(&mut self) -> Result<(), BrokerError> {
@@ -607,7 +607,7 @@ mod tests {
     #[test]
     fn oauth_session_persists_signed_out_pins_user_id_and_maps_503_to_connectivity() {
         let store = InMemorySecretStore::default();
-        let mut mgr = KiteSessionManager::new("puneet-main", TradingMode::Paper, "06:00", &store)
+        let mut mgr = KiteSessionManager::new("test-account", TradingMode::Paper, "06:00", &store)
             .unwrap()
             .with_expected_user_id("AB1234");
         mgr.store_app_credentials(
@@ -672,7 +672,7 @@ mod tests {
 
         mgr.mark_signed_out_elsewhere().unwrap();
         let restarted =
-            KiteSessionManager::new("puneet-main", TradingMode::Paper, "06:00", &store).unwrap();
+            KiteSessionManager::new("test-account", TradingMode::Paper, "06:00", &store).unwrap();
         assert_eq!(
             restarted.session_info(login_time).state,
             SessionState::SignedOutElsewhere

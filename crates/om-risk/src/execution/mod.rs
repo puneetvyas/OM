@@ -154,16 +154,7 @@ impl<'a> AccountExecutionContext<'a> {
         let kind = adapter.kind();
         let session = adapter.session_info(now_utc);
 
-        let kind_matches = match mode {
-            TradingMode::Paper => kind == BrokerAdapterKind::Paper,
-            TradingMode::Live => {
-                matches!(
-                    kind,
-                    BrokerAdapterKind::KiteConnect | BrokerAdapterKind::KiteCli
-                )
-            }
-        };
-        if !kind_matches || session.mode != mode {
+        if kind.trading_mode() != mode || session.mode != mode {
             return Err(ExecutionError::ModeAdapterMismatch {
                 mode,
                 adapter_kind: kind,

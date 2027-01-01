@@ -855,7 +855,7 @@
       </div>
       <nav class="trail" aria-label="Current phase links">
         <a href="#phases">Jump to individual phases</a>
-        <a href="#references">All 165 requirements &amp; decisions</a>
+        <a href="#references">All 167 requirements &amp; decisions</a>
         <a href="https://github.com/puneetvyas/OM/blob/main/docs/IMPLEMENTATION-STATUS.md">Implementation status ↗</a>
         <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md">Full decision log ↗</a>
       </nav>
@@ -863,13 +863,13 @@
       <div class="kpi-strip">
         <div class="kpi-card">
           <div class="kpi-label">Active Rust Crates</div>
-          <div class="kpi-value">7 + DuckDB</div>
-          <div class="kpi-note"><code>om-domain</code>, <code>om-storage</code>, <code>om-broker</code>, <code>om-risk</code>, <code>om-core</code>, <code>tt</code>, <code>om-market-history</code> (+ optional DuckDB)</div>
+          <div class="kpi-value">8 + DuckDB</div>
+          <div class="kpi-note"><code>om-domain</code>, <code>om-storage</code>, <code>om-broker</code>, <code>om-risk</code>, <code>om-ipc</code>, <code>om-core</code>, <code>tt</code>, <code>om-market-history</code> (+ optional DuckDB)</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Settled Decisions</div>
-          <div class="kpi-value">33 Total</div>
-          <div class="kpi-note">6 Owner Decisions (<code>OD-1..6</code>) + 27 Architecture Decisions (<code>ADR-01..27</code>)</div>
+          <div class="kpi-value">35 Total</div>
+          <div class="kpi-note">6 Owner Decisions (<code>OD-1..6</code>) + 29 Architecture Decisions (<code>ADR-01..29</code>)</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Review &amp; Audit Rigour</div>
@@ -877,9 +877,9 @@
           <div class="kpi-note">Phase 1A (8) · 1B (8) · 1C (6) · 1D (3), all logged with regression tests</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">Verified Latency &amp; Tests</div>
-          <div class="kpi-value">40.02 ms p99</div>
-          <div class="kpi-note">182 default + 2 DuckDB tests passing; Halt 50 orders in 25.92 ms</div>
+          <div class="kpi-label">Measured Latency</div>
+          <div class="kpi-value">≤ 22 ms p99</div>
+          <div class="kpi-note">Confirmation to broker call, release build, idle machine. Halt of 50 orders in 14–21 ms. CI reports test counts</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">Execution Mode</div>
@@ -947,13 +947,13 @@
                 </td>
               </tr>
               <tr>
-                <td><a href="#phase-1d"><strong>+ Phase 1D</strong></a><br><code>phase-1d</code></td>
+                <td><a href="#phase-1d"><strong>+ Phase 1D</strong></a><br><code>main</code>, untagged</td>
                 <td><span class="tag tag-blue">Built · 3 rounds</span></td>
-                <td><code>om-core</code>, <code>tt</code><br><code>om-market-history</code><br><code>om-market-history-duckdb</code></td>
+                <td><code>om-core</code>, <code>om-ipc</code>, <code>tt</code><br><code>om-market-history</code><br><code>om-market-history-duckdb</code></td>
                 <td>Runnable headless daemon (one owner thread per account, Halt-priority mailbox, exclusive home lock, <code>0600</code> Unix socket IPC), WS-buffer-first &amp; book-verified reconciliation, live Kite WS driver, preview-first <code>tt</code> CLI (<code>--json</code>, exit codes <code>0, 2–7</code>), decoupled off-path tick/candle history + optional DuckDB/Parquet store.</td>
                 <td>
                   <div class="dec-pill-row">
-                    <a href="#ref-ADR-09">ADR-09</a><a href="#ref-ADR-13">ADR-13</a><a href="#ref-ADR-23">ADR-23</a><a href="#ref-ADR-24">ADR-24</a><a href="#ref-ADR-25">ADR-25</a><a href="#ref-ADR-26">ADR-26</a><a href="#ref-ADR-27">ADR-27</a>
+                    <a href="#ref-ADR-09">ADR-09</a><a href="#ref-ADR-13">ADR-13</a><a href="#ref-ADR-23">ADR-23</a><a href="#ref-ADR-24">ADR-24</a><a href="#ref-ADR-25">ADR-25</a><a href="#ref-ADR-26">ADR-26</a><a href="#ref-ADR-27">ADR-27</a><a href="#ref-ADR-28">ADR-28</a><a href="#ref-ADR-29">ADR-29</a>
                   </div>
                 </td>
               </tr>
@@ -962,9 +962,9 @@
               <tr>
                 <td><strong>= Current Phase</strong></td>
                 <td><span class="tag tag-blue">Combined System</span></td>
-                <td><strong>All 7 active crates + optional DuckDB</strong></td>
+                <td><strong>Every crate above</strong></td>
                 <td><strong>Complete runnable paper-trading core &amp; CLI:</strong> write-before-send SQLite ledger, HMAC audit chain, fail-closed Risk Gate, exit-first rate limiter, crash recovery, Halt/Flatten, reconciliation, live/seeded quotes, off-path history, and deterministic <code>tt</code> CLI.</td>
-                <td><strong>OD-1..6 + ADR-01..27 (All 33 decisions active)</strong></td>
+                <td><strong>OD-1..6 + ADR-01..29 (all active)</strong></td>
               </tr>
             </tfoot>
           </table>
@@ -1873,7 +1873,7 @@
           <h3 style="margin: 0 0 12px; font-size: 16px;">Current &amp; Planned Repository Tree</h3>
           <div class="tree"><span class="dir">OM/</span>
 ├── Cargo.toml                 <span class="cmt"># Rust workspace root</span>
-├── <span class="dir">docs/</span>                      <span class="cmt"># DESIGN, DECISIONS, EXECUTION-INVARIANTS, RECOVERY-MATRIX, reviews/</span>
+├── <span class="dir">docs/</span>                      <span class="cmt"># DESIGN, DECISIONS, EXECUTION-INVARIANTS, RECOVERY-MATRIX, history/</span>
 ├── <span class="dir">config/</span>
 │   ├── defaults.toml          <span class="cmt"># Zerodha limits &amp; risk defaults (300s margin freshness)</span>
 │   ├── charges.toml           <span class="cmt"># Versioned April 2026 Indian statutory charges</span>
@@ -1885,7 +1885,8 @@
 │   ├── <span class="dir">om-risk/</span>               <span class="cmt"># [1C ✅] gate/, execution/, controls/, paper/, rate queue</span>
 │   ├── <span class="dir">om-market-history/</span>     <span class="cmt"># [1D] Ticks &amp; candles contract (+ optional DuckDB crate)</span>
 │   ├── <span class="dir">om-market-history-duckdb/</span> <span class="cmt"># [1D] Optional DuckDB and Parquet export</span>
-│   ├── <span class="dir">om-core/</span>               <span class="cmt"># [1D] actor/, reconciler/, market_data/, daemon/, IPC</span>
+│   ├── <span class="dir">om-ipc/</span>                <span class="cmt"># [1D] Messages shared by the service and its clients</span>
+│   ├── <span class="dir">om-core/</span>               <span class="cmt"># [1D] actor/, reconciler/, market_data/, daemon/, server</span>
 │   └── <span class="dir">tt/</span>                    <span class="cmt"># [1D] Companion CLI client</span>
 ├── <span class="dir">desktop/</span>                   <span class="cmt"># [1E] Tauri v2 + React/TypeScript UI</span>
 └── <span class="dir">strategies/</span>                <span class="cmt"># [R3] Python strategy SDK &amp; backtests</span></div>
@@ -1930,7 +1931,7 @@
         <div>
           <div class="sec-kicker">06 · Delivery Plan &amp; Decisions per Phase</div>
           <h2 class="sec-title">Phases &amp; Architecture Decisions</h2>
-          <p class="sec-sub">Every release stage (R1–R4) and R1 build phase with its deliverables, requirements, and the exact Owner Decisions (<code>OD-1..6</code>) and ADRs (<code>ADR-01..27</code>) settled in that phase. See <a href="#current-phase">Current Phase</a> for the cumulative addition of everything built so far.</p>
+          <p class="sec-sub">Every release stage (R1–R4) and R1 build phase with its deliverables, requirements, and the exact Owner Decisions (<code>OD-1..6</code>) and ADRs (<code>ADR-01..29</code>) settled in that phase. See <a href="#current-phase">Current Phase</a> for the cumulative addition of everything built so far.</p>
         </div>
       </div>
       <nav class="trail" aria-label="phase references">
@@ -2055,7 +2056,7 @@
           <div class="phase-head"><span class="phase-code">PHASE 1D · 🔎 BUILT (CURRENT)</span><span class="chip">Daemon + CLI · 3 Reviews</span></div>
           <div class="phase-title"><code>om-core</code> Service, Reconciliation, History &amp; <code>tt</code> CLI</div>
           <div class="phase-desc">Runnable daemon with one owner thread per account, Halt-first mailbox, startup/reconnect/periodic reconciliation, live Kite WS driver, <code>0600</code> Unix socket IPC, preview-first <code>tt</code> CLI, and decoupled off-path market history (in-memory + optional DuckDB/Parquet).</div>
-          <div class="chip-row"><span class="chip">CLI-1..8</span><span class="chip">POS-1</span><span class="chip">POS-5..6</span></div>
+          <div class="chip-row"><span class="chip">CLI-1..8</span><span class="chip">POS-1</span><span class="chip">POS-6</span></div>
           <div class="phase-decisions">
             <div class="phase-dec-label">Decisions in Phase 1D</div>
             <ul class="phase-dec-list">
@@ -2066,6 +2067,8 @@
               <li><a href="#ref-ADR-25">ADR-25</a> — Position check over the broker's own intraday period, confirmed across two readings.</li>
               <li><a href="#ref-ADR-26">ADR-26</a> — <code>BrokerAdapter</code> trait as the sole broker surface (unknown margin/size fails closed).</li>
               <li><a href="#ref-ADR-27">ADR-27</a> — Market history stores only observed ticks/candles (<code>is_complete</code> flags gaps).</li>
+              <li><a href="#ref-ADR-28">ADR-28</a> — Clients depend on the messages (<code>om-ipc</code>), not on the service; Kite's wording stops at the adapter.</li>
+              <li><a href="#ref-ADR-29">ADR-29</a> — Demo mode (<code>OM_DEMO=1</code>) is kept apart from real data.</li>
             </ul>
           </div>
         </div>
@@ -2074,7 +2077,7 @@
           <div class="phase-head"><span class="phase-code">PHASE 1E · PLANNED</span><span class="chip">Desktop UI</span></div>
           <div class="phase-title">Tauri v2 + TypeScript Multi-Monitor Terminal</div>
           <div class="phase-desc">Dockable layouts, colour-linked panels, command palette, watchlists, 5-level depth, charts with 40+ indicators, alerts, and system health view talking exclusively to <code>om-core</code> IPC with zero credentials in the UI.</div>
-          <div class="chip-row"><span class="chip">WSP-1..6</span><span class="chip">CHT-1..3</span><span class="chip">ALT-1..2</span></div>
+          <div class="chip-row"><span class="chip">WSP-1..6</span><span class="chip">CHT-1..3</span><span class="chip">POS-5</span><span class="chip">ALT-1..2</span></div>
           <div class="phase-decisions">
             <div class="phase-dec-label">Governing Decisions</div>
             <ul class="phase-dec-list">
@@ -2105,16 +2108,16 @@
         <div>
           <div class="sec-kicker">07 · Complete Traceability Register</div>
           <h2 class="sec-title">Requirements and decisions</h2>
-          <p class="guide">Search and filter all 138 requirements &amp; acceptance scenarios plus 27 architecture decisions in one table. Select an ID anywhere in the blueprint to jump directly to its row here.</p>
+          <p class="guide">Search and filter all 138 requirements &amp; acceptance scenarios plus 29 architecture decisions in one table. Select an ID anywhere in the blueprint to jump directly to its row here.</p>
         </div>
       </div>
 
       <nav class="trail" aria-label="Reference sources"><a href="https://github.com/puneetvyas/OM/blob/main/docs/spec/functional-specification.md#functional-requirements">Full specification ↗</a><a href="https://github.com/puneetvyas/OM/blob/main/docs/DESIGN.md#2-system-architecture">Technical design ↗</a><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md">Decisions ↗</a><a href="https://github.com/puneetvyas/OM/blob/main/README.md">README ↗</a></nav>
       <div class="pill-bar" id="refFilters" style="margin-bottom:12px">
-        <button class="pill active" type="button" data-ref-kind="all">All (165)</button>
-        <button class="pill" type="button" data-ref-kind="requirement">Requirements (126)</button>
-        <button class="pill" type="button" data-ref-kind="acceptance">Acceptance (12)</button>
-        <button class="pill" type="button" data-ref-kind="adr">Decisions / ADRs (27)</button>
+        <button class="pill active" type="button" data-ref-kind="all">All</button>
+        <button class="pill" type="button" data-ref-kind="requirement">Requirements</button>
+        <button class="pill" type="button" data-ref-kind="acceptance">Acceptance</button>
+        <button class="pill" type="button" data-ref-kind="adr">Decisions / ADRs</button>
       </div>
       <div class="searchbar">
         <input id="lookup" type="search" placeholder="Search by ID, phase, category or text, e.g. ADR-24, ACT-1, Phase 1C, partial fill" aria-label="Filter requirements and decisions">
@@ -2289,7 +2292,7 @@
 <tr id="ref-ADR-14" data-kind="adr"><td><a href="#ref-ADR-14">ADR-14</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1A</span></td><td><strong>Keychain-Backed HMAC-SHA256 Audit Chain + Signed External Anchor (SEC-7, Phase 1A).</strong> — Unkeyed SHA-256 lets any process with DB write access rewrite or truncate the tail. Keying entries with HMAC-SHA256 and writing a signed, sync_all()-flushed anchor outside SQLite (~/.om/audit.anchor) catches tampering, binary corruption, dropped tables, and tail deletion while separating transient SQLite/IO faults from true integrity failures that latch trading halted.</td></tr>
 <tr id="ref-ADR-15" data-kind="adr"><td><a href="#ref-ADR-15">ADR-15</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1B</span></td><td><strong>Hardened /usr/bin/curl HTTPS Transport, RFC 4330 SNTP &amp; OAuth state Binding (Phase 1B).</strong> — Invoking /usr/bin/curl -q --config - with globoff, compressed, retry = 0, and stdin-only headers/bodies avoids external TLS crate bloat while preventing ~/.curlrc retries, URL range expansion ([1001-1003]), and ps secret leaks. SNTP measures delay-compensated offset_ms + RTT + freshness (&lt;= 5 min), and OAuth binds callbacks via Kite&#x27;s redirect_params=state%3D....</td></tr>
 <tr id="ref-ADR-16" data-kind="adr"><td><a href="#ref-ADR-16">ADR-16</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1B</span></td><td><strong>Dual-Clock Market Freshness &amp; Provisional Calendar Semantics (Phase 1B).</strong> — Requiring both monotonic Instant and wall-clock UTC to agree in StalenessTracker (freshness, is_stale, stale_tokens, is_feed_healthy) guards against both macOS sleep (where Instant pauses) and backward wall-clock steps. Missing/uncovered/provisional calendars and upcoming unconfirmed sessions (1..=14 days) emit pre-market Warn; an unconfirmed special session today triggers Warn in Paper and HaltAutomation in Live (premarket.rs). In kite_ws.rs, listed provisional holidays/special sessions return UncertainProvisional (UncertainMarketHours, is_stale = true) while regular weekdays on provisional calendars return Open/Closed so tick age decides.</td></tr>
-<tr id="ref-ADR-17" data-kind="adr"><td><a href="#ref-ADR-17">ADR-17</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1B</span></td><td><strong>Account-Bound kite CLI Identity &amp; Offline Binary Contract Tests (Phase 1B).</strong> — KiteCliAdapter verifies expected_user_id via kite --json user profile before all account-scoped reads (Paper &amp; Live) and live mutations (avoiding extra profile calls on market quotes) and ships an automated offline dry-run contract test directly against the installed kite binary (--order-id, --market-protection, --validity), gated via OM_REQUIRE_KITE_CLI=1 as a required release verification command (pending checked-in CI pipeline setup).</td></tr>
+<tr id="ref-ADR-17" data-kind="adr"><td><a href="#ref-ADR-17">ADR-17</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1B</span></td><td><strong>Account-Bound kite CLI Identity &amp; Offline Binary Contract Tests (Phase 1B).</strong> — KiteCliAdapter verifies expected_user_id via kite --json user profile before all account-scoped reads (Paper &amp; Live) and live mutations (avoiding extra profile calls on market quotes) and ships an automated offline dry-run contract test directly against the installed kite binary (--order-id, --market-protection, --validity). It runs on request, and before a release, because CI machines do not have the tool: cargo test -p om-broker -- --ignored kite_cli_contract.</td></tr>
 <tr id="ref-ADR-18" data-kind="adr"><td><a href="#ref-ADR-18">ADR-18</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1B</span></td><td><strong>Strict broker_order_id Validation on Requests &amp; Acknowledgements (Phase 1B).</strong> — Rejecting non-alphanumeric broker_order_id values on requests blocks path traversal and URL globbing; routing missing, malformed, or mismatched modify/cancel acknowledgement IDs to BrokerError::AmbiguousNetwork (exit 7) guarantees safe tag-based reconciliation instead of miscorrelated orders.</td></tr>
 <tr id="ref-ADR-19" data-kind="adr"><td><a href="#ref-ADR-19">ADR-19</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1C</span></td><td><strong>Synchronous Fail-Closed Risk Gate, Crate-Private Approval, Mixed Limit Rollover &amp; RSK-11 IST Hours (Phase 1C).</strong> — RiskGate (crates/om-risk/src/gate/) runs an ordered list of single-responsibility rule functions with typed RuleId outcomes in exact Decimal arithmetic. RiskGate::evaluate is public and pure; the approval it can lead to (ApprovedOrder) is private to om-risk, so only AccountExecutor can act on one. The evaluated request is saved with every decision, which lets a draft be confirmed and an unsent order be recovered from exactly what was judged. Missing config, non-positive BOD capital, stale margin snapshots (max_margin_snapshot_age_secs = 300, P1-2), missing LTP (for entries/auto), or invalid contract_multiplier fail closed to Block. is_strictly_risk_reducing (INT-7) counts open positions plus CNC delivery holdings minus ALL working same-side orders (no caller-supplied replacing_order_ids escape hatch — resting stops must be confirmed cancelled before overlapping full exits, P0-E). StopLossLimit validates RSK-2 around trigger_price, and confirmed manual/Flatten BoundedLimit exits pass RSK-2/RSK-10 when LTP is missing or stale. Emergency OrderRole::Flatten closes are exempt from RSK-11 (restricted_symbols, restricted_products, minute-resolution IST restricted_hours). RiskConfigManager splits mixed updates field-by-field (OmConfig::split_risk_change), persists active + baseline_default + pending state in SQLite risk_config_state (Migration 003), and merges any newly tightened defaults.toml limits immediately on reload (OmConfig::apply_tightened_defaults) without clobbering approved next-day loosenings.</td></tr>
 <tr id="ref-ADR-20" data-kind="adr"><td><a href="#ref-ADR-20">ADR-20</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1C</span></td><td><strong>One Execution Owner per Account, One Immutable Admitted Order, Full Re-Check Before Sending (Phase 1C, revised in Rounds 4 and 5).</strong> — AccountExecutor (crates/om-risk/src/execution/) owns the broker handle and the rate queue for one (account, mode); both are private. Commands name existing orders by ID and the executor loads them from the ledger. submit() runs the gate, saves RiskCheck and its decision in one transaction, and queues an AdmittedOrder, which binds the approval to the saved order and is the only source of a live placement request. dispatch_ready() checks each order against its ledger row and runs the full Risk Gate again with current limits and real elapsed time, then saves Submitting, calls the broker and records the answer. It returns a DispatchBatch with every event and any interruption. Round 5: approval also fixes AdmissionConstraints (time, expiry, must reduce risk), saved with the first decision; one check_eligible applies them and the gate at dispatch and at restart, and the executor refuses orders until recovery succeeds. That refusal is a run-time check, because a type that exists only after recovery would leave nothing to Halt with if recovery failed. Alternative rejected: a policy version number checked at dispatch. It would catch changed limits but not changed positions, margin or prices; a second evaluation covers all of them for about 0.12 ms. Ambiguous modifies keep the larger reservation until reconcile_replace. Modifies need a free rate slot; cancels never wait but are counted. Queue: 8/s and 400/min on monotonic time, 256 entries and a separate lane of 128 exits. Rules: EXECUTION-INVARIANTS.md. Release latency: confirmation to broker entry 8–15 ms median, 16–19 ms p99.</td></tr>
@@ -2300,6 +2303,8 @@
 <tr id="ref-ADR-25" data-kind="adr"><td><a href="#ref-ADR-25">ADR-25</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1D</span></td><td><strong>Position Check Over the Broker&#x27;s Own Period, Confirmed Twice (Phase 1D Round 2).</strong> — Kite reports today&#x27;s trades and intraday quantities, so the ledger is totalled from midnight IST, or from the oldest trade the broker still lists, and compared with quantity - overnight_quantity. Trades and positions are separate reads, so a fill in between looks like a difference; only the same difference in two readings halts. Resuming accepts the exact difference shown, and a changed one halts again. Last known positions survive a failed read for Halt and the loss limit, but new orders need a fresh read.</td></tr>
 <tr id="ref-ADR-26" data-kind="adr"><td><a href="#ref-ADR-26">ADR-26</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1D</span></td><td><strong>The Broker Trait Is the Only Broker Surface (Phase 1D Round 2).</strong> — BrokerAdapter also reports execution updates, margin estimates and degraded operation, with defaults for adapters that have none. om-core never names a concrete adapter outside daemon/. An unknown margin, contract size or instrument is an absent value that leads to a refusal, never a default number.</td></tr>
 <tr id="ref-ADR-27" data-kind="adr"><td><a href="#ref-ADR-27">ADR-27</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1D</span></td><td><strong>Market History Holds Only What Was Observed (Phase 1D Round 2).</strong> — Simulated prices reach quotes and the Paper Engine but not the store. A candle that started late or spans a disconnection is saved with is_complete = false. Volume is the change in the exchange&#x27;s daily total. Backtests can then exclude doubtful bars instead of trusting them.</td></tr>
+<tr id="ref-ADR-28" data-kind="adr"><td><a href="#ref-ADR-28">ADR-28</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1D</span></td><td><strong>Clients Depend on the Messages, Not on the Service; Broker Wording Stops at the Adapter (Phase 1D).</strong> — om-ipc holds the requests, replies and socket location. tt used to depend on om-core, so a client compiled the whole service, could call it directly, and could not be built or changed alone. The same reasoning applies at the other end: order statuses above om-broker are BrokerOrderStatus, and only the adapter reads Kite&#x27;s words. A status OM does not know is kept as Other and never treated as final. Alternative rejected: keeping the messages in om-domain. Domain rules should not change when a client needs another field.</td></tr>
+<tr id="ref-ADR-29" data-kind="adr"><td><a href="#ref-ADR-29">ADR-29</a></td><td><span class="tag tag-purple">ADR</span><span class="ref-cat">Architecture decision</span></td><td><span class="chip">Phase 1D</span></td><td><strong>Demo Mode Is Separate From Real Data (Phase 1D).</strong> — A newcomer needs to see OM work without an account, a 10,000-row download or a Keychain prompt. OM_DEMO=1 supplies sample instruments and invented prices. It uses its own folder and refuses OM_HOME, because its audit key is published in the source and a real ledger must never be signed with it. It also refuses every socket but its own, from OM_SOCKET or --socket, so that a demo Flatten cannot reach the real account. It ignores the Kite API key. Alternative rejected: relaxing the checks on the instrument list for small files. Those checks protect real trading from a truncated download.</td></tr>
 <!-- END generated references -->
             </tbody>
           </table>
@@ -2422,7 +2427,7 @@
         bullets: [
           'Never prompts for or stores Zerodha login passwords or 2FA codes (ACC-1).',
           'Tracks daily ~06:00 IST token expiry and gates strategies until morning sign-in completes.',
-          'Pairs with idle trading lock and OS biometric unlock (SEC-2).'
+          '[Planned] Lock trading after an idle time and unlock with the device (SEC-2).'
         ],
         chips: ['ACC-1..2', 'SEC-1..2', 'CLI-7', 'ACT-8']
       },
@@ -2454,7 +2459,7 @@
         title: 'Kite CLI Adapter (Manual Only)',
         summary: 'Optional secondary adapter wrapping Zerodha’s official kite --json CLI for account reads, diagnostics, and user-confirmed manual fallback when Kite Connect is unavailable.',
         bullets: [
-          '[Planned] Runtime kite CLI version check against compatibility matrix (dry-run contract verified via OM_REQUIRE_KITE_CLI=1).',
+          '[Planned] Runtime kite CLI version check against compatibility matrix (a dry-run contract test runs on request).',
           'Reuses the single active Kite CLI session; never reads its credential files.',
           'Manual fallback orders still pass the Risk Gate and log into SQLite.',
           'Hard-blocked for strategies, schedules, and alert rules (ACT-12).'
@@ -2695,6 +2700,9 @@
       document.getElementById('found').textContent = count + ' of ' + records.length;
     }
     document.querySelectorAll('#refFilters .pill').forEach(btn => {
+      const kind = btn.dataset.refKind;
+      const total = records.filter(row => kind === 'all' || row.dataset.kind === kind).length;
+      btn.textContent += ' (' + total + ')';
       btn.addEventListener('click', () => {
         document.querySelectorAll('#refFilters .pill').forEach(b => b.classList.remove('active'));
         btn.classList.add('active');

@@ -154,7 +154,7 @@ pub fn is_product_valid_for_exchange(exchange: Exchange, product: Product) -> bo
 
 /// Checks whether `req` strictly reduces an existing position or CNC delivery holding on
 /// `(exchange, tradingsymbol, product)` without any possibility of flipping/reversing when combined
-/// with other working orders on the same side (`INT-7`, #8, #10c).
+/// with other working orders on the same side (`INT-7`).
 pub fn compute_strictly_risk_reducing(
     req: &RiskEvaluationRequest,
     portfolio: &RiskPortfolioSnapshot,
@@ -191,7 +191,7 @@ pub fn compute_strictly_risk_reducing(
 
     let effective_net = pos_net.saturating_add(holding_long);
 
-    // P0-E / #5: Never exclude working orders on caller say-so — only exclude `req.internal_id`
+    // Never exclude working orders on caller say-so — only exclude `req.internal_id`
     // itself (for in-place ModifyOrder). Conflicting stops MUST be confirmed terminal before a
     // full exit qualifies as strictly risk-reducing (`INT-7`).
     let other_working_same_side: u64 = portfolio
@@ -449,9 +449,9 @@ pub(crate) fn eval_rsk1_order_size(ctx: &EvalContext<'_>) -> RuleOutcome {
 
 /// `RSK-2`: Limit price band (3% equity / 20% options).
 /// - For `StopLossLimit` orders, compares limit `price` against `trigger_price` so protective stops
-///   placed >3% away from current LTP pass while fat-finger limit gaps are still caught (#10a).
+///   placed >3% away from current LTP pass while fat-finger limit gaps are still caught.
 /// - When `last_price` is missing, a **manual** `Limit` strictly risk-reducing exit with explicit
-///   confirmation + note passes as `PassWithOverride` (#10b); new entries & automated orders fail closed.
+///   confirmation + note passes as `PassWithOverride`; new entries & automated orders fail closed.
 pub(crate) fn eval_rsk2_limit_band(ctx: &EvalContext<'_>) -> RuleOutcome {
     if !matches!(
         ctx.req.order_type,
@@ -470,7 +470,7 @@ pub(crate) fn eval_rsk2_limit_band(ctx: &EvalContext<'_>) -> RuleOutcome {
         ctx.config.risk.max_limit_band_equity_pct
     };
 
-    // For StopLossLimit, validate limit price distance from trigger_price (#10a).
+    // For StopLossLimit, validate limit price distance from trigger_price.
     let (anchor_label, anchor_price) = if ctx.req.order_type == OrderType::StopLossLimit {
         ("trigger_price", ctx.req.trigger_price)
     } else {
@@ -530,7 +530,7 @@ pub(crate) fn eval_rsk2_limit_band(ctx: &EvalContext<'_>) -> RuleOutcome {
     }
 }
 
-/// `RSK-3`: Risk to stop per trade (`<= 1%` BOD capital), scaled by `contract_multiplier` (#14).
+/// `RSK-3`: Risk to stop per trade (`<= 1%` BOD capital), scaled by `contract_multiplier`.
 pub(crate) fn eval_rsk3_risk_to_stop(ctx: &EvalContext<'_>) -> RuleOutcome {
     if ctx.is_strictly_risk_reducing {
         return RuleOutcome {
@@ -665,7 +665,7 @@ pub(crate) fn eval_rsk4_daily_loss(ctx: &EvalContext<'_>) -> (RuleOutcome, bool)
     }
 }
 
-/// `MARGIN-FRESH` (`P1-2`) + `RSK-5`: validates margin snapshot freshness AND post-order utilisation <= 80%.
+/// `MARGIN-FRESH` + `RSK-5`: validates margin snapshot freshness AND post-order utilisation <= 80%.
 pub(crate) fn eval_rsk5_margin_utilisation(ctx: &EvalContext<'_>, out: &mut Vec<RuleOutcome>) {
     if ctx.is_strictly_risk_reducing {
         out.push(RuleOutcome {
@@ -698,7 +698,7 @@ pub(crate) fn eval_rsk5_margin_utilisation(ctx: &EvalContext<'_>, out: &mut Vec<
         return;
     };
 
-    // P1-2: Reject stale or future-dated margin snapshots fail-closed!
+    // Reject stale or future-dated margin snapshots fail-closed!
     let age = ctx.req.now_utc.signed_duration_since(margins.fetched_utc);
     let max_age = Duration::seconds(ctx.config.risk.max_margin_snapshot_age_secs as i64);
     if age > max_age || age < Duration::seconds(-5) {
@@ -706,7 +706,7 @@ pub(crate) fn eval_rsk5_margin_utilisation(ctx: &EvalContext<'_>, out: &mut Vec<
             rule_id: RuleId::MarginFresh,
             status: RuleStatus::Block,
             detail: format!(
-                "margin snapshot age {}s outside allowed [-5s, {}s] (fail-closed, P1-2)",
+                "margin snapshot age {}s outside allowed [-5s, {}s] (fail-closed)",
                 age.num_seconds(),
                 ctx.config.risk.max_margin_snapshot_age_secs
             ),

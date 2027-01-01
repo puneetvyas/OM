@@ -160,7 +160,7 @@ fn queue() -> RateLimitQueue {
 
 #[test]
 fn approval_cannot_be_bound_to_an_order_with_other_terms() {
-    // Round 3 P0-1: quantity 1 was approved and quantity 100 reached the broker.
+    // Quantity 1 was approved and quantity 100 reached the broker.
     let ((approved, mut order), id) = approve(Side::Buy, OrderRole::Entry, 1, Instant::now());
     order.quantity = 100;
     let err = AdmittedOrder::bind(approved.clone(), order.clone()).unwrap_err();

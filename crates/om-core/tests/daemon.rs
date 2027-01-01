@@ -1,7 +1,7 @@
 //! End-to-end Phase 1D-1 integration tests for `om-core`:
 //! - `0600` Unix domain socket IPC, `schema_version` enforcement, zero secret leakage (`SEC-1`, `CLI-7`)
 //! - Off-path `MarketHistoryStore` fault isolation & production backend guard (`ADR-23`)
-//! - Binary Kite WS frame decoding -> dual-clock staleness -> off-path history query (`R7-1`)
+//! - Binary Kite WS frame decoding -> dual-clock staleness -> off-path history query
 //! - WS-Buffer-First reconciliation: Tier-1 `client_tag` match + `cancel_requested` latch (`ADR-08`, `ADR-10`),
 //!   Empty-DB Cold Boot `HALTED` + external order import (`ADR-13`), and buffered WS postback drain (`ADR-09`)
 
@@ -10,15 +10,15 @@ use om_broker::{
     BrokerAdapter, MarketCalendar, MarketTick, PlaceOrderRequest, TickFreshness, TickMode,
 };
 use om_core::{
-    send_ipc_request, spawn_account_actor, AccountActorConfig, CoreRouter, IpcCommand, IpcRequest,
-    IpcServer, MarketHistoryBackendConfig, MarketHub, OffPathHistorySink, PlaceOrderParams,
-    IPC_SCHEMA_VERSION,
+    spawn_account_actor, AccountActorConfig, CoreRouter, IpcServer, MarketHistoryBackendConfig,
+    MarketHub, OffPathHistorySink,
 };
 use om_domain::{
-    BrokerOrderSnapshot, Exchange, Instrument, KiteBrokerStatus, Money, OmConfig, Order,
+    BrokerOrderSnapshot, BrokerOrderStatus, Exchange, Instrument, Money, OmConfig, Order,
     OrderEvent, OrderRole, OrderSource, OrderState, OrderType, Price, Product, Side, TradingMode,
     Validity,
 };
+use om_ipc::{send_ipc_request, IpcCommand, IpcRequest, PlaceOrderParams, IPC_SCHEMA_VERSION};
 use om_market_history::{
     InMemoryMarketHistoryStore, MarketHistoryError, MarketHistoryStore, TickQuery, TimeRange,
 };
@@ -534,7 +534,7 @@ async fn startup_reconciliation_handles_empty_db_cold_boot_and_tier1_latched_can
         filled_quantity: 0,
         price: Some(Price::from_str_exact("1450.00").unwrap()),
         trigger_price: None,
-        status: KiteBrokerStatus::Open,
+        status: BrokerOrderStatus::Open,
         status_message: None,
         order_timestamp_utc: now,
     });

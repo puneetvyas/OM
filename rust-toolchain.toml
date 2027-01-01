@@ -1,0 +1,4 @@
+# CI and rustup users build with this version. Raise `rust-version` in Cargo.toml with it.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]

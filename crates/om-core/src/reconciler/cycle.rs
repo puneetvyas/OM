@@ -1,4 +1,4 @@
-//! One full reconciliation cycle.
+//! One full reconciliation cycle: at start, on reconnect and at a set interval (`INT-4`).
 
 use super::merge::{KnownOrders, Merge, MergeFindings};
 use super::positions::{comparison_window_start, detect_position_mismatches, PositionMismatch};
@@ -10,7 +10,7 @@ use om_broker::{
     BrokerAdapter, BrokerTradeSnapshot, HoldingSnapshot, MarginsSnapshot, PositionsSnapshot,
 };
 use om_domain::{
-    map_kite_status, reconcile_unknown_order, BrokerOrderSnapshot, ClientTag, OmConfig, Order,
+    map_broker_status, reconcile_unknown_order, BrokerOrderSnapshot, ClientTag, OmConfig, Order,
     OrderEvent, OrderRole, OrderSource, OrderState, ReconcileMatch, TradingMode, Validity,
 };
 use om_risk::{
@@ -20,9 +20,6 @@ use om_risk::{
 use om_storage::Ledger;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use uuid::Uuid;
-
-/// How long an order may stay `Unknown` before it blocks its instrument and needs an operator.
-const UNKNOWN_ESCALATION_SECS: i64 = 30;
 
 /// Bound recent history only. Active orders are always included.
 const RECENT_ORDERS: u32 = 2_000;
@@ -303,10 +300,19 @@ impl Cycle<'_, '_> {
         self.report.heuristic_candidates_tier3.clear();
         self.report.held_unknown_symbols.clear();
 
+        let escalate_after = Duration::seconds(self.ctx.config.risk.unknown_escalation_secs as i64);
         self.with_merge(|merge, report| {
             for order in &mut orders {
                 if matches!(order.state, OrderState::Unknown { .. }) {
-                    resolve_unknown(merge, report, order, reading, &by_id, &mut claimed);
+                    resolve_unknown(
+                        merge,
+                        report,
+                        order,
+                        reading,
+                        &by_id,
+                        &mut claimed,
+                        escalate_after,
+                    );
                 }
             }
         });
@@ -574,6 +580,7 @@ fn resolve_unknown(
     reading: &BrokerReading,
     by_id: &HashMap<&str, &BrokerOrderSnapshot>,
     claimed: &mut HashSet<String>,
+    escalate_after: Duration,
 ) {
     let claimed_ids: Vec<String> = claimed.iter().cloned().collect();
     match reconcile_unknown_order(order, &reading.orders, &claimed_ids) {
@@ -595,14 +602,14 @@ fn resolve_unknown(
         ReconcileMatch::Tier3HeuristicCandidates {
             candidate_order_ids,
         } => {
-            escalate_if_overdue(merge, report, order);
+            escalate_if_overdue(merge, report, order, escalate_after);
             report
                 .heuristic_candidates_tier3
                 .push((order.internal_id, candidate_order_ids));
             report.hold_symbol(order.exchange, &order.tradingsymbol);
         }
         ReconcileMatch::Unmatched => {
-            escalate_if_overdue(merge, report, order);
+            escalate_if_overdue(merge, report, order, escalate_after);
             if matches!(order.state, OrderState::Unknown { escalated: true }) {
                 report.hold_symbol(order.exchange, &order.tradingsymbol);
             }
@@ -610,15 +617,17 @@ fn resolve_unknown(
     }
 }
 
+/// An order that stays `Unknown` this long blocks its instrument and needs an operator.
 fn escalate_if_overdue(
     merge: &mut Merge<'_>,
     report: &mut ReconciliationReport,
     order: &mut Order,
+    escalate_after: Duration,
 ) {
     let from = order.state;
     let waited = merge.now_utc() - order.submitted_utc.unwrap_or(order.created_utc);
     if from != (OrderState::Unknown { escalated: false })
-        || waited < Duration::seconds(UNKNOWN_ESCALATION_SECS)
+        || waited < escalate_after
         || order
             .apply(OrderEvent::EscalateUnknownTimeout, merge.now_utc())
             .is_err()
@@ -670,7 +679,7 @@ fn external_order(
     hub: &MarketHub,
     now_utc: DateTime<Utc>,
 ) -> Order {
-    let mapped = map_kite_status(
+    let mapped = map_broker_status(
         &snapshot.status,
         snapshot.quantity,
         snapshot.filled_quantity,

@@ -2,6 +2,7 @@
 
 use chrono::Utc;
 use om_core::{MarketHub, OffPathHistorySink, RetentionPolicy};
+
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::signal::unix::{signal, SignalKind};
@@ -10,7 +11,11 @@ use tokio::sync::watch;
 const RETENTION_INTERVAL: Duration = Duration::from_secs(6 * 3600);
 
 /// Deletes ticks older than the retention period, now and every six hours.
-pub async fn prune_history(sink: Arc<OffPathHistorySink>, mut shutdown: watch::Receiver<bool>) {
+pub async fn prune_history(
+    sink: Arc<OffPathHistorySink>,
+    policy: RetentionPolicy,
+    mut shutdown: watch::Receiver<bool>,
+) {
     let mut interval = tokio::time::interval(RETENTION_INTERVAL);
     loop {
         tokio::select! {
@@ -18,10 +23,8 @@ pub async fn prune_history(sink: Arc<OffPathHistorySink>, mut shutdown: watch::R
             _ = interval.tick() => {}
         }
         let sink = Arc::clone(&sink);
-        let result = tokio::task::spawn_blocking(move || {
-            sink.apply_retention(RetentionPolicy::default(), Utc::now())
-        })
-        .await;
+        let result =
+            tokio::task::spawn_blocking(move || sink.apply_retention(policy, Utc::now())).await;
         if let Ok(Err(e)) = result {
             eprintln!("om-core: cannot delete old ticks: {e}");
         }

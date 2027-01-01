@@ -17,6 +17,17 @@ pub enum BrokerAdapterKind {
     KiteCli,
 }
 
+impl BrokerAdapterKind {
+    /// The only mode this adapter may trade in. Real money never goes through a simulator, and
+    /// a simulation never reaches a real broker.
+    pub fn trading_mode(self) -> TradingMode {
+        match self {
+            Self::Paper => TradingMode::Paper,
+            Self::KiteConnect | Self::KiteCli => TradingMode::Live,
+        }
+    }
+}
+
 /// Session lifecycle state displayed continuously in UI & CLI (ACC-2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionState {
@@ -65,7 +76,7 @@ pub enum BrokerError {
     #[error("live broker order mutation blocked because session is in Paper mode")]
     PaperModeBlocksLiveOrder,
     /// Exit code 3: Hard policy block — automated sources are forbidden on `KiteCliAdapter` (`ACT-12`).
-    /// If persisting the `ACT-12` audit record fails, `audit_error` surfaces that failure explicitly (R2-INC3).
+    /// If persisting the `ACT-12` audit record fails, `audit_error` surfaces that failure explicitly.
     #[error("automated order source ({order_source:?}) is blocked on Kite CLI adapter (ACT-12){}", audit_error.as_deref().map(|e| format!(" [audit error: {e}]")).unwrap_or_default())]
     AutomatedOrderBlockedOnKiteCli {
         order_source: OrderSource,
@@ -126,7 +137,7 @@ impl BrokerError {
 }
 
 /// A broker row using an unsupported product/exchange/order-type (e.g., `MTF` order or `CO` position).
-/// Preserved visibly alongside parsed rows so one external row never blinds reconciliation (MF-3).
+/// Preserved visibly alongside parsed rows so one external row never blinds reconciliation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnsupportedBrokerRow {
     pub index: usize,
@@ -192,7 +203,7 @@ pub struct ModifyOrderRequest {
     pub quantity: u64,
     pub price: Option<Price>,
     pub trigger_price: Option<Price>,
-    /// Required whenever `order_type` is `Market` or `StopLossMarket` (`SL-M`) (MF-5).
+    /// Required whenever `order_type` is `Market` or `StopLossMarket` (`SL-M`).
     pub market_protection: Option<MarketProtection>,
     pub confirm: bool,
 }
@@ -333,7 +344,7 @@ pub enum HttpMethod {
     Delete,
 }
 
-/// HTTP request with secret-redacting `Debug` implementation (`CLI-7`, `SEC-1`, MF-8).
+/// HTTP request with secret-redacting `Debug` implementation (`CLI-7`, `SEC-1`).
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     pub method: HttpMethod,
@@ -397,7 +408,7 @@ impl fmt::Debug for HttpRequest {
     }
 }
 
-/// HTTP response with body-redacting `Debug` implementation so access tokens never leak into logs (MF-8).
+/// HTTP response with body-redacting `Debug` implementation so access tokens never leak into logs.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     pub status: u16,
@@ -464,7 +475,7 @@ pub struct MarginQuery<'a> {
 }
 
 /// Unified broker-agnostic adapter contract shared by `KiteConnectAdapter`, `KiteCliAdapter`,
-/// and Phase 1C's `PaperEngine` (Architectural Principle #3 & #4).
+/// and Phase 1C's `PaperEngine` (architecture principles 3 and 4).
 pub trait BrokerAdapter: Send + Sync {
     fn kind(&self) -> BrokerAdapterKind;
     fn session_info(&self, now_utc: DateTime<Utc>) -> SessionInfo;

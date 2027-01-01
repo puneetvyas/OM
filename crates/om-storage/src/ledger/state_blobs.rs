@@ -301,7 +301,7 @@ impl Ledger {
     }
 
     /// Records a standalone policy block (such as `ACT-12` on `KiteCliAdapter`) directly in the
-    /// HMAC-chained `audit_log` without requiring an existing row in `orders` (R2-INC3).
+    /// HMAC-chained `audit_log` without requiring an existing row in `orders`.
     pub fn record_policy_block(
         &mut self,
         rule_id: &str,

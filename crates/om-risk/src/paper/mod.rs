@@ -36,7 +36,7 @@ use om_broker::{
     PositionEntry, PositionsFetchResult, PositionsSnapshot, SessionInfo, SessionState,
 };
 use om_domain::{
-    BrokerOrderSnapshot, Exchange, KiteBrokerStatus, Money, OrderType, Price, Product, Side,
+    BrokerOrderSnapshot, BrokerOrderStatus, Exchange, Money, OrderType, Price, Product, Side,
     TradingMode, Validity,
 };
 use om_storage::{Ledger, StorageError};
@@ -111,7 +111,7 @@ pub struct PaperFillEvent {
     pub fill_price: Price,
     pub charges: IndianChargeBreakdown,
     pub filled_utc: DateTime<Utc>,
-    pub order_status_after: KiteBrokerStatus,
+    pub order_status_after: BrokerOrderStatus,
     pub cumulative_filled: u64,
 }
 
@@ -446,7 +446,7 @@ impl PaperState {
     fn order_at(
         &self,
         broker_order_id: &str,
-        status: KiteBrokerStatus,
+        status: BrokerOrderStatus,
         filled_quantity: u64,
         message: Option<String>,
     ) -> Option<BrokerOrderSnapshot> {
@@ -500,7 +500,7 @@ impl PaperState {
             } => Some(BrokerExecutionUpdate {
                 order: self.order_at(
                     &broker_order_id,
-                    KiteBrokerStatus::Cancelled,
+                    BrokerOrderStatus::Cancelled,
                     filled_quantity,
                     Some(reason),
                 )?,
@@ -714,9 +714,9 @@ impl BrokerAdapter for PaperBrokerAdapter {
 
         let initial_status = match req.order_type {
             OrderType::StopLossLimit | OrderType::StopLossMarket => {
-                KiteBrokerStatus::TriggerPending
+                BrokerOrderStatus::TriggerPending
             }
-            OrderType::Market | OrderType::Limit => KiteBrokerStatus::Open,
+            OrderType::Market | OrderType::Limit => BrokerOrderStatus::Open,
         };
 
         let order = PaperOrder {
@@ -919,15 +919,15 @@ impl BrokerAdapter for PaperBrokerAdapter {
         order.expires_utc = new_expires;
         order.mod_count += 1;
 
-        // P1-3: Modifying into SL/SL-M resets triggered = false!
+        // Modifying into SL/SL-M resets triggered = false!
         match req.order_type {
             OrderType::Market | OrderType::Limit => {
                 order.triggered = true;
-                order.status = KiteBrokerStatus::Open;
+                order.status = BrokerOrderStatus::Open;
             }
             OrderType::StopLossLimit | OrderType::StopLossMarket => {
                 order.triggered = false;
-                order.status = KiteBrokerStatus::TriggerPending;
+                order.status = BrokerOrderStatus::TriggerPending;
             }
         }
         st.index_active_order(idx);
@@ -1000,7 +1000,7 @@ impl BrokerAdapter for PaperBrokerAdapter {
         } else {
             "Cancelled by user".into()
         };
-        st.orders[idx].status = KiteBrokerStatus::Cancelled;
+        st.orders[idx].status = BrokerOrderStatus::Cancelled;
         st.orders[idx].status_message = Some(reason.clone());
         let (bid, ctag, fqty) = {
             let ord = &st.orders[idx];

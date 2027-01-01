@@ -4,12 +4,13 @@ mod daemon;
 
 use chrono::Utc;
 use daemon::settings::Settings;
-use daemon::{background, history, instruments, kite, paper, secrets};
+use daemon::{background, demo, history, instruments, kite, paper, secrets};
 use om_broker::MarketCalendar;
 use om_core::{
     spawn_account_actor, AccountActorConfig, CoreRouter, ExclusiveFileLock, IpcServer, MarketHub,
-    OffPathHistorySink,
+    OffPathHistorySink, RetentionPolicy,
 };
+
 use om_domain::{Money, OmConfig, TradingMode};
 use om_storage::{AccountRecord, FileAuditAnchor, Ledger};
 use std::os::unix::fs::PermissionsExt;
@@ -40,24 +41,42 @@ async fn run() -> Result<(), String> {
 
     let config = OmConfig::from_toml_str(include_str!("../../../config/defaults.toml"))
         .map_err(|e| format!("cannot read defaults.toml: {e}"))?;
-    let calendar = MarketCalendar::from_toml_str(include_str!("../../../config/holidays.toml"))
+    let mut calendar = MarketCalendar::from_toml_str(include_str!("../../../config/holidays.toml"))
         .map_err(|e| format!("cannot read holidays.toml: {e}"))?;
+    if settings.demo {
+        demo::open_market_all_week(&mut calendar);
+    }
 
     let history_sink = Arc::new(OffPathHistorySink::spawn(
         history::open(&settings)?,
         HISTORY_QUEUE,
     ));
-    let hub = Arc::new(MarketHub::new(
-        config.risk.stale_price_threshold_secs,
-        calendar.clone(),
-        Some(Arc::clone(&history_sink)),
-    ));
+    let retention = RetentionPolicy {
+        max_tick_days: config.general.tick_retention_days,
+    };
+    let hub = Arc::new(
+        MarketHub::new(
+            config.risk.stale_price_threshold_secs,
+            calendar.clone(),
+            Some(Arc::clone(&history_sink)),
+        )
+        .with_max_subscriptions(config.broker.zerodha_limits.max_ws_instruments_per_conn as usize),
+    );
     let mut ledger = open_ledger(&settings)?;
     let capital = ensure_account(&mut ledger, &settings.account_id)?;
-    instruments::load(settings.instruments_csv.as_deref(), &ledger, &hub)?;
+    if settings.demo {
+        let sample = demo::instruments()?.instruments;
+        let valid_date = sample.first().map(|i| i.valid_date);
+        hub.load_instruments(sample, valid_date);
+    } else {
+        instruments::load(settings.instruments_csv.as_deref(), &ledger, &hub)?;
+    }
     let broker = paper::open(&settings, capital, calendar.clone(), &ledger, &hub)?;
-    let simulated = settings
+    let quotes = settings
         .simulated_quotes
+        .clone()
+        .or_else(|| settings.demo.then(demo::quotes));
+    let simulated = quotes
         .as_deref()
         .map(|raw| paper::SimulatedPrices::parse(raw, &hub))
         .transpose()?;
@@ -83,6 +102,7 @@ async fn run() -> Result<(), String> {
     let mut jobs = vec![
         tokio::spawn(background::prune_history(
             Arc::clone(&history_sink),
+            retention,
             shutdown.clone(),
         )),
         tokio::spawn(background::store_candles(
@@ -100,9 +120,14 @@ async fn run() -> Result<(), String> {
     background::shut_down_on_signal(shutdown_tx.clone()).await?;
 
     eprintln!(
-        "om-core ready: socket={} account={} mode=Paper instruments={} reconciled_at={}",
+        "om-core ready: socket={} account={} mode=Paper{} instruments={} reconciled_at={}",
         settings.socket.display(),
         settings.account_id,
+        if settings.demo {
+            " demo=sample-data"
+        } else {
+            ""
+        },
         hub.instruments().len(),
         boot_report.reconciled_utc.to_rfc3339()
     );
@@ -125,7 +150,11 @@ async fn run() -> Result<(), String> {
 
 fn open_ledger(settings: &Settings) -> Result<Ledger, String> {
     let path = settings.ledger_path();
-    let key = secrets::audit_key(path.exists())?;
+    let key = if settings.demo {
+        demo::audit_key()
+    } else {
+        secrets::audit_key(path.exists())?
+    };
     let anchor = FileAuditAnchor::new(settings.anchor_path());
     Ledger::open(&path, key, Box::new(anchor))
         .map_err(|e| format!("cannot open ledger '{}': {e}", path.display()))

@@ -4,6 +4,7 @@
 //! takes its inputs as arguments and can be tested without them.
 
 pub mod background;
+pub mod demo;
 pub mod history;
 pub mod instruments;
 pub mod kite;

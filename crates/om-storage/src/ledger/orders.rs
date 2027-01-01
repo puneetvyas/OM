@@ -10,10 +10,59 @@ use om_domain::{
 use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
+/// What `RSK-7` compares to find a repeated order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecentSubmission {
+    pub internal_id: Uuid,
+    pub request_id: Option<String>,
+    pub exchange: Exchange,
+    pub tradingsymbol: String,
+    pub side: Side,
+    pub quantity: u64,
+    pub submitted_utc: DateTime<Utc>,
+}
+
+/// Two selects, because one with `OR` cannot use the index on `submitted_utc`. `updated_utc` of a
+/// `RiskCheck` row is the moment it was approved.
+pub(super) const SUBMISSIONS_SINCE: &str =
+    "SELECT internal_id, request_id, exchange, tradingsymbol, side, quantity, submitted_utc
+     FROM orders
+     WHERE account_id = ?1 AND mode = ?2 AND submitted_utc >= ?3
+       AND state NOT IN ('Draft', 'Blocked')
+     UNION ALL
+     SELECT internal_id, request_id, exchange, tradingsymbol, side, quantity, updated_utc
+     FROM orders INDEXED BY idx_orders_state
+     WHERE account_id = ?1 AND mode = ?2 AND state = 'RiskCheck' AND updated_utc >= ?3";
+
+pub(super) const COUNT_ORDERS_SINCE: &str = "SELECT COUNT(*) FROM orders
+     WHERE account_id = ?1 AND mode = ?2 AND created_utc >= ?3
+       AND state != 'Draft' AND state != 'Blocked'";
+
+fn parse_exchange(code: &str) -> Result<Exchange, StorageError> {
+    Exchange::from_code(code)
+        .ok_or_else(|| StorageError::Domain(format!("invalid exchange: {code}")))
+}
+
+fn parse_side(text: &str) -> Result<Side, StorageError> {
+    match text {
+        "Buy" => Ok(Side::Buy),
+        "Sell" => Ok(Side::Sell),
+        other => Err(StorageError::Domain(format!("invalid side: {other}"))),
+    }
+}
+
 const ACTIVE_STATES: &str =
     "'RiskCheck', 'Submitting', 'Unknown', 'UnknownEscalated', 'Acknowledged', 'PartiallyFilled'";
 
 impl Ledger {
+    pub fn order_exists(&self, internal_id: Uuid) -> Result<bool, StorageError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM orders WHERE internal_id = ?1)",
+            [internal_id.to_string()],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Atomically persists a new Draft (`from_state == None`) or updates an existing order with
     /// optimistic concurrency (`version` check).
     pub fn save_order_transition(
@@ -147,6 +196,42 @@ impl Ledger {
         rows.map(|row| row?).collect()
     }
 
+    /// Orders sent, or approved and about to be sent, at or after `since_utc` (`RSK-7`).
+    ///
+    /// The time is when the order left, not when its draft was written: a draft may wait for hours.
+    /// Drafts, blocked orders and orders withdrawn before they were sent are left out.
+    pub fn submissions_since(
+        &self,
+        account_id: &str,
+        mode: TradingMode,
+        since_utc: DateTime<Utc>,
+    ) -> Result<Vec<RecentSubmission>, StorageError> {
+        let mut stmt = self.conn.prepare_cached(SUBMISSIONS_SINCE)?;
+        let mut rows = stmt.query(params![
+            account_id,
+            mode.as_db_str(),
+            since_utc.to_rfc3339()
+        ])?;
+        let mut found = Vec::new();
+        while let Some(r) = rows.next()? {
+            let (id, exchange, side, sent): (String, String, String, String) =
+                (r.get(0)?, r.get(2)?, r.get(4)?, r.get(6)?);
+            found.push(RecentSubmission {
+                internal_id: Uuid::parse_str(&id)
+                    .map_err(|e| StorageError::Domain(e.to_string()))?,
+                request_id: r.get(1)?,
+                exchange: parse_exchange(&exchange)?,
+                tradingsymbol: r.get(3)?,
+                side: parse_side(&side)?,
+                quantity: r.get::<_, i64>(5)? as u64,
+                submitted_utc: DateTime::parse_from_rfc3339(&sent)
+                    .map_err(|e| StorageError::Domain(e.to_string()))?
+                    .with_timezone(&Utc),
+            });
+        }
+        Ok(found)
+    }
+
     /// Include every active submission, plus recent history for terminal corrections.
     /// Select row IDs first so overlapping rows are decoded once. Drafts have never been sent.
     pub fn orders_for_reconciliation(
@@ -197,10 +282,7 @@ impl Ledger {
         since_utc: DateTime<Utc>,
     ) -> Result<u32, StorageError> {
         let count: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM orders
-             WHERE account_id = ?1 AND mode = ?2
-               AND created_utc >= ?3
-               AND state != 'Draft' AND state != 'Blocked'",
+            COUNT_ORDERS_SINCE,
             params![account_id, mode.as_db_str(), since_utc.to_rfc3339()],
             |r| r.get(0),
         )?;
@@ -636,20 +718,8 @@ pub(super) fn row_to_order(r: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Ord
             .next()
             .and_then(OrderRole::from_code)
             .ok_or_else(|| StorageError::Domain(format!("invalid role: {role_s}")))?;
-        let exchange = match exchange_s.as_str() {
-            "NSE" => Exchange::NSE,
-            "BSE" => Exchange::BSE,
-            "NFO" => Exchange::NFO,
-            "BFO" => Exchange::BFO,
-            "CDS" => Exchange::CDS,
-            "MCX" => Exchange::MCX,
-            other => return Err(StorageError::Domain(format!("invalid exchange: {other}"))),
-        };
-        let side = match side_s.as_str() {
-            "Buy" => Side::Buy,
-            "Sell" => Side::Sell,
-            other => return Err(StorageError::Domain(format!("invalid side: {other}"))),
-        };
+        let exchange = parse_exchange(&exchange_s)?;
+        let side = parse_side(&side_s)?;
         let product = match product_s.as_str() {
             "CNC" => Product::CNC,
             "MIS" => Product::MIS,

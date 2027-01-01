@@ -81,9 +81,17 @@ impl SimulatedPrices {
                         .map_err(|_| invalid("unknown exchange"))?;
                 let price = Price::from_str_exact(price.trim())
                     .map_err(|_| invalid("price is not a number"))?;
-                let inst = hub
-                    .find_instrument(exchange, symbol)
-                    .ok_or_else(|| invalid("not in today's instrument list"))?;
+                let inst = hub.find_instrument(exchange, symbol).ok_or_else(|| {
+                    if hub.instruments().is_empty() {
+                        invalid(
+                            "no instrument list is loaded. Download \
+                                 https://api.kite.trade/instruments to instruments.csv in the OM \
+                                 folder, or set OM_DEMO=1 to use sample data",
+                        )
+                    } else {
+                        invalid("not in today's instrument list")
+                    }
+                })?;
                 Ok((inst.instrument_token, price))
             })
             .collect::<Result<_, _>>()
@@ -167,6 +175,7 @@ mod tests {
         let home = std::env::temp_dir().join(format!("om-paper-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&home).unwrap();
         let settings = Settings {
+            demo: false,
             socket: home.join("core.sock"),
             account_id: "A".into(),
             in_memory_history: true,
@@ -214,5 +223,10 @@ mod tests {
         for bad in ["NSE:INFY", "NSE:INFY=abc", "XXX:INFY=1", "NSE:NOPE=1"] {
             assert!(SimulatedPrices::parse(bad, &hub).is_err(), "{bad}");
         }
+        let empty = MarketHub::new(5, MarketCalendar::default(), None);
+        let Err(error) = SimulatedPrices::parse("NSE:INFY=1500", &empty) else {
+            panic!("a price without an instrument list was accepted");
+        };
+        assert!(error.contains("api.kite.trade/instruments"), "{error}");
     }
 }

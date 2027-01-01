@@ -20,9 +20,15 @@ use om_risk::{
 };
 use om_storage::{AccountRecord, FileAuditAnchor, Ledger, SecretString};
 use rust_decimal::Decimal;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration as StdDuration, Instant};
 use uuid::Uuid;
+
+/// These tests share one disk, so each must wait for the others or it measures them too.
+fn run_alone() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn money(s: &str) -> Money {
     Money::from_str_exact(s).unwrap()
@@ -107,7 +113,9 @@ fn pct_ms(sorted_us: &[u64], pct: f64) -> f64 {
 }
 
 #[test]
+#[ignore = "timing: cargo test --release -p om-risk --test perf_nfr -- --ignored"]
 fn nfr2_durable_admission_and_dispatch_latency_200_runs_within_budget() {
+    let _alone = run_alone();
     let tmp = std::env::temp_dir().join(format!("om_nfr2_{}", Uuid::now_v7()));
     std::fs::create_dir_all(&tmp).unwrap();
     let db_path = tmp.join("ledger.db");
@@ -340,7 +348,9 @@ fn nfr2_durable_admission_and_dispatch_latency_200_runs_within_budget() {
 /// Cost of saving the whole Paper Engine state on every order and fill. The save grows with
 /// history, which is why a journal is listed as open work before long-running paper sessions.
 #[test]
+#[ignore = "timing: cargo test --release -p om-risk --test perf_nfr -- --ignored"]
 fn nfr2_paper_engine_with_persistence_and_active_matching() {
+    let _alone = run_alone();
     let tmp = std::env::temp_dir().join(format!("om_paper_perf_{}", Uuid::now_v7()));
     std::fs::create_dir_all(&tmp).unwrap();
     let t0 = Utc.with_ymd_and_hms(2026, 7, 15, 4, 30, 0).unwrap();
@@ -443,7 +453,9 @@ fn ltp_tick(ltp: &str, received_utc: DateTime<Utc>) -> MarketTick {
 }
 
 #[test]
+#[ignore = "timing: cargo test --release -p om-risk --test perf_nfr -- --ignored"]
 fn nfr2_batched_50_order_halt_completes_under_budget() {
+    let _alone = run_alone();
     let tmp = std::env::temp_dir().join(format!("om_halt50_{}", Uuid::now_v7()));
     std::fs::create_dir_all(&tmp).unwrap();
     let db_path = tmp.join("ledger.db");
@@ -571,7 +583,9 @@ fn nfr2_batched_50_order_halt_completes_under_budget() {
 }
 
 #[test]
+#[ignore = "timing: cargo test --release -p om-risk --test perf_nfr -- --ignored"]
 fn nfr3_paper_engine_3000_ticks_with_1000_open_positions_and_5000_historical_orders_stays_o1() {
+    let _alone = run_alone();
     let t0 = Utc.with_ymd_and_hms(2026, 7, 15, 4, 30, 0).unwrap();
     let paper = PaperBrokerAdapter::new(
         PaperEngineConfig::with_capital("ACC1", money("500000000")),

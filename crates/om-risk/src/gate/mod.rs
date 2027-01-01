@@ -4,10 +4,10 @@
 //! - Single ordered rule pipeline (`rules.rs`) with strongly typed `RuleId` enum.
 //! - **Approval stays inside the crate:** `RiskGate::evaluate` is a pure public function, but the
 //!   `ApprovedOrder` it can lead to is crate-private. Other crates can ask what the gate thinks;
-//!   only `AccountExecutor` can turn an approval into a queued order (`P0-1`).
+//!   only `AccountExecutor` can turn an approval into a queued order.
 //! - **Mixed limit-change split & durability:** `RiskConfigManager` applies every tightened field
-//!   immediately while queuing ONLY loosened fields for the next IST trading day (`P1-6`, #15),
-//!   and persists both active and pending limits in SQLite (`risk_config_state`, Migration 003, #16).
+//!   immediately while queuing ONLY loosened fields for the next IST trading day,
+//!   and persists both active and pending limits in SQLite (`risk_config_state`, Migration 003).
 
 pub mod rules;
 pub mod types;
@@ -41,7 +41,7 @@ pub(crate) struct AdmissionConstraints {
     pub must_reduce_risk: bool,
 }
 
-/// Proof that the Risk Gate passed one exact request (`P0-1`).
+/// Proof that the Risk Gate passed one exact request.
 ///
 /// Fields are private to this module. It is built only by `RiskGate::evaluate_and_approve`, or by
 /// [`ApprovedOrder::restore`] from what that call saved, so an approval cannot be edited.
@@ -118,7 +118,7 @@ enum StoredActiveRisk {
     Legacy(Box<RiskConfig>),
 }
 
-/// Enforces asymmetric risk-limit changes (`RSK-1..11` policy) with SQLite durability (#15, #16, `P1-6`):
+/// Enforces asymmetric risk-limit changes (`RSK-1..11` policy) with SQLite durability:
 /// - Tightened fields take effect immediately (even inside a mixed update!).
 /// - Loosened fields are queued for the next IST trading day.
 /// - Persists active & pending state to SQLite `risk_config_state` (Migration 003) so restarts
@@ -143,7 +143,7 @@ impl RiskConfigManager {
 
     /// Loads persisted active & queued risk limits from SQLite (if present), applies due rollovers,
     /// AND merges any limits tightened in `default_config` (`defaults.toml`) since the last save
-    /// immediately without clobbering deliberate next-day operator loosenings (#13).
+    /// immediately without clobbering deliberate next-day operator loosenings.
     pub fn load_from_ledger(
         default_config: OmConfig,
         ledger: &Ledger,
@@ -193,7 +193,7 @@ impl RiskConfigManager {
             }
             mgr.rollover_if_due(now_utc);
 
-            // #13: If defaults.toml tightened any limit compared to the saved baseline default
+            // If defaults.toml tightened any limit compared to the saved baseline default
             // (or compared to active for legacy rows), apply those stricter bounds immediately!
             if let Some(old_def) = saved_baseline {
                 mgr.active.risk = OmConfig::apply_tightened_defaults(
@@ -223,7 +223,7 @@ impl RiskConfigManager {
         Ok(mgr)
     }
 
-    /// Saves current active & pending risk limits durably into SQLite (`risk_config_state`, #16).
+    /// Saves current active & pending risk limits durably into SQLite (`risk_config_state`).
     pub fn save_to_ledger(
         &self,
         ledger: &mut Ledger,
@@ -260,7 +260,7 @@ impl RiskConfigManager {
 
     /// Proposes a new `RiskConfig`. Splits mixed updates field-by-field (`OmConfig::split_risk_change`)
     /// so every tightened field applies IMMEDIATELY while ONLY loosened fields queue for the next
-    /// IST trading day (`P1-6`, #15).
+    /// IST trading day.
     pub fn propose_risk_change(
         &mut self,
         proposed: RiskConfig,

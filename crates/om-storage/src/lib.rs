@@ -1,3 +1,15 @@
+//! Durable records and secrets.
+//!
+//! | Module | Contents |
+//! | --- | --- |
+//! | [`ledger`] | [`Ledger`], the only access to the SQLite database: orders, fills, decisions, instruments |
+//! | [`audit`] | The audit chain, and the signed anchor kept outside the database |
+//! | [`keychain`] | [`SecretStore`] and its macOS Keychain implementation |
+//! | [`migrations`] | Database schema, applied in order when a ledger is opened |
+//!
+//! An order change and its audit entry are saved in one transaction. The anchor shows whether
+//! entries were later removed from the end of the chain, which the chain alone cannot show.
+
 pub mod audit;
 pub mod keychain;
 pub mod ledger;
@@ -12,5 +24,5 @@ pub use keychain::{
 };
 pub use ledger::{
     AccountRecord, FillCompleteness, FillRecord, FillWriteOutcome, Ledger, OrderFillShortfall,
-    RiskConfigStateRow, RiskDecisionRecord, StorageError, WriteOutcome,
+    RecentSubmission, RiskConfigStateRow, RiskDecisionRecord, StorageError, WriteOutcome,
 };

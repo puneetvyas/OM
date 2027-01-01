@@ -1,17 +1,17 @@
 use crate::adapter::{BrokerError, MarginsSnapshot, SessionInfo, SessionState};
 use crate::instruments::InstrumentMasterDiff;
-use crate::kite_ws::MarketCalendar;
-use crate::net::{SntpMeasurement, MAX_SNTP_ROUND_TRIP_DELAY_MS};
+use crate::market_hours::MarketCalendar;
 use crate::session::ist_offset;
+use crate::sntp::{SntpMeasurement, MAX_SNTP_ROUND_TRIP_DELAY_MS};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use om_domain::{Money, OmConfig, TradingMode};
 use serde::{Deserialize, Serialize};
 
-/// Maximum age of a `MarginsSnapshot` accepted as fresh during pre-market checks (SF-P1).
+/// Maximum age of a `MarginsSnapshot` accepted as fresh during pre-market checks.
 pub const MAX_MARGIN_SNAPSHOT_AGE_SECS: i64 = 300;
-/// Maximum age of an `SntpMeasurement` accepted as fresh during pre-market checks (R4-2).
+/// Maximum age of an `SntpMeasurement` accepted as fresh during pre-market checks.
 pub const MAX_CLOCK_MEASUREMENT_AGE_SECS: i64 = 300;
-/// Days ahead of an unconfirmed special session (e.g. Muhurat Trading) to start warning (R4-4).
+/// Days ahead of an unconfirmed special session (e.g. Muhurat Trading) to start warning.
 pub const UNCONFIRMED_SESSION_WARN_HORIZON_DAYS: i64 = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,16 +73,16 @@ pub struct PreMarketInputs<'a> {
     pub observed_egress_ip: Option<&'a str>,
     /// User's registered Zerodha static IPs (up to 2).
     pub registered_static_ips: &'a [String],
-    /// Measured RFC 4330 SNTP offset & RTT for `NFR-8` drift check (R3-2).
+    /// Measured RFC 4330 SNTP offset & RTT for `NFR-8` drift check.
     /// Using `offset_ms` directly ensures elapsed time between measurement and check never counts as drift.
     pub clock_measurement: Option<SntpMeasurement>,
     /// Latest `valid_date` persisted in SQLite `instruments` table (`MKT-1`).
     pub instrument_master_valid_date: Option<NaiveDate>,
     /// Optional diff from today's instrument master refresh (`MKT-1`).
     pub instrument_diff: Option<&'a InstrumentMasterDiff>,
-    /// Conflicting duplicate instrument tokens quarantined during refresh (`R3-5`).
+    /// Conflicting duplicate instrument tokens quarantined during refresh.
     pub instrument_conflicting_duplicates: &'a [u64],
-    /// Loaded exchange holiday & special-session calendar (warn if current year has no entries, `R3-3`).
+    /// Loaded exchange holiday & special-session calendar (warn if current year has no entries).
     pub calendar: Option<&'a MarketCalendar>,
     /// Whether the WebSocket feed has received a recent heartbeat or tick (`MKT-5`).
     pub feed_healthy: bool,
@@ -92,11 +92,42 @@ pub struct PreMarketInputs<'a> {
 
 /// Evaluates all `ACC-3` pre-market readiness checks deterministically.
 pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
-    let mut checks = Vec::with_capacity(7);
     let mut halt_automation = false;
+    let checks = vec![
+        check_session(inputs),
+        check_static_ip(inputs),
+        check_clock(inputs, &mut halt_automation),
+        check_instruments(inputs),
+        check_feed(inputs),
+        check_margins(inputs),
+        check_calendar(inputs, &mut halt_automation),
+    ];
 
-    // 1. Session validity + mode consistency (ACC-2, ACC-6, SF-P1)
-    let session_check = if inputs.session.mode != inputs.mode {
+    let any_fail = checks.iter().any(|c| c.status == CheckStatus::Fail);
+    let any_warn = checks.iter().any(|c| c.status == CheckStatus::Warn);
+
+    let verdict = if halt_automation {
+        PreMarketVerdict::HaltAutomation
+    } else if any_fail {
+        PreMarketVerdict::Blocked
+    } else if any_warn {
+        PreMarketVerdict::ReadyWithWarnings
+    } else {
+        PreMarketVerdict::Ready
+    };
+
+    PreMarketReport {
+        checked_utc: inputs.now_utc,
+        mode: inputs.mode,
+        verdict,
+        halt_automation,
+        checks,
+    }
+}
+
+/// Session validity + mode consistency (ACC-2, ACC-6)
+fn check_session(inputs: &PreMarketInputs<'_>) -> PreMarketCheckItem {
+    if inputs.session.mode != inputs.mode {
         PreMarketCheckItem::new(
             "session",
             "Zerodha Session",
@@ -129,11 +160,12 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
                 inputs.session.message.clone(),
             ),
         }
-    };
-    checks.push(session_check);
+    }
+}
 
-    // 2. Registered static IP check (ACC-3, OD-1: required for Live, informational for Paper)
-    let ip_check = match inputs.mode {
+/// Registered static IP check (ACC-3, OD-1: required for Live, informational for Paper)
+fn check_static_ip(inputs: &PreMarketInputs<'_>) -> PreMarketCheckItem {
+    match inputs.mode {
         TradingMode::Paper => PreMarketCheckItem::new(
             "static_ip",
             "Registered Static IP",
@@ -176,14 +208,15 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
                 }
             }
         },
-    };
-    checks.push(ip_check);
+    }
+}
 
-    // 3. NTP / Reference clock drift using measured SNTP offset, freshness & RTT guard (NFR-8, SF-P2, R3-2, R4-2)
-    let clock_check = match inputs.clock_measurement {
+/// NTP / Reference clock drift using measured SNTP offset, freshness & RTT guard (NFR-8)
+fn check_clock(inputs: &PreMarketInputs<'_>, halt_automation: &mut bool) -> PreMarketCheckItem {
+    match inputs.clock_measurement {
         None => {
             if inputs.mode == TradingMode::Live {
-                halt_automation = true;
+                *halt_automation = true;
                 PreMarketCheckItem::new(
                     "clock_drift",
                     "System Clock Drift",
@@ -206,7 +239,7 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
         {
             let age_secs = (inputs.now_utc - meas.measured_utc).num_seconds();
             if inputs.mode == TradingMode::Live {
-                halt_automation = true;
+                *halt_automation = true;
                 PreMarketCheckItem::new(
                     "clock_drift",
                     "System Clock Drift",
@@ -234,7 +267,7 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
         }
         Some(meas) if meas.round_trip_delay_ms > MAX_SNTP_ROUND_TRIP_DELAY_MS => {
             if inputs.mode == TradingMode::Live {
-                halt_automation = true;
+                *halt_automation = true;
                 PreMarketCheckItem::new(
                     "clock_drift",
                     "System Clock Drift",
@@ -261,7 +294,7 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
             let warn_ms = inputs.config.operations.clock_warn_drift_ms;
             let halt_ms = inputs.config.operations.clock_halt_automation_drift_ms;
             if drift_ms > halt_ms {
-                halt_automation = true;
+                *halt_automation = true;
                 PreMarketCheckItem::new(
                     "clock_drift",
                     "System Clock Drift",
@@ -293,12 +326,13 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
                 )
             }
         }
-    };
-    checks.push(clock_check);
+    }
+}
 
-    // 4. Instrument master freshness, daily diffs, and quarantined conflicting duplicates (MKT-1, R3-5)
+/// Instrument master freshness, daily diffs, and quarantined conflicting duplicates (MKT-1)
+fn check_instruments(inputs: &PreMarketInputs<'_>) -> PreMarketCheckItem {
     let today_ist = inputs.now_utc.with_timezone(&ist_offset()).date_naive();
-    let inst_check = match inputs.instrument_master_valid_date {
+    match inputs.instrument_master_valid_date {
         Some(valid_date) if valid_date == today_ist => {
             let conflict_cnt = inputs.instrument_conflicting_duplicates.len();
             let diff_changed = inputs.instrument_diff.map_or(0, |d| d.changed.len());
@@ -347,11 +381,12 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
             CheckStatus::Fail,
             "Instrument master cache is empty; download /instruments before trading",
         ),
-    };
-    checks.push(inst_check);
+    }
+}
 
-    // 5. Market data feed connectivity (MKT-5)
-    let feed_check = if inputs.feed_healthy {
+/// Market data feed connectivity (MKT-5)
+fn check_feed(inputs: &PreMarketInputs<'_>) -> PreMarketCheckItem {
+    if inputs.feed_healthy {
         PreMarketCheckItem::new(
             "market_feed",
             "Market Data Feed",
@@ -365,11 +400,12 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
             CheckStatus::Fail,
             "WebSocket market data feed disconnected or heartbeat timed out",
         )
-    };
-    checks.push(feed_check);
+    }
+}
 
-    // 6. Margin fetch + freshness + non-zero Live check (ACC-3, POS-6, SF-P1)
-    let margin_check = match inputs.margins {
+/// Margin fetch + freshness + non-zero Live check (ACC-3, POS-6)
+fn check_margins(inputs: &PreMarketInputs<'_>) -> PreMarketCheckItem {
+    match inputs.margins {
         Ok(m) => {
             let age = inputs.now_utc - m.fetched_utc;
             if age > Duration::seconds(MAX_MARGIN_SNAPSHOT_AGE_SECS) || age < Duration::seconds(-60)
@@ -419,11 +455,13 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
             CheckStatus::Fail,
             format!("Margin fetch failed: {e}"),
         ),
-    };
-    checks.push(margin_check);
+    }
+}
 
-    // 7. Exchange holiday & special-session calendar presence, year coverage & unconfirmed Muhurat warning (R3-3, R4-3, R4-4)
-    let cal_check = match inputs.calendar {
+/// Exchange holiday & special-session calendar presence, year coverage & unconfirmed Muhurat warning
+fn check_calendar(inputs: &PreMarketInputs<'_>, halt_automation: &mut bool) -> PreMarketCheckItem {
+    let today_ist = inputs.now_utc.with_timezone(&ist_offset()).date_naive();
+    match inputs.calendar {
         None => PreMarketCheckItem::new(
             "holiday_calendar",
             "Exchange Holiday Calendar",
@@ -450,7 +488,7 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
                 let has_unconfirmed_today = upcoming.iter().any(|(_, d)| *d == today_ist);
                 if has_unconfirmed_today {
                     if inputs.mode == TradingMode::Live {
-                        halt_automation = true;
+                        *halt_automation = true;
                         PreMarketCheckItem::new(
                             "holiday_calendar",
                             "Exchange Holiday Calendar",
@@ -510,27 +548,5 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
                 }
             }
         }
-    };
-    checks.push(cal_check);
-
-    let any_fail = checks.iter().any(|c| c.status == CheckStatus::Fail);
-    let any_warn = checks.iter().any(|c| c.status == CheckStatus::Warn);
-
-    let verdict = if halt_automation {
-        PreMarketVerdict::HaltAutomation
-    } else if any_fail {
-        PreMarketVerdict::Blocked
-    } else if any_warn {
-        PreMarketVerdict::ReadyWithWarnings
-    } else {
-        PreMarketVerdict::Ready
-    };
-
-    PreMarketReport {
-        checked_utc: inputs.now_utc,
-        mode: inputs.mode,
-        verdict,
-        halt_automation,
-        checks,
     }
 }

@@ -9,7 +9,7 @@ use crate::kite_connect::{
     parse_kite_positions_data, parse_kite_trades_array, product_to_kite, side_to_kite,
     validate_ack_order_id, validate_broker_order_id, validate_market_protection_param,
 };
-use crate::net::kill_process_group;
+use crate::process::kill_process_group;
 use chrono::{DateTime, Utc};
 use om_domain::{BrokerOrderSnapshot, OrderSource, TradingMode, Validity};
 use om_storage::{Ledger, RiskDecisionRecord};
@@ -37,7 +37,7 @@ pub trait CommandRunner: Send + Sync {
 
 /// Production runner executing the installed `kite` binary in its own Unix process group with
 /// a hard wall-clock timeout: kills the entire process group (including grandchildren) and
-/// bounds stdout/stderr reader waits so a hung child can never block `om-core` (R2-INC4).
+/// bounds stdout/stderr reader waits so a hung child can never block `om-core`.
 #[derive(Debug, Clone)]
 pub struct SystemCommandRunner {
     pub timeout: Duration,
@@ -148,7 +148,7 @@ impl CommandRunner for SystemCommandRunner {
     }
 }
 
-/// Audit sink notified whenever `KiteCliAdapter` blocks an automated order under `ACT-12` (R2-INC3).
+/// Audit sink notified whenever `KiteCliAdapter` blocks an automated order under `ACT-12`.
 /// Returns `Result<(), String>` so audit persistence failures are explicitly surfaced.
 pub trait PolicyBlockRecorder: Send + Sync {
     fn record_act12_block(
@@ -162,7 +162,7 @@ pub trait PolicyBlockRecorder: Send + Sync {
 
 /// Persists `ACT-12` blocks as standalone HMAC-chained `POLICY_BLOCK` audit entries (working even
 /// when `internal_id` is `None` or not yet present in `orders`), plus a `BLOCK` `risk_decisions`
-/// row whenever the referenced order already exists in SQLite (R2-INC3).
+/// row whenever the referenced order already exists in SQLite.
 pub struct LedgerPolicyBlockRecorder<'a> {
     ledger: &'a Mutex<Ledger>,
 }
@@ -202,15 +202,7 @@ impl PolicyBlockRecorder for LedgerPolicyBlockRecorder<'_> {
 
         // Additionally write a BLOCK row into risk_decisions if the order row already exists.
         if let Some(order_id) = internal_id {
-            let exists: bool = guard
-                .connection()
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM orders WHERE internal_id = ?1)",
-                    [order_id.to_string()],
-                    |r| r.get::<_, i32>(0),
-                )
-                .map_err(|e| e.to_string())?
-                != 0;
+            let exists = guard.order_exists(order_id).map_err(|e| e.to_string())?;
             if exists {
                 let rec = RiskDecisionRecord {
                     decision_id: Uuid::now_v7(),
@@ -243,7 +235,7 @@ pub struct KiteCliDoctorReport {
 /// All account-scoped reads (`fetch_margins`, `fetch_orders`, `fetch_trades`, `fetch_positions`,
 /// `fetch_holdings` — in both Paper and Live modes) and live order mutations (`confirm: true`)
 /// require `with_expected_user_id(...)` and verify the authenticated Kite CLI profile via
-/// `kite --json user profile` before executing (`R5-2`, `R7-2`). Market-data reads (`fetch_quote_raw`)
+/// `kite --json user profile` before executing. Market-data reads (`fetch_quote_raw`)
 /// remain lightweight without extra profile checks.
 pub struct KiteCliAdapter<'a> {
     account_id: String,
@@ -288,7 +280,7 @@ impl<'a> KiteCliAdapter<'a> {
 
     /// Pins this CLI adapter to an expected Zerodha `user_id` — required for all account-scoped
     /// reads (`fetch_margins`/`fetch_orders`/`fetch_trades`/`fetch_positions`/`fetch_holdings` in
-    /// both Paper and Live modes) as well as live order mutations (`R5-2`, `R7-2`).
+    /// both Paper and Live modes) as well as live order mutations.
     pub fn with_expected_user_id(mut self, user_id: impl Into<String>) -> Self {
         let uid = user_id.into().trim().to_string();
         self.expected_user_id = (!uid.is_empty()).then_some(uid);
@@ -305,7 +297,7 @@ impl<'a> KiteCliAdapter<'a> {
         self
     }
 
-    /// Queries `kite --json user profile` and returns the authenticated Zerodha `user_id` (R5-2).
+    /// Queries `kite --json user profile` and returns the authenticated Zerodha `user_id`.
     pub fn fetch_authenticated_user_id(&self) -> Result<String, BrokerError> {
         let data = self.exec_json(&["user".into(), "profile".into()], false)?;
         let uid = data
@@ -323,7 +315,7 @@ impl<'a> KiteCliAdapter<'a> {
 
     /// Verifies before any account-scoped CLI read or live mutation (`confirm: true`) that:
     /// 1. `expected_user_id` is explicitly pinned on this adapter, AND
-    /// 2. `kite --json user profile` reports the exact same authenticated `user_id` (R5-2, R7-2).
+    /// 2. `kite --json user profile` reports the exact same authenticated `user_id`.
     fn ensure_verified_account_identity(&self) -> Result<String, BrokerError> {
         let expected = self.expected_user_id.as_deref().ok_or_else(|| {
             BrokerError::SessionExpired(format!(
@@ -363,7 +355,7 @@ impl<'a> KiteCliAdapter<'a> {
         Ok(())
     }
 
-    /// Hard safety guard (MF-1): never invoke live broker order commands unless in `TradingMode::Live`.
+    /// Hard safety guard: never invoke live broker order commands unless in `TradingMode::Live`.
     fn ensure_live_mode(&self) -> Result<(), BrokerError> {
         if self.mode != TradingMode::Live {
             return Err(BrokerError::PaperModeBlocksLiveOrder);
@@ -396,7 +388,7 @@ impl<'a> KiteCliAdapter<'a> {
             return Err(BrokerError::InvalidInput(out.stderr.trim().to_string()));
         }
 
-        // MF-2: Non-JSON stdout on ANY order mutation (even exit code 0!) MUST be AmbiguousNetwork!
+        // Non-JSON stdout on ANY order mutation (even exit code 0!) MUST be AmbiguousNetwork!
         let parsed: serde_json::Value = serde_json::from_str(out.stdout.trim()).map_err(|e| {
             if is_order_mutation {
                 BrokerError::AmbiguousNetwork(format!(
@@ -430,7 +422,7 @@ impl<'a> KiteCliAdapter<'a> {
                     plain_reason: explain_kite_rejection(et, &msg),
                     raw_reason: format!("{et}: {msg}"),
                 }),
-                // MF-2 & R2-MF1: DataException, TimeoutError, GeneralException, NetworkException,
+                // DataException, TimeoutError, GeneralException, NetworkException,
                 // CloudflareBlocked, or unknown on an order mutation MUST become AmbiguousNetwork!
                 _ => {
                     if is_order_mutation {
@@ -584,7 +576,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
     }
 
     fn fetch_margins(&self, now_utc: DateTime<Utc>) -> Result<MarginsSnapshot, BrokerError> {
-        // R7-2: Verify authenticated account identity before returning account-scoped data!
+        // Verify authenticated account identity before returning account-scoped data!
         self.ensure_verified_account_identity()?;
         let data = self.exec_json(&["user".into(), "margins".into()], false)?;
         parse_kite_margins_data(&data, now_utc)
@@ -659,7 +651,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
             args.push(mp);
         }
         if req.confirm {
-            // R5-2: Verify authenticated CLI account identity before sending any live order!
+            // Verify authenticated CLI account identity before sending any live order!
             self.ensure_verified_account_identity()?;
             args.push("--confirm".into());
         }
@@ -698,7 +690,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
         }
         let mp_param = validate_market_protection_param(req.order_type, req.market_protection)?;
 
-        // R5-1: Installed `kite` CLI requires `--order-id <ORDER_ID>` (not a positional arg)!
+        // Installed `kite` CLI requires `--order-id <ORDER_ID>` (not a positional arg)!
         let mut args = vec![
             "orders".into(),
             "modify".into(),
@@ -709,7 +701,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
             "--quantity".into(),
             req.quantity.to_string(),
         ];
-        // R2-SF6: Always forward --validity (and --validity-ttl) on CLI modify!
+        // Always forward --validity (and --validity-ttl) on CLI modify!
         push_validity_args(&mut args, req.validity)?;
         if let Some(p) = req.price {
             args.push("--price".into());
@@ -724,7 +716,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
             args.push(mp);
         }
         if req.confirm {
-            // R5-2: Verify authenticated CLI account identity before sending any live modify!
+            // Verify authenticated CLI account identity before sending any live modify!
             self.ensure_verified_account_identity()?;
             args.push("--confirm".into());
         }
@@ -755,7 +747,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
         self.enforce_source_policy(req.internal_id, &req.source, "cancel_order")?;
         self.ensure_live_mode()?;
         let broker_order_id = validate_broker_order_id(&req.broker_order_id)?;
-        // R5-1: Installed `kite` CLI requires `--order-id <ORDER_ID>` (not a positional arg)!
+        // Installed `kite` CLI requires `--order-id <ORDER_ID>` (not a positional arg)!
         let mut args = vec![
             "orders".into(),
             "cancel".into(),
@@ -763,7 +755,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
             broker_order_id.to_string(),
         ];
         if req.confirm {
-            // R5-2: Verify authenticated CLI account identity before sending any live cancel!
+            // Verify authenticated CLI account identity before sending any live cancel!
             self.ensure_verified_account_identity()?;
             args.push("--confirm".into());
         }

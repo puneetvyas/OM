@@ -72,7 +72,7 @@ impl Ledger {
                 ],
             )?;
             if changed == 0 {
-                // R4-1: Compare incoming fill against persisted record numerically (Price == Decimal);
+                // Compare incoming fill against persisted record numerically (Price == Decimal);
                 // ignore ONLY exact duplicates (e.g., 1499.50 == 1499.5).
                 let (persisted_internal_id, persisted_qty, persisted_price_str): (
                     String,

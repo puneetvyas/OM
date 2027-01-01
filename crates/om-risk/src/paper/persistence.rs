@@ -38,7 +38,7 @@ pub(super) struct SaveTarget {
     last_error: Option<String>,
 }
 
-/// Serializable durable snapshot of Paper Engine state persisted in SQLite or auto-save file (#17).
+/// Serializable durable snapshot of Paper Engine state persisted in SQLite or auto-save file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaperStateSnapshot {
     now_utc: DateTime<Utc>,

@@ -3,12 +3,15 @@ name = "om-broker"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Broker contract with Kite Connect and Kite CLI adapters, market-feed decoding and pre-market checks"
 
 [dependencies]
 chrono.workspace = true
 om-domain = { path = "../om-domain" }
 om-storage = { path = "../om-storage" }
-rusqlite.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -16,3 +19,10 @@ sha2.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+om-storage = { path = "../om-storage", features = ["test-support"] }
+
+[lints]
+workspace = true

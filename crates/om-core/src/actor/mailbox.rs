@@ -1,6 +1,6 @@
 //! The queue of commands waiting for an account's thread.
 
-use crate::ipc::{IpcCommand, IpcResponse};
+use om_ipc::{IpcCommand, IpcResponse};
 use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;

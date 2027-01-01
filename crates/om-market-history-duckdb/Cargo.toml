@@ -3,6 +3,10 @@ name = "om-market-history-duckdb"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Optional DuckDB and Parquet store for ticks and candles"
 
 [dependencies]
 chrono.workspace = true
@@ -11,3 +15,6 @@ om-domain = { path = "../om-domain" }
 om-market-history = { path = "../om-market-history" }
 rust_decimal.workspace = true
 uuid.workspace = true
+
+[lints]
+workspace = true

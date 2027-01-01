@@ -6,7 +6,7 @@ use crate::adapter::{
     UnsupportedBrokerRow,
 };
 use crate::instruments::{parse_kite_instruments_csv, InstrumentParseReport};
-use crate::kite_ws::{
+use crate::kite_rows::{
     parse_exchange_str, parse_kite_order_row, parse_kite_timestamp_ist_or_rfc3339, RowParseOutcome,
 };
 use crate::session::{KiteSessionManager, KITE_API_BASE_URL};
@@ -20,7 +20,7 @@ use std::sync::RwLock;
 
 /// Definite Kite Connect error types that guarantee an order was rejected (never accepted).
 /// Note: `DataException` means Kite's API failed to understand its own OMS reply (so the order
-/// may already be live!) and is intentionally EXCLUDED so it maps to `AmbiguousNetwork` (R2-MF1).
+/// may already be live!) and is intentionally EXCLUDED so it maps to `AmbiguousNetwork`.
 pub(crate) fn is_definite_kite_rejection(error_type: &str) -> bool {
     matches!(
         error_type,
@@ -32,7 +32,7 @@ pub(crate) fn is_definite_kite_rejection(error_type: &str) -> bool {
     )
 }
 
-/// Validates a Zerodha `broker_order_id` before interpolating into REST URLs or CLI arguments (R3-1).
+/// Validates a Zerodha `broker_order_id` before interpolating into REST URLs or CLI arguments.
 /// Strictly requires non-empty ASCII alphanumeric characters so malformed IDs such as `[1001-1003]`,
 /// `{a,b}`, `../orders`, or whitespace can never trigger curl URL globbing or path traversal.
 pub(crate) fn validate_broker_order_id(broker_order_id: &str) -> Result<&str, BrokerError> {
@@ -44,7 +44,7 @@ pub(crate) fn validate_broker_order_id(broker_order_id: &str) -> Result<&str, Br
     Ok(broker_order_id)
 }
 
-/// Validates a broker acknowledgement `order_id` returned by `place`, `modify`, or `cancel` (R5-5).
+/// Validates a broker acknowledgement `order_id` returned by `place`, `modify`, or `cancel`.
 /// Any missing, malformed, or mismatched ID is routed to `BrokerError::AmbiguousNetwork` (exit 7)
 /// so reconciliation resolves it against `GET /orders` rather than silently binding a wrong ID.
 pub(crate) fn validate_ack_order_id(
@@ -70,7 +70,7 @@ pub(crate) fn validate_ack_order_id(
     Ok(id.to_string())
 }
 
-/// Validates and formats `market_protection` for `Market` and `StopLossMarket` (`SL-M`) orders (MF-5).
+/// Validates and formats `market_protection` for `Market` and `StopLossMarket` (`SL-M`) orders.
 /// Never sends `"0"`; returns `Ok(Some("-1"))` for `Auto` or `Ok(Some(pct))` for positive `%`.
 pub(crate) fn validate_market_protection_param(
     order_type: OrderType,
@@ -126,7 +126,7 @@ impl<'a> KiteConnectAdapter<'a> {
     }
 
     /// Re-authenticates an existing `KiteConnectAdapter` in place after expiry or `TokenException`
-    /// without needing to rebuild the adapter (SF-S2).
+    /// without needing to rebuild the adapter.
     pub fn relogin_with_request_token(
         &self,
         request_token: &str,
@@ -139,7 +139,7 @@ impl<'a> KiteConnectAdapter<'a> {
         guard.exchange_request_token(self.transport, request_token, now_utc)
     }
 
-    /// Hard guard: refuses any live broker order mutation unless the session is in `TradingMode::Live` (MF-1).
+    /// Hard guard: refuses any live broker order mutation unless the session is in `TradingMode::Live`.
     fn ensure_live_mode(&self) -> Result<(), BrokerError> {
         let guard = self
             .session
@@ -208,7 +208,7 @@ impl<'a> KiteConnectAdapter<'a> {
         is_order_mutation: bool,
         used_access_token: &str,
     ) -> Result<serde_json::Value, BrokerError> {
-        // 3xx redirects, 408 timeout, and 5xx server errors are NEVER definite order rejections (MF-2).
+        // 3xx redirects, 408 timeout, and 5xx server errors are NEVER definite order rejections.
         if resp.status >= 500 || resp.status == 408 || (300..400).contains(&resp.status) {
             return if is_order_mutation {
                 Err(BrokerError::AmbiguousNetwork(format!(
@@ -224,7 +224,7 @@ impl<'a> KiteConnectAdapter<'a> {
         }
 
         // HTTP 429 rate limit: if Kite returns an explicit JSON error envelope, classify as RateLimited;
-        // if bare/non-JSON on a mutation, treat fail-safely as AmbiguousNetwork (SF-O2).
+        // if bare/non-JSON on a mutation, treat fail-safely as AmbiguousNetwork.
         if resp.status == 429 {
             if let Ok(body) = serde_json::from_slice::<serde_json::Value>(&resp.body) {
                 if body.get("status").and_then(|v| v.as_str()) == Some("error") {
@@ -266,7 +266,7 @@ impl<'a> KiteConnectAdapter<'a> {
                     )),
                 };
             }
-            // HTTP 200 with unrecognized JSON or missing status MUST NOT be treated as Rejected (MF-2)!
+            // HTTP 200 with unrecognized JSON or missing status MUST NOT be treated as Rejected!
             return if is_order_mutation {
                 Err(BrokerError::AmbiguousNetwork(format!(
                     "HTTP 200 with unrecognized status ({status_str:?}) on order mutation"
@@ -285,7 +285,7 @@ impl<'a> KiteConnectAdapter<'a> {
             .unwrap_or("unknown broker error")
             .to_string();
 
-        // MF-4 & R2-SF2: ONLY `TokenException` invalidates the session, and ONLY if the failed
+        // ONLY `TokenException` invalidates the session, and ONLY if the failed
         // token still matches the active session (so a late 403 never kills a fresh re-login).
         if error_type == Some("TokenException") {
             if let Ok(mut guard) = self.session.write() {
@@ -296,7 +296,7 @@ impl<'a> KiteConnectAdapter<'a> {
             )));
         }
 
-        // MF-2: Return Rejected ONLY for explicit status=="error" with an allowlisted definite rejection type.
+        // Return Rejected ONLY for explicit status=="error" with an allowlisted definite rejection type.
         if status_str == Some("error") {
             if let Some(et) = error_type {
                 if is_definite_kite_rejection(et) {
@@ -828,7 +828,7 @@ pub(crate) fn parse_kite_trades_array(
             .and_then(|v| v.as_u64())
             .filter(|&q| q > 0)
             .ok_or_else(|| BrokerError::Parse(format!("trade[{idx}] missing positive quantity")))?;
-        // MF-7: Trade price is strictly required (never silently defaulted to 0).
+        // Trade price is strictly required (never silently defaulted to 0).
         let average_price = required_json_price(
             item.get("average_price"),
             &format!("trade[{idx}].average_price"),
@@ -859,7 +859,7 @@ pub(crate) fn parse_kite_positions_data(
 ) -> Result<PositionsFetchResult, BrokerError> {
     let mut unsupported = Vec::new();
     let mut parse_list = |key: &str| -> Result<Vec<PositionEntry>, BrokerError> {
-        // MF-7: Both 'net' and 'day' arrays are strictly required (missing 'net' must NOT look like flat book!).
+        // Both 'net' and 'day' arrays are strictly required (missing 'net' must NOT look like flat book!).
         let arr = data.get(key).and_then(|v| v.as_array()).ok_or_else(|| {
             BrokerError::Parse(format!("positions payload missing '{key}' array"))
         })?;
@@ -920,7 +920,7 @@ pub(crate) fn parse_kite_positions_data(
                         "positions.{key}[{idx}] missing integer 'instrument_token'"
                     ))
                 })?;
-            // MF-7: Missing position quantity MUST fail parsing, NEVER silently become 0!
+            // Missing position quantity MUST fail parsing, NEVER silently become 0!
             let quantity = item
                 .get("quantity")
                 .and_then(|v| v.as_i64())

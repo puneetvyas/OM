@@ -7,7 +7,7 @@ use om_broker::{
     TickMode,
 };
 use om_domain::{
-    map_kite_status, Exchange, MarketProtection, Money, OmConfig, Order, OrderEvent, OrderRole,
+    map_broker_status, Exchange, MarketProtection, Money, OmConfig, Order, OrderEvent, OrderRole,
     OrderSource, OrderState, OrderType, Price, Product, Side, TradingMode, Validity,
 };
 use om_risk::{
@@ -288,7 +288,8 @@ pub fn sync_ledger_from_paper(ledger: &mut Ledger, paper: &PaperBrokerAdapter, n
         };
         let broker_order_id = snap.broker_order_id.clone();
         let from = order.state;
-        let event = match map_kite_status(&snap.status, snap.quantity, snap.filled_quantity).state {
+        let event = match map_broker_status(&snap.status, snap.quantity, snap.filled_quantity).state
+        {
             OrderState::Acknowledged if order.broker_order_id.is_none() => {
                 OrderEvent::BrokerAcknowledged {
                     broker_order_id,
