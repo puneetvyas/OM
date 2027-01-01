@@ -1,33 +1,44 @@
-//! Dedicated blocking per-account execution actor (`AGENTS.md`, `EXECUTION-INVARIANTS.md`).
+//! One dedicated thread per account and mode (`docs/EXECUTION-INVARIANTS.md`).
 //!
-//! Modular layout:
-//! - `mod.rs`: configuration, dual-priority `AccountActorHandle` (Halt bypasses regular queue),
-//!   `AccountActorGuard`, and blocking OS thread bootstrap.
-//! - `snapshot.rs`: fail-closed `ActorSnapshotCache` & `ExecutionStateProvider` implementation.
-//! - `runtime.rs`: `AccountRuntime` state struct and unified `tick()` driving Paper fill drains,
-//!   WS postbacks, queued order dispatches, active Flatten continuation, daily loss auto-Halt,
-//!   and reconnect/periodic reconciliation.
-//! - `commands.rs`: clean `&mut self` command handlers on `AccountRuntime`.
+//! | Module | Responsibility |
+//! | --- | --- |
+//! | `mailbox` | Waiting commands; Halt first |
+//! | `runtime` | The account's state and the work repeated on every tick |
+//! | `commands` | Answering one command |
+//! | `flatten` | Driving Flatten sessions |
+//! | `broker_view` | Last known positions, holdings and margins |
+//! | `snapshot` | State handed to the Risk Gate |
+//! | `pnl` | P&L and the daily loss limit |
+//! | `schedule` | When to reconcile and re-read positions |
+//!
+//! The thread knows its broker only as a `BrokerAdapter`; nothing here depends on which one it is.
 
+mod broker_view;
 mod commands;
+mod flatten;
+mod mailbox;
+mod pnl;
 mod runtime;
+mod schedule;
 mod snapshot;
 
 use crate::history_sink::OffPathHistorySink;
 use crate::ipc::{exit_codes, IpcCommand, IpcResponse};
-use crate::market_hub::MarketHub;
+use crate::market_data::MarketHub;
 use crate::reconciler::ReconciliationReport;
+use mailbox::{Envelope, Mailbox, Refused};
 use om_broker::{BrokerAdapter, MarketCalendar, SntpMeasurement};
 use om_domain::{OmConfig, Price, TradingMode};
-use om_risk::PaperBrokerAdapter;
 use om_storage::Ledger;
+use runtime::{run_account_thread, AccountParts};
 use std::collections::BTreeMap;
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 use tokio::sync::oneshot;
 
-/// Configuration bundle passed when spawning an [`AccountActorHandle`].
+/// Settings for one account's thread.
 pub struct AccountActorConfig {
     pub account_id: String,
     pub mode: TradingMode,
@@ -38,10 +49,8 @@ pub struct AccountActorConfig {
     pub clock_measurement: Option<SntpMeasurement>,
     pub periodic_reconcile_secs: u64,
     pub consecutive_reject_halt_threshold: u32,
-    /// Interval between background `tick()` sweeps in milliseconds (default 50ms).
+    /// Longest pause between background sweeps, 5 to 250 ms.
     pub tick_interval_ms: u64,
-    /// Optional reference to the Paper Engine so fills reach SQLite immediately (`P1`).
-    pub paper_adapter: Option<Arc<PaperBrokerAdapter>>,
 }
 
 impl AccountActorConfig {
@@ -57,40 +66,19 @@ impl AccountActorConfig {
             periodic_reconcile_secs: 60,
             consecutive_reject_halt_threshold: 5,
             tick_interval_ms: 50,
-            paper_adapter: None,
         }
     }
-
-    /// Attaches a `PaperBrokerAdapter` so `AccountRuntime::tick` drains simulated fills
-    /// immediately into the SQLite ledger without waiting for periodic reconciliation (`P1`).
-    pub fn with_paper_adapter(mut self, paper: Arc<PaperBrokerAdapter>) -> Self {
-        self.paper_adapter = Some(paper);
-        self
-    }
 }
 
-pub(crate) enum ActorMessage {
-    Command {
-        req_id: String,
-        command: IpcCommand,
-        reply: oneshot::Sender<IpcResponse>,
-    },
-    Shutdown,
-}
-
-/// Async-friendly handle to a dedicated blocking per-account execution actor thread.
-///
-/// Uses a dedicated high-priority `halt_tx` channel for [`IpcCommand::RiskHalt`] so emergency
-/// Halts are NEVER refused or delayed when the ordinary command queue is full (`P1`).
+/// Sends commands to an account's thread. Cheap to clone.
 #[derive(Clone)]
 pub struct AccountActorHandle {
     account_id: String,
     mode: TradingMode,
-    halt_tx: SyncSender<ActorMessage>,
-    cmd_tx: SyncSender<ActorMessage>,
+    mailbox: Arc<Mailbox>,
 }
 
-/// Guard holding the actor thread handle so tests and daemon shutdown join cleanly.
+/// Owns an account's thread. Dropping it stops the thread and waits for it to finish.
 pub struct AccountActorGuard {
     handle: AccountActorHandle,
     thread: Option<JoinHandle<()>>,
@@ -101,19 +89,15 @@ impl AccountActorGuard {
         self.handle.clone()
     }
 
-    pub fn shutdown(mut self) {
-        let _ = self.handle.halt_tx.send(ActorMessage::Shutdown);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
+    pub fn shutdown(self) {}
 }
 
 impl Drop for AccountActorGuard {
     fn drop(&mut self) {
-        let _ = self.handle.halt_tx.try_send(ActorMessage::Shutdown);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        self.handle.mailbox.request_shutdown();
+        if let Some(thread) = self.thread.take() {
+            // A panic was already printed by the thread itself.
+            let _ = thread.join();
         }
     }
 }
@@ -127,52 +111,51 @@ impl AccountActorHandle {
         self.mode
     }
 
-    /// Sends one IPC command to the blocking actor thread and awaits its structured response.
-    /// `RiskHalt` routes through the dedicated high-priority Halt channel (`P1`).
-    pub async fn execute(&self, req_id: String, command: IpcCommand) -> IpcResponse {
-        let is_halt = matches!(command, IpcCommand::RiskHalt { .. });
-        let (reply_tx, reply_rx) = oneshot::channel();
-        let msg = ActorMessage::Command {
-            req_id: req_id.clone(),
+    /// Sends one command and waits for the answer.
+    pub async fn execute(&self, request_id: String, command: IpcCommand) -> IpcResponse {
+        let may_change_orders = command.may_change_orders();
+        let (reply, answer) = oneshot::channel();
+        let posted = self.mailbox.post(Envelope {
+            request_id: request_id.clone(),
             command,
-            reply: reply_tx,
-        };
-        let send_res = if is_halt {
-            self.halt_tx.try_send(msg)
-        } else {
-            self.cmd_tx.try_send(msg)
-        };
-        if send_res.is_err() {
+            reply,
+            received: Instant::now(),
+        });
+        let account = format!("account '{}' ({:?})", self.account_id, self.mode);
+        if let Err(refused) = posted {
+            let message = match refused {
+                Refused::Full => format!("{account} has too many commands waiting"),
+                Refused::Closed => format!("{account} is stopped"),
+            };
             return IpcResponse::err(
-                req_id,
+                request_id,
                 exit_codes::INFRA_ERROR,
                 "ACTOR_UNAVAILABLE",
-                format!(
-                    "account actor ({}/{:?}) queue is full or stopped",
-                    self.account_id, self.mode
-                ),
+                message,
                 None,
             );
         }
-        match reply_rx.await {
-            Ok(resp) => resp,
+        match answer.await {
+            Ok(response) => response,
             Err(_) => IpcResponse::err(
-                req_id,
-                exit_codes::INFRA_ERROR,
+                request_id,
+                if may_change_orders {
+                    exit_codes::UNKNOWN_ORDER
+                } else {
+                    exit_codes::INFRA_ERROR
+                },
                 "ACTOR_CLOSED",
-                format!(
-                    "account actor ({}/{:?}) terminated before replying",
-                    self.account_id, self.mode
-                ),
+                format!("{account} stopped before answering"),
                 None,
             ),
         }
     }
 }
 
-/// Spawns one dedicated blocking OS thread owning `Ledger`, `BrokerAdapter`, and `AccountExecutor`.
+/// Starts an account's thread and waits for its first reconciliation.
 ///
-/// Startup runs WS-Buffer-First reconciliation + `recover_account` before serving commands (`E12`).
+/// Commands are served only after that has succeeded, so no order is judged against a ledger that
+/// has not been compared with the broker.
 pub fn spawn_account_actor(
     cfg: AccountActorConfig,
     ledger: Ledger,
@@ -180,61 +163,46 @@ pub fn spawn_account_actor(
     hub: Arc<MarketHub>,
     history_sink: Option<Arc<OffPathHistorySink>>,
 ) -> Result<(AccountActorGuard, ReconciliationReport), String> {
-    let account_id = cfg.account_id.clone();
-    let mode = cfg.mode;
-    let (halt_tx, halt_rx) = mpsc::sync_channel::<ActorMessage>(64);
-    let (cmd_tx, cmd_rx) = mpsc::sync_channel::<ActorMessage>(256);
-    let (boot_tx, boot_rx) = mpsc::sync_channel::<Result<ReconciliationReport, String>>(1);
-
-    let thread_name = format!("om-actor-{}-{:?}", account_id, mode);
-    let handle_clone = AccountActorHandle {
-        account_id: account_id.clone(),
-        mode,
-        halt_tx,
-        cmd_tx,
+    let handle = AccountActorHandle {
+        account_id: cfg.account_id.clone(),
+        mode: cfg.mode,
+        mailbox: Arc::new(Mailbox::new()),
     };
-
+    let mailbox = Arc::clone(&handle.mailbox);
+    let (started_tx, started_rx) = mpsc::sync_channel(1);
+    let parts = AccountParts {
+        cfg,
+        ledger,
+        adapter,
+        hub,
+        history_sink,
+    };
     let thread = thread::Builder::new()
-        .name(thread_name)
-        .spawn(move || {
-            runtime::run_actor_thread(
-                cfg,
-                ledger,
-                adapter,
-                hub,
-                history_sink,
-                halt_rx,
-                cmd_rx,
-                boot_tx,
-            );
-        })
-        .map_err(|e| format!("failed to spawn account actor thread: {e}"))?;
-
-    let boot_report = boot_rx
+        .name(format!("om-actor-{}-{:?}", handle.account_id, handle.mode))
+        .spawn(move || run_account_thread(parts, mailbox, started_tx))
+        .map_err(|e| format!("cannot start account thread: {e}"))?;
+    let guard = AccountActorGuard {
+        handle,
+        thread: Some(thread),
+    };
+    let report = started_rx
         .recv()
-        .map_err(|_| "account actor thread exited during startup".to_string())??;
-
-    Ok((
-        AccountActorGuard {
-            handle: handle_clone,
-            thread: Some(thread),
-        },
-        boot_report,
-    ))
+        .map_err(|_| "account thread ended during startup".to_string())??;
+    Ok((guard, report))
 }
 
-/// Parses a `BOUNDED_LIMIT` CLI specification (`"EXCHANGE:SYMBOL=PRICE"` or `"EXCHANGE:SYMBOL:PRODUCT=PRICE"`).
+/// Parses `--limit` entries: `EXCHANGE:SYMBOL=PRICE` or `EXCHANGE:SYMBOL:PRODUCT=PRICE`.
 pub fn parse_bounded_limit_entries(raw: &[String]) -> Result<BTreeMap<String, Price>, String> {
-    let mut map = BTreeMap::new();
-    for entry in raw {
-        let Some((key, val)) = entry.split_once('=') else {
-            return Err(format!(
-                "invalid --limit entry '{entry}': expected EXCHANGE:SYMBOL=PRICE or EXCHANGE:SYMBOL:PRODUCT=PRICE"
-            ));
-        };
-        let price = Price::from_str_exact(val.trim())
-            .map_err(|e| format!("invalid price in --limit '{entry}': {e}"))?;
-        map.insert(key.trim().to_ascii_uppercase(), price);
-    }
-    Ok(map)
+    raw.iter()
+        .map(|entry| {
+            let (key, price) = entry.split_once('=').ok_or_else(|| {
+                format!(
+                    "invalid --limit entry '{entry}': expected EXCHANGE:SYMBOL=PRICE or EXCHANGE:SYMBOL:PRODUCT=PRICE"
+                )
+            })?;
+            let price = Price::from_str_exact(price.trim())
+                .map_err(|e| format!("invalid price in --limit '{entry}': {e}"))?;
+            Ok((key.trim().to_ascii_uppercase(), price))
+        })
+        .collect()
 }

@@ -1781,3 +1781,117 @@ fn p1_3_save_from_another_account_mode_schema_or_format_is_refused() {
     assert!(new_paper().with_auto_save_path(&path).is_ok());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+// ---------------------------------------------------------------------------------------------
+// Phase 1D Round 2 (`docs/reviews/phase-1d-review.md`)
+// ---------------------------------------------------------------------------------------------
+
+/// Submits whatever is ready, `after_secs` into the fixture's day.
+fn submit_again(
+    session: &mut FlattenSession,
+    fx: &mut FlattenFixture,
+    exec: &mut AccountExecutor<'_>,
+    pricing: &FlattenPricing,
+    after_secs: i64,
+) -> om_risk::FlattenSubmitSummary {
+    session
+        .submit_ready_legs(
+            exec,
+            &mut fx.ledger,
+            &fx.positions,
+            &fx.provider,
+            &fx.cfg,
+            pricing,
+            sample_utc() + Duration::seconds(after_secs),
+            fx.mono + StdDuration::from_secs(after_secs as u64),
+        )
+        .unwrap()
+}
+
+fn order_rows(ledger: &Ledger) -> i64 {
+    ledger
+        .connection()
+        .query_row("SELECT COUNT(*) FROM orders", [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn phase_1d_r2_2_a_close_refused_for_the_same_reason_is_recorded_once() {
+    let mut fx = FlattenFixture::new();
+    let paper = detach_paper(&mut fx);
+    let mut exec = new_executor(&paper, &fx.cfg);
+    recover_on_start(&mut exec, &mut fx.ledger, &fx.cfg);
+    fx.positions.retain(|p| p.tradingsymbol == "INFY");
+    fx.provider.set_default_market(RiskMarketSnapshot {
+        tick_freshness: om_broker::TickFreshness::Stale,
+        ..fresh_market("1500")
+    });
+    let mut session = FlattenSession::initiate(
+        true,
+        FlattenTarget::AllPositions,
+        &mut exec,
+        &mut fx.ledger,
+        &[],
+        &fx.positions,
+        &[],
+        sample_utc(),
+        fx.mono,
+    )
+    .unwrap();
+
+    for second in 0..20 {
+        let summary = submit_again(&mut session, &mut fx, &mut exec, &MARKET, second);
+        assert_eq!(summary.blocked_or_warn_legs.len(), 1, "{summary:?}");
+    }
+    assert_eq!(order_rows(&fx.ledger), 1);
+
+    fx.provider.set_default_market(fresh_market("1500"));
+    let summary = submit_again(&mut session, &mut fx, &mut exec, &MARKET, 21);
+    assert_eq!(summary.queued_legs.len(), 1, "{summary:?}");
+}
+
+#[test]
+fn phase_1d_r2_2_a_restart_keeps_the_limit_price_the_operator_confirmed() {
+    let mut fx = FlattenFixture::new();
+    let paper = detach_paper(&mut fx);
+    let mut exec = new_executor(&paper, &fx.cfg);
+    recover_on_start(&mut exec, &mut fx.ledger, &fx.cfg);
+    flatten_one(&mut fx, &mut exec, &resting_close());
+
+    let loaded = FlattenSession::load_active(&fx.ledger, "ACC1").unwrap();
+    assert_eq!(loaded[0].pricing, resting_close());
+}
+
+#[test]
+fn phase_1d_r2_2_flatten_never_buys_back_delivery_stock_that_was_sold() {
+    let fx = FlattenFixture::new();
+    let mut row = fx.positions[0].clone();
+    assert!(FlattenTarget::AllPositions.would_close(&row));
+    row.product = Product::CNC;
+    row.quantity = -10;
+    assert!(!FlattenTarget::AllPositions.would_close(&row));
+    row.product = Product::MIS;
+    assert!(FlattenTarget::AllPositions.would_close(&row));
+}
+
+#[test]
+fn phase_1d_r2_8_margin_is_estimated_by_the_broker_or_not_at_all() {
+    let paper = new_paper();
+    paper.register_instrument(Exchange::NFO, "NIFTYCE", 1, true, Decimal::new(5, 2));
+    let query = |exchange, tradingsymbol, product, side| {
+        paper.estimate_margin(&om_broker::MarginQuery {
+            exchange,
+            tradingsymbol,
+            product,
+            side,
+            quantity: 10,
+            reference_price: price("100"),
+        })
+    };
+    let bought = query(Exchange::NFO, "NIFTYCE", Product::NRML, Side::Buy);
+    assert_eq!(bought, Some(money("1000")), "a buyer pays the premium");
+    let written = query(Exchange::NFO, "NIFTYCE", Product::NRML, Side::Sell);
+    assert_eq!(written, None, "writing has no safe estimate");
+    let unknown = query(Exchange::NSE, "NOSUCH", Product::MIS, Side::Buy);
+    assert_eq!(unknown, None);
+}

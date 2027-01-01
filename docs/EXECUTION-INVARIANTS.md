@@ -1,7 +1,8 @@
 # Execution Invariants
 
 Rules that `crates/om-risk` must keep, whatever is added later. Each has a permanent test in
-`crates/om-risk/tests/execution_invariants.rs` or `crates/om-risk/src/rate_limiter/tests.rs`.
+`crates/om-risk/tests/execution_invariants.rs` or `crates/om-risk/src/rate_limiter/tests.rs`; the
+service rules below are tested in `crates/om-core/tests/phase_1d_review_r2.rs`.
 Change a rule here and in its ADR before changing the code.
 
 ## Ownership
@@ -35,6 +36,22 @@ The queue, the approval and the broker handle are private to `om-risk`. Other cr
 | E11 | Paper state that cannot be saved is reported. | New orders pause until a save succeeds. | `p1_2_failed_save_is_visible_and_pauses_new_orders_until_fixed` |
 | E12 | No order is accepted or sent before recovery. | Only `recover_account` marks an executor ready, after orders **and** Flatten sessions are recovered. Until then, and after any later recovery that fails, it returns `RecoveryRequired`. Cancels and Halt always work, so a broken ledger cannot disable them. | `r4_unrecovered_executor_takes_no_orders_but_can_still_cancel_and_halt`, `r5_failed_account_recovery_leaves_the_executor_unready_until_a_retry_succeeds` |
 | E13 | Halt does not depend on the caller's list of orders. | Open orders come from the ledger. In-memory copies are used only where the ledger cannot answer. | `r4_halt_finds_orders_the_caller_did_not_list_and_empties_the_queue`, `r4_halt_uses_last_known_orders_only_where_the_ledger_cannot_answer` |
+
+### Service rules (`om-core`)
+
+| # | Invariant | How it is kept | Test |
+| --- | --- | --- | --- |
+| S1 | A Halt waits for at most one broker read. | It has its own lane, and long work asks between reads whether one is waiting. | `r2_5_halt_overtakes_an_order_that_is_still_reading_the_broker` |
+| S2 | An order is not sent long after it was asked for. | Order commands that waited more than 5 s are refused. | `r2_5_an_order_that_waited_too_long_is_not_sent` |
+| S3 | A failed read never removes protection. | The last known positions are kept for Halt and the loss limit; new orders need a fresh read. | `r2_3_halt_keeps_a_protective_stop_after_a_failed_position_read` |
+| S4 | A mismatch Halt means a real difference. | Ledger and broker are compared over the same period, and the difference must appear twice. | `r2_1_*` |
+| S5 | Failing work backs off. | Each kind of repeated work has its own timer with growing waits. | `r2_4_*`, `r2_2_*` |
+| S6 | A repeated request ID never reports a success that did not happen. | Compare the first risk request, then report the current order. Changed terms are refused even after modification. | `r2_6_a_repeated_request_reports_what_became_of_the_first` |
+| S7 | The operator confirms only warnings they have seen. | Warnings that are new since the draft was judged stop the confirmation. | `r2_6_confirming_a_draft_does_not_accept_warnings_nobody_has_seen` |
+| S8 | An unknown value is a refusal. | Instruments, contract sizes and margins are optional values without defaults. | `r2_8_*` |
+| S9 | A lost answer is never reported as "nothing happened". | `may_change_orders` decides exit 7. | `a_lost_answer_is_exit_7_for_anything_that_may_have_changed_an_order` (`tt`) |
+| S10 | A postback cannot resolve an ambiguous tag. | Only a unique book match establishes identity for an unknown submission. | `lone_postback_cannot_prove_a_unique_tag_match` |
+| S11 | Active orders cannot age out of reconciliation. | Include all active rows alongside recent history. | `older_unknown_is_checked_even_after_two_thousand_newer_orders` |
 
 ### E10: when a Flatten leg is finished
 
@@ -80,7 +97,16 @@ the per-minute cap is reached. A cancel burst can also exceed the broker's own l
 cancel is reported and retried by the next Halt. Whether Zerodha counts modifies and cancels
 towards its limit is still open (`Z-2`).
 
-## Duties of the caller (Phase 1D)
+## Account service identity checks
+
+- A placement retry with a request ID must describe the original intent, even after a modify. Compare against the first saved risk request. Return the current order on an exact replay, refuse changed terms and fail closed if the original cannot be read.
+- A streamed update may advance an order with a known broker ID. Only reconciliation can establish a unique tag match for an unknown submission. Always include unresolved orders, even outside recent order history.
+
+See the [account identity tests](../crates/om-core/tests/regressions/identity.rs) and [recovery matrix](RECOVERY-MATRIX.md).
+
+## Duties of the caller
+
+`om-core` carries these out. They apply to any other caller too.
 
 - Call `recover_account` for each new executor. Until it succeeds, orders are refused (E12).
 - Run each account's executor, ledger and broker calls on one dedicated blocking thread or actor.
@@ -93,4 +119,4 @@ towards its limit is still open (`Z-2`).
 - Save broker fills and closures to the ledger before calling `refresh_barriers` or
   `reconcile_positions`.
 - Pass pending modifies to `reconcile_replace` with a fresh snapshot of the same broker order.
-- Show `durability_error` and `PersistenceFailed` to the operator.
+- Show `BrokerAdapter::degraded_reason` to the operator.

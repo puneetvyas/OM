@@ -909,7 +909,7 @@ instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick
     }
     let test_guard = InstrumentRefreshGuard::with_min_instruments(1);
     validate_and_save_instruments_to_sqlite(
-        &mut conn,
+        &conn,
         &InstrumentParseReport {
             instruments: ten,
             skipped_unsupported_exchange: 0,
@@ -928,7 +928,7 @@ instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick
         today,
     )
     .unwrap();
-    assert!(validate_and_save_instruments_to_sqlite(&mut conn, &header_only, &test_guard).is_err());
+    assert!(validate_and_save_instruments_to_sqlite(&conn, &header_only, &test_guard).is_err());
     assert_eq!(load_instruments_from_sqlite(&conn).unwrap().len(), 10);
 
     // 2) >50% row-count drop (10 -> 2) MUST NOT wipe existing rows!
@@ -939,7 +939,7 @@ instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick
         today,
     )
     .unwrap();
-    assert!(validate_and_save_instruments_to_sqlite(&mut conn, &shrunk, &test_guard).is_err());
+    assert!(validate_and_save_instruments_to_sqlite(&conn, &shrunk, &test_guard).is_err());
     assert_eq!(load_instruments_from_sqlite(&conn).unwrap().len(), 10);
 
     // 3) High malformed ratio (>5%) MUST NOT wipe existing rows!
@@ -950,7 +950,7 @@ instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick
         today,
     )
     .unwrap();
-    assert!(validate_and_save_instruments_to_sqlite(&mut conn, &high_bad, &test_guard).is_err());
+    assert!(validate_and_save_instruments_to_sqlite(&conn, &high_bad, &test_guard).is_err());
     assert_eq!(load_instruments_from_sqlite(&conn).unwrap().len(), 10);
 }
 
@@ -1383,7 +1383,7 @@ instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick
     let mut conn = Connection::open_in_memory().unwrap();
     om_storage::migrations::run_migrations(&mut conn).unwrap();
     validate_and_save_instruments_to_sqlite(
-        &mut conn,
+        &conn,
         &r2,
         &InstrumentRefreshGuard::with_min_instruments(1),
     )
@@ -1816,7 +1816,7 @@ fn r2_sf4_sf5_sf8_per_exchange_drop_duplicates_negative_tick_and_holidays_toml()
     let mut conn = Connection::open_in_memory().unwrap();
     om_storage::migrations::run_migrations(&mut conn).unwrap();
     assert!(validate_and_save_instruments_to_sqlite(
-        &mut conn,
+        &conn,
         &one_row,
         &InstrumentRefreshGuard::default(),
     )
@@ -1836,7 +1836,7 @@ fn r2_sf4_sf5_sf8_per_exchange_drop_duplicates_negative_tick_and_holidays_toml()
     }
     let r20 = parse_kite_instruments_csv(&csv_20, today).unwrap();
     let guard_small = InstrumentRefreshGuard::with_min_instruments(5);
-    validate_and_save_instruments_to_sqlite(&mut conn, &r20, &guard_small).unwrap();
+    validate_and_save_instruments_to_sqlite(&conn, &r20, &guard_small).unwrap();
     assert_eq!(load_instruments_from_sqlite(&conn).unwrap().len(), 20);
 
     let mut csv_no_mcx = String::from(
@@ -1846,8 +1846,7 @@ fn r2_sf4_sf5_sf8_per_exchange_drop_duplicates_negative_tick_and_holidays_toml()
         csv_no_mcx.push_str(&format!("{i},{i},NSE{i},NSE{i},100,,0,0.05,1,EQ,NSE,NSE\n"));
     }
     let r_no_mcx = parse_kite_instruments_csv(&csv_no_mcx, today).unwrap();
-    let err =
-        validate_and_save_instruments_to_sqlite(&mut conn, &r_no_mcx, &guard_small).unwrap_err();
+    let err = validate_and_save_instruments_to_sqlite(&conn, &r_no_mcx, &guard_small).unwrap_err();
     assert!(err.to_string().contains("MCX"), "got: {err}");
     assert_eq!(load_instruments_from_sqlite(&conn).unwrap().len(), 20);
 
@@ -2245,7 +2244,7 @@ fn r3_3_r3_4_r3_5_holidays_2026_2027_first_download_guards_and_quarantined_dupli
     let mut conn = Connection::open_in_memory().unwrap();
     om_storage::migrations::run_migrations(&mut conn).unwrap();
     assert!(validate_and_save_instruments_to_sqlite(
-        &mut conn,
+        &conn,
         &r100,
         &InstrumentRefreshGuard::default(),
     )
@@ -2256,7 +2255,7 @@ fn r3_3_r3_4_r3_5_holidays_2026_2027_first_download_guards_and_quarantined_dupli
     req_ex.insert(Exchange::NSE, 10);
     req_ex.insert(Exchange::MCX, 5);
     let ex_guard = InstrumentRefreshGuard::with_min_instruments(50).with_min_per_exchange(req_ex);
-    let err = validate_and_save_instruments_to_sqlite(&mut conn, &r100, &ex_guard).unwrap_err();
+    let err = validate_and_save_instruments_to_sqlite(&conn, &r100, &ex_guard).unwrap_err();
     assert!(err.to_string().contains("MCX"), "got: {err}");
 
     // 3) R3-5: Conflicting duplicate token (lot size 50 vs 75) is NEVER saved to SQLite!
@@ -2268,7 +2267,7 @@ instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick
     let conflict_rep = parse_kite_instruments_csv(conflict_csv, today).unwrap();
     assert_eq!(conflict_rep.conflicting_duplicates, vec![408065]);
     let saved = validate_and_save_instruments_to_sqlite(
-        &mut conn,
+        &conn,
         &conflict_rep,
         &InstrumentRefreshGuard::with_min_instruments(1),
     )

@@ -10,6 +10,8 @@
 //! 3. **Observable degradation:** Dropped records and persistence errors increment atomic counters
 //!    and surface via [`OffPathHistorySink::health`] and `tt doctor`.
 
+mod writer;
+
 use chrono::{DateTime, Utc};
 use om_market_history::{
     CandleQuery, CandleRecord, HistoryBackendKind, MarketHistoryError, MarketHistoryHealth,
@@ -110,76 +112,7 @@ impl OffPathHistorySink {
         let worker_metrics = Arc::clone(&metrics);
         let handle = thread::Builder::new()
             .name("om-history-sink".into())
-            .spawn(move || {
-                let mut tick_batch: Vec<TickRecord> = Vec::with_capacity(64);
-                let mut candle_batch: Vec<CandleRecord> = Vec::with_capacity(32);
-
-                let flush_batches =
-                    |ticks: &mut Vec<TickRecord>, candles: &mut Vec<CandleRecord>| {
-                        if !ticks.is_empty() {
-                            let batch = std::mem::take(ticks);
-                            if let Err(err) = worker_store.append_ticks(&batch) {
-                                worker_metrics.write_errors.fetch_add(1, Ordering::Relaxed);
-                                if let Ok(mut guard) = worker_metrics.last_error.lock() {
-                                    *guard = Some(err.to_string());
-                                }
-                            }
-                        }
-                        if !candles.is_empty() {
-                            let batch = std::mem::take(candles);
-                            if let Err(err) = worker_store.upsert_candles(&batch) {
-                                worker_metrics.write_errors.fetch_add(1, Ordering::Relaxed);
-                                if let Ok(mut guard) = worker_metrics.last_error.lock() {
-                                    *guard = Some(err.to_string());
-                                }
-                            }
-                        }
-                    };
-
-                while let Ok(item) = rx.recv() {
-                    match item {
-                        SinkWork::Tick(t) => {
-                            tick_batch.push(t);
-                            // Drain any already-queued ticks/candles into a single batch.
-                            while tick_batch.len() < 128 {
-                                match rx.try_recv() {
-                                    Ok(SinkWork::Tick(next_t)) => tick_batch.push(next_t),
-                                    Ok(SinkWork::Candle(next_c)) => candle_batch.push(next_c),
-                                    Ok(SinkWork::Flush(ack)) => {
-                                        flush_batches(&mut tick_batch, &mut candle_batch);
-                                        let res = worker_store.flush().map_err(|e| e.to_string());
-                                        let _ = ack.send(res);
-                                        break;
-                                    }
-                                    Ok(SinkWork::Shutdown) => {
-                                        flush_batches(&mut tick_batch, &mut candle_batch);
-                                        let _ = worker_store.flush();
-                                        return;
-                                    }
-                                    Err(_) => break,
-                                }
-                            }
-                            flush_batches(&mut tick_batch, &mut candle_batch);
-                        }
-                        SinkWork::Candle(c) => {
-                            candle_batch.push(c);
-                            flush_batches(&mut tick_batch, &mut candle_batch);
-                        }
-                        SinkWork::Flush(ack) => {
-                            flush_batches(&mut tick_batch, &mut candle_batch);
-                            let res = worker_store.flush().map_err(|e| e.to_string());
-                            let _ = ack.send(res);
-                        }
-                        SinkWork::Shutdown => {
-                            flush_batches(&mut tick_batch, &mut candle_batch);
-                            let _ = worker_store.flush();
-                            return;
-                        }
-                    }
-                }
-                flush_batches(&mut tick_batch, &mut candle_batch);
-                let _ = worker_store.flush();
-            })
+            .spawn(move || writer::run(rx, worker_store.as_ref(), &worker_metrics))
             .expect("spawn om-history-sink thread");
 
         Self {
@@ -223,6 +156,7 @@ impl OffPathHistorySink {
     }
 
     /// Waits for all already-queued writes to drain and calls `MarketHistoryStore::flush`.
+    /// Reports the first write or flush error since the preceding barrier. This does not retry lost records.
     pub fn flush_blocking(&self) -> Result<(), String> {
         let (ack_tx, ack_rx) = mpsc::channel();
         self.tx

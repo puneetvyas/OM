@@ -12,11 +12,12 @@ use crate::actor::AccountActorHandle;
 use crate::history_sink::OffPathHistorySink;
 use crate::ipc::{exit_codes, IpcCommand, IpcRequest, IpcResponse, IPC_SCHEMA_VERSION};
 use crate::lock::ExclusiveFileLock;
-use crate::market_hub::MarketHub;
-use chrono::Utc;
-use om_broker::InstrumentSearchQuery;
-use om_domain::TradingMode;
-use om_market_history::{CandleQuery, TickQuery, TimeRange};
+use crate::market_data::MarketHub;
+use chrono::{DateTime, Utc};
+use om_broker::{InstrumentSearchQuery, SubscriptionPriority};
+use om_domain::{Exchange, TradingMode};
+use om_market_history::{CandleQuery, MarketHistoryError, TickQuery, TimeRange};
+use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -34,7 +35,7 @@ pub struct CoreRouter {
     actors: HashMap<(String, TradingMode), AccountActorHandle>,
     hub: Arc<MarketHub>,
     history_sink: Option<Arc<OffPathHistorySink>>,
-    started_utc: chrono::DateTime<Utc>,
+    started_utc: DateTime<Utc>,
 }
 
 impl CoreRouter {
@@ -56,156 +57,82 @@ impl CoreRouter {
         &self.hub
     }
 
-    /// Dispatches one validated [`IpcRequest`] and returns a structured [`IpcResponse`].
+    /// Answers one request.
     pub async fn dispatch(&self, request: IpcRequest) -> IpcResponse {
+        let id = request.id;
         if request.schema_version != IPC_SCHEMA_VERSION {
             return IpcResponse::err(
-                request.id,
+                id,
                 exit_codes::INVALID_INPUT,
                 "SCHEMA_VERSION_MISMATCH",
                 format!(
-                    "unsupported IPC schema_version {} (expected {})",
-                    request.schema_version, IPC_SCHEMA_VERSION
+                    "unsupported IPC schema_version {} (expected {IPC_SCHEMA_VERSION})",
+                    request.schema_version
                 ),
                 None,
             );
         }
+        if let Some((account_id, mode)) = request.command.account_scope() {
+            return match self.actors.get(&(account_id.to_string(), mode)) {
+                Some(actor) => actor.execute(id, request.command).await,
+                None => IpcResponse::err(
+                    id,
+                    exit_codes::INVALID_INPUT,
+                    "UNKNOWN_ACCOUNT",
+                    format!("no account '{account_id}' is running in {mode:?} mode"),
+                    None,
+                ),
+            };
+        }
+        match self.answer_shared(request.command).await {
+            Ok(data) => IpcResponse::ok(id, data),
+            Err(e) => IpcResponse::err(id, e.exit_code, e.code, e.message, None),
+        }
+    }
 
-        let req_id = request.id;
-        match request.command {
-            IpcCommand::Ping => IpcResponse::ok(
-                req_id,
-                serde_json::json!({
-                    "service": "om-core",
-                    "schema_version": IPC_SCHEMA_VERSION,
-                    "started_utc": self.started_utc,
-                    "accounts": self.actors.keys().map(|(a, m)| serde_json::json!({"account_id": a, "mode": m})).collect::<Vec<_>>(),
-                    "feed_health": self.hub.feed_health(Utc::now(), Instant::now()),
-                }),
-            ),
+    /// Answers a command that is not about an account.
+    async fn answer_shared(&self, command: IpcCommand) -> Result<Value, SharedError> {
+        match command {
             IpcCommand::InstrumentsSearch {
                 query,
                 exchange,
                 instrument_type,
                 limit,
             } => {
-                let q = InstrumentSearchQuery {
+                let matches = self.hub.instruments().search(&InstrumentSearchQuery {
                     text: (!query.trim().is_empty()).then_some(query),
                     exchange,
                     expiry: None,
                     strike: None,
                     option_type: instrument_type,
                     limit: limit.clamp(1, 200),
-                };
-                let matches = self.hub.search_instruments(&q);
-                IpcResponse::ok(
-                    req_id,
-                    serde_json::json!({
-                        "count": matches.len(),
-                        "instruments": matches,
-                    }),
-                )
+                });
+                Ok(json!({ "count": matches.len(), "instruments": matches }))
             }
             IpcCommand::QuoteGet {
                 exchange,
                 tradingsymbol,
                 include_depth,
-            } => {
-                match self.hub.quote_snapshot(
-                    exchange,
-                    &tradingsymbol,
-                    include_depth,
-                    Utc::now(),
-                    Instant::now(),
-                ) {
-                    Some(q) => IpcResponse::ok(req_id, serde_json::json!(q)),
-                    None => IpcResponse::err(
-                        req_id,
-                        exit_codes::INVALID_INPUT,
-                        "QUOTE_NOT_FOUND",
-                        format!("no live quote cached for {exchange:?}:{tradingsymbol}"),
-                        None,
-                    ),
-                }
+            } => self.quote(exchange, &tradingsymbol, include_depth),
+            IpcCommand::HistoryHealth => {
+                let health = self.with_history(|sink| Ok(sink.health())).await?;
+                Ok(json!(health))
             }
-            IpcCommand::HistoryHealth => match &self.history_sink {
-                Some(sink) => {
-                    let sink = Arc::clone(sink);
-                    match tokio::task::spawn_blocking(move || sink.health()).await {
-                        Ok(h) => IpcResponse::ok(req_id, serde_json::json!(h)),
-                        Err(e) => IpcResponse::err(
-                            req_id,
-                            exit_codes::INFRA_ERROR,
-                            "HISTORY_HEALTH_FAILED",
-                            e.to_string(),
-                            None,
-                        ),
-                    }
-                }
-                None => IpcResponse::err(
-                    req_id,
-                    exit_codes::INFRA_ERROR,
-                    "HISTORY_DISABLED",
-                    "market history sink is not configured",
-                    None,
-                ),
-            },
             IpcCommand::HistoryTicks {
                 instrument_token,
                 from_utc,
                 to_utc,
                 limit,
             } => {
-                let Some(sink) = &self.history_sink else {
-                    return IpcResponse::err(
-                        req_id,
-                        exit_codes::INFRA_ERROR,
-                        "HISTORY_DISABLED",
-                        "market history sink is not configured",
-                        None,
-                    );
-                };
-                let range = match TimeRange::new(from_utc, to_utc) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        return IpcResponse::err(
-                            req_id,
-                            exit_codes::INVALID_INPUT,
-                            "INVALID_TIME_RANGE",
-                            e.to_string(),
-                            None,
-                        );
-                    }
-                };
                 let query = TickQuery {
                     instrument_token,
-                    range,
+                    range: time_range(from_utc, to_utc)?,
                     limit,
                 };
-                let sink = Arc::clone(sink);
-                match tokio::task::spawn_blocking(move || sink.query_ticks(&query)).await {
-                    Ok(Ok(ticks)) => IpcResponse::ok(
-                        req_id,
-                        serde_json::json!({
-                            "count": ticks.len(),
-                            "ticks": ticks,
-                        }),
-                    ),
-                    Ok(Err(e)) => IpcResponse::err(
-                        req_id,
-                        exit_codes::INFRA_ERROR,
-                        "HISTORY_QUERY_FAILED",
-                        e.to_string(),
-                        None,
-                    ),
-                    Err(e) => IpcResponse::err(
-                        req_id,
-                        exit_codes::INFRA_ERROR,
-                        "HISTORY_TASK_FAILED",
-                        e.to_string(),
-                        None,
-                    ),
-                }
+                let ticks = self
+                    .with_history(move |sink| sink.query_ticks(&query))
+                    .await?;
+                Ok(json!({ "count": ticks.len(), "ticks": ticks }))
             }
             IpcCommand::HistoryCandles {
                 instrument_token,
@@ -214,127 +141,108 @@ impl CoreRouter {
                 to_utc,
                 limit,
             } => {
-                let Some(sink) = &self.history_sink else {
-                    return IpcResponse::err(
-                        req_id,
-                        exit_codes::INFRA_ERROR,
-                        "HISTORY_DISABLED",
-                        "market history sink is not configured",
-                        None,
-                    );
-                };
-                let range = match TimeRange::new(from_utc, to_utc) {
-                    Ok(r) => r,
-                    Err(e) => {
-                        return IpcResponse::err(
-                            req_id,
-                            exit_codes::INVALID_INPUT,
-                            "INVALID_TIME_RANGE",
-                            e.to_string(),
-                            None,
-                        );
-                    }
-                };
                 let query = CandleQuery {
                     instrument_token,
                     interval,
-                    range,
+                    range: time_range(from_utc, to_utc)?,
                     include_incomplete: false,
                     limit,
                 };
-                let sink = Arc::clone(sink);
-                match tokio::task::spawn_blocking(move || sink.query_candles(&query)).await {
-                    Ok(Ok(candles)) => IpcResponse::ok(
-                        req_id,
-                        serde_json::json!({
-                            "count": candles.len(),
-                            "candles": candles,
-                        }),
-                    ),
-                    Ok(Err(e)) => IpcResponse::err(
-                        req_id,
-                        exit_codes::INFRA_ERROR,
-                        "HISTORY_QUERY_FAILED",
-                        e.to_string(),
-                        None,
-                    ),
-                    Err(e) => IpcResponse::err(
-                        req_id,
-                        exit_codes::INFRA_ERROR,
-                        "HISTORY_TASK_FAILED",
-                        e.to_string(),
-                        None,
-                    ),
-                }
+                let candles = self
+                    .with_history(move |sink| sink.query_candles(&query))
+                    .await?;
+                Ok(json!({ "count": candles.len(), "candles": candles }))
             }
-            other => {
-                let Some((account_id, mode)) = command_account_scope(&other) else {
-                    return IpcResponse::err(
-                        req_id,
-                        exit_codes::INVALID_INPUT,
-                        "MISSING_ACCOUNT_SCOPE",
-                        "command is missing an account/mode routing target",
-                        None,
-                    );
+            // Account commands were routed by `dispatch`; only `Ping` is left.
+            _ => Ok(json!({
+                "service": "om-core",
+                "schema_version": IPC_SCHEMA_VERSION,
+                "started_utc": self.started_utc,
+                "accounts": self
+                    .actors
+                    .keys()
+                    .map(|(account_id, mode)| json!({ "account_id": account_id, "mode": mode }))
+                    .collect::<Vec<_>>(),
+                "feed_health": self.hub.feed_health(Utc::now(), Instant::now()),
+            })),
+        }
+    }
+
+    /// Asking for a quote also subscribes to it, so the first request for an instrument may find
+    /// nothing yet.
+    fn quote(
+        &self,
+        exchange: Exchange,
+        tradingsymbol: &str,
+        include_depth: bool,
+    ) -> Result<Value, SharedError> {
+        self.hub
+            .subscribe(exchange, tradingsymbol, SubscriptionPriority::ActivePanel);
+        self.hub
+            .quote_snapshot(
+                exchange,
+                tradingsymbol,
+                include_depth,
+                Utc::now(),
+                Instant::now(),
+            )
+            .map(|quote| json!(quote))
+            .ok_or_else(|| {
+                let name = format!("{exchange:?}:{tradingsymbol}");
+                let message = if self.hub.find_instrument(exchange, tradingsymbol).is_some() {
+                    format!("no price received yet for {name}; try again in a moment")
+                } else {
+                    format!("{name} is not in today's instrument list")
                 };
-                let Some(actor) = self.actors.get(&(account_id.to_string(), mode)) else {
-                    return IpcResponse::err(
-                        req_id,
-                        exit_codes::INVALID_INPUT,
-                        "UNKNOWN_ACCOUNT",
-                        format!(
-                            "no active actor registered for account '{account_id}' in {mode:?} mode"
-                        ),
-                        None,
-                    );
-                };
-                actor.execute(req_id, other).await
-            }
+                SharedError::new(exit_codes::INVALID_INPUT, "QUOTE_NOT_FOUND", message)
+            })
+    }
+
+    /// Runs a history query on a blocking thread, so a slow disk never delays other connections.
+    async fn with_history<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&OffPathHistorySink) -> Result<T, MarketHistoryError> + Send + 'static,
+    ) -> Result<T, SharedError> {
+        let failed =
+            |code, message: String| SharedError::new(exit_codes::INFRA_ERROR, code, message);
+        let sink = self.history_sink.clone().ok_or_else(|| {
+            failed(
+                "HISTORY_DISABLED",
+                "market history is not configured".into(),
+            )
+        })?;
+        tokio::task::spawn_blocking(move || work(&sink))
+            .await
+            .map_err(|e| failed("HISTORY_TASK_FAILED", e.to_string()))?
+            .map_err(|e| failed("HISTORY_QUERY_FAILED", e.to_string()))
+    }
+}
+
+/// Failure of a command that is not about an account.
+struct SharedError {
+    exit_code: u8,
+    code: &'static str,
+    message: String,
+}
+
+impl SharedError {
+    fn new(exit_code: u8, code: &'static str, message: String) -> Self {
+        Self {
+            exit_code,
+            code,
+            message,
         }
     }
 }
 
-fn command_account_scope(cmd: &IpcCommand) -> Option<(&str, TradingMode)> {
-    match cmd {
-        IpcCommand::Doctor { account_id, mode }
-        | IpcCommand::SessionStatus { account_id, mode }
-        | IpcCommand::SessionPremarket { account_id, mode }
-        | IpcCommand::SessionLogout { account_id, mode }
-        | IpcCommand::OrderConfirmDraft {
-            account_id, mode, ..
-        }
-        | IpcCommand::OrderCancel {
-            account_id, mode, ..
-        }
-        | IpcCommand::OrderList {
-            account_id, mode, ..
-        }
-        | IpcCommand::OrderShow {
-            account_id, mode, ..
-        }
-        | IpcCommand::Positions { account_id, mode }
-        | IpcCommand::Holdings { account_id, mode }
-        | IpcCommand::Funds { account_id, mode }
-        | IpcCommand::RiskStatus { account_id, mode }
-        | IpcCommand::RiskHalt {
-            account_id, mode, ..
-        }
-        | IpcCommand::RiskResume {
-            account_id, mode, ..
-        }
-        | IpcCommand::RiskFlatten {
-            account_id, mode, ..
-        }
-        | IpcCommand::ReconcileNow { account_id, mode } => Some((account_id.as_str(), *mode)),
-        IpcCommand::OrderPlace(p) => Some((p.account_id.as_str(), p.mode)),
-        IpcCommand::OrderModify(p) => Some((p.account_id.as_str(), p.mode)),
-        IpcCommand::Ping
-        | IpcCommand::InstrumentsSearch { .. }
-        | IpcCommand::QuoteGet { .. }
-        | IpcCommand::HistoryTicks { .. }
-        | IpcCommand::HistoryCandles { .. }
-        | IpcCommand::HistoryHealth => None,
-    }
+fn time_range(from: DateTime<Utc>, to: DateTime<Utc>) -> Result<TimeRange, SharedError> {
+    TimeRange::new(from, to).map_err(|e| {
+        SharedError::new(
+            exit_codes::INVALID_INPUT,
+            "INVALID_TIME_RANGE",
+            e.to_string(),
+        )
+    })
 }
 
 /// Running local Unix domain socket IPC server (`0600` owner-only permissions) guarded by an
@@ -430,11 +338,7 @@ impl IpcServer {
     pub async fn serve(self, mut shutdown_rx: watch::Receiver<bool>) -> Result<(), String> {
         loop {
             tokio::select! {
-                _ = shutdown_rx.changed() => {
-                    if *shutdown_rx.borrow() {
-                        break;
-                    }
-                }
+                _ = crate::wait_for_shutdown(&mut shutdown_rx) => break,
                 accept_res = self.listener.accept() => {
                     match accept_res {
                         Ok((stream, _)) => {

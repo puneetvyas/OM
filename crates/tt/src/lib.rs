@@ -121,7 +121,7 @@ pub enum SessionAction {
     Status,
     /// Run 7-point pre-market readiness evaluation (`ACC-3`).
     Premarket,
-    /// Acknowledge session logout.
+    /// Log out of the broker. Not available yet; fails rather than pretend.
     Logout,
 }
 
@@ -306,6 +306,13 @@ pub fn resolve_socket_path(explicit: Option<PathBuf>) -> PathBuf {
         if !env_path.trim().is_empty() {
             return PathBuf::from(env_path);
         }
+    }
+    // Same order as the daemon, so both find the same socket.
+    if let Some(om_home) = std::env::var("OM_HOME")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+    {
+        return PathBuf::from(om_home.trim()).join("core.sock");
     }
     if let Ok(home) = std::env::var("HOME") {
         return PathBuf::from(home).join(".om").join("core.sock");
@@ -649,17 +656,6 @@ fn build_place_command(
     })))
 }
 
-/// Returns `true` if `cmd` is a confirmed order mutation whose post-send timeout must return
-/// exit code `7` (`UNKNOWN_ORDER`, `P1`).
-fn is_confirmed_order_mutation(cmd: &IpcCommand) -> bool {
-    match cmd {
-        IpcCommand::OrderPlace(p) => p.confirm,
-        IpcCommand::OrderConfirmDraft { confirm, .. } => *confirm,
-        IpcCommand::OrderModify(p) => p.confirm,
-        _ => false,
-    }
-}
-
 fn order_request_id(cmd: &IpcCommand) -> Option<&str> {
     match cmd {
         IpcCommand::OrderPlace(p) => p.request_id.as_deref(),
@@ -718,51 +714,45 @@ where
         }
     };
 
-    let mutating_order = is_confirmed_order_mutation(&ipc_cmd);
-    let req_id_tag = order_request_id(&ipc_cmd).map(ToOwned::to_owned);
-    if mutating_order {
-        if let Some(ref rid) = req_id_tag {
-            let _ = writeln!(stderr, "request_id={rid}");
-        }
+    let may_change_orders = ipc_cmd.may_change_orders();
+    let order_request_id = order_request_id(&ipc_cmd).map(ToOwned::to_owned);
+    if let (true, Some(id)) = (may_change_orders, &order_request_id) {
+        let _ = writeln!(stderr, "request_id={id}");
     }
 
-    let request = IpcRequest::new(ipc_cmd);
-
-    match sender(&request) {
-        Ok(resp) => {
-            render_response(&resp, cli.json, stdout, stderr);
-            resp.exit_code
+    let error = match sender(&IpcRequest::new(ipc_cmd)) {
+        Ok(response) => {
+            render_response(&response, cli.json, stdout, stderr);
+            return response.exit_code;
         }
-        Err(IpcTransportError::AmbiguousAfterSend(err_msg)) if mutating_order => {
-            // P1: Request already reached `om-core`; order may be sent or live! Return exit 7!
-            let detail = serde_json::json!({
-                "request_id": req_id_tag,
-                "warning": "Request was sent to om-core before timing out; order may be live. Do NOT resend with a new request_id; inspect with `tt order list` or `tt reconcile`.",
-            });
-            emit_client_error(
-                cli.json,
-                exit_codes::UNKNOWN_ORDER,
-                "ORDER_IPC_TIMEOUT_AMBIGUOUS",
-                &err_msg,
-                Some(detail),
-                stdout,
-                stderr,
-            );
-            exit_codes::UNKNOWN_ORDER
-        }
-        Err(err) => {
-            emit_client_error(
-                cli.json,
-                exit_codes::INFRA_ERROR,
-                "IPC_UNAVAILABLE",
-                &err.to_string(),
-                req_id_tag.map(|rid| serde_json::json!({ "request_id": rid })),
-                stdout,
-                stderr,
-            );
-            exit_codes::INFRA_ERROR
-        }
+        Err(error) => error,
+    };
+    // Once the request was delivered, a missing or unreadable answer says nothing about the order.
+    let was_delivered = !matches!(error, IpcTransportError::BeforeSend(_));
+    let (exit_code, code, warning) = if was_delivered && may_change_orders {
+        (
+            exit_codes::UNKNOWN_ORDER,
+            "ORDER_IPC_TIMEOUT_AMBIGUOUS",
+            Some("om-core received the request but its answer was lost; it may have taken effect. Check `tt order list` and `tt risk status` before trying again, and repeat an order only with the same request_id."),
+        )
+    } else {
+        (exit_codes::INFRA_ERROR, "IPC_UNAVAILABLE", None)
+    };
+    let detail = (warning.is_some() || order_request_id.is_some())
+        .then(|| serde_json::json!({ "request_id": order_request_id, "warning": warning }));
+    emit_client_error(
+        cli.json,
+        exit_code,
+        code,
+        &error.to_string(),
+        detail,
+        stdout,
+        stderr,
+    );
+    if let Some(warning) = warning {
+        let _ = writeln!(stderr, "{warning}");
     }
+    exit_code
 }
 
 /// Convenience wrapper for string-error transport closures.

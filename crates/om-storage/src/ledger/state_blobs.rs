@@ -8,6 +8,19 @@ use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
 impl Ledger {
+    /// First decision, including a warning or refusal. A later modify must never redefine
+    /// the original placement associated with a request ID.
+    pub fn load_initial_decision_snapshot(
+        &self,
+        internal_id: Uuid,
+    ) -> Result<Option<String>, StorageError> {
+        Ok(self.conn.query_row(
+            "SELECT snapshot_json FROM risk_decisions WHERE internal_id = ?1 ORDER BY rowid ASC LIMIT 1",
+            [internal_id.to_string()], |r| r.get(0),
+        ).optional()?)
+    }
+
+    /// First successful approval, used for restoring queued orders.
     pub fn load_admission_snapshot(
         &self,
         internal_id: Uuid,
@@ -17,6 +30,22 @@ impl Ledger {
             .query_row(
                 "SELECT snapshot_json FROM risk_decisions
                  WHERE internal_id = ?1 AND result = 'PASS' ORDER BY rowid ASC LIMIT 1",
+                [internal_id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Rule results JSON of the most recent risk decision for an order.
+    pub fn load_latest_decision_rules(
+        &self,
+        internal_id: Uuid,
+    ) -> Result<Option<String>, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT rules_json FROM risk_decisions WHERE internal_id = ?1
+                 ORDER BY rowid DESC LIMIT 1",
                 [internal_id.to_string()],
                 |r| r.get(0),
             )

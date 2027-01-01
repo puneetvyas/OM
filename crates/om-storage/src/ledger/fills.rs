@@ -207,12 +207,15 @@ impl Ledger {
         Ok(shortfalls)
     }
 
-    /// Computes exact signed net filled quantities per `(Exchange, tradingsymbol, Product)`
-    /// from recorded `fills` joined with `orders` (used by `STP-4` position mismatch verification).
-    pub fn net_filled_quantities(
+    /// Signed net filled quantity per instrument and product, from fills at or after `since_utc`.
+    ///
+    /// The caller chooses `since_utc` to match the period its broker snapshot covers. Summing the
+    /// whole ledger instead would count positions opened on earlier days a second time.
+    pub fn net_filled_quantities_since(
         &self,
         account_id: &str,
         mode: om_domain::TradingMode,
+        since_utc: DateTime<Utc>,
     ) -> Result<
         std::collections::HashMap<(om_domain::Exchange, String, om_domain::Product), i64>,
         StorageError,
@@ -223,10 +226,11 @@ impl Ledger {
             "SELECT o.exchange, o.tradingsymbol, o.product, o.side, COALESCE(SUM(f.qty), 0)
              FROM fills f
              INNER JOIN orders o ON o.internal_id = f.internal_id
-             WHERE o.account_id = ?1 AND o.mode = ?2
+             WHERE o.account_id = ?1 AND o.mode = ?2 AND f.filled_utc >= ?3
              GROUP BY o.exchange, o.tradingsymbol, o.product, o.side",
         )?;
-        let rows = stmt.query_map(params![account_id, mode.as_db_str()], |r| {
+        let since = since_utc.to_rfc3339();
+        let rows = stmt.query_map(params![account_id, mode.as_db_str(), since], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,

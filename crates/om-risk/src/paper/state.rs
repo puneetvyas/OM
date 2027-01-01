@@ -103,6 +103,11 @@ pub(super) struct PaperPosition {
     pub(super) average_price: Price,
     pub(super) last_price: Price,
     pub(super) realised_pnl: Money,
+    /// Delivery shares sold out of holdings through this row. They were owned before the day's
+    /// trading, so they are reported as overnight quantity, which keeps
+    /// `quantity - overnight_quantity` equal to what was traded.
+    #[serde(default)]
+    pub(super) sold_from_holdings: u64,
 }
 
 impl PaperPosition {
@@ -122,7 +127,7 @@ impl PaperPosition {
             instrument_token: self.instrument_token,
             product: self.product,
             quantity: self.quantity,
-            overnight_quantity: 0,
+            overnight_quantity: self.sold_from_holdings as i64,
             average_price: self.average_price,
             last_price: self.last_price,
             realised_pnl: self.realised_pnl,

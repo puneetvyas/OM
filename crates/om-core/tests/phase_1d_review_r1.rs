@@ -2,10 +2,10 @@
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use om_broker::{
-    BrokerAdapter, BrokerAdapterKind, BrokerError, BrokerTradeSnapshot, CancelOrderRequest,
-    FetchBatch, HoldingSnapshot, MarginsSnapshot, MarketCalendar, MarketTick, ModifyOrderRequest,
-    OrderMutationAck, PlaceOrderAck, PlaceOrderRequest, PositionEntry, PositionsFetchResult,
-    PositionsSnapshot, SessionInfo, TickMode,
+    BrokerAdapter, BrokerAdapterKind, BrokerError, BrokerExecutionUpdate, BrokerTradeSnapshot,
+    CancelOrderRequest, FetchBatch, HoldingSnapshot, MarginQuery, MarginsSnapshot, MarketCalendar,
+    MarketTick, ModifyOrderRequest, OrderMutationAck, PlaceOrderAck, PlaceOrderRequest,
+    PositionEntry, PositionsFetchResult, PositionsSnapshot, SessionInfo, TickMode,
 };
 use om_core::{
     apply_broker_snapshot_to_order, default_contract_multiplier, detect_position_mismatches,
@@ -214,6 +214,14 @@ impl BrokerAdapter for FaultableBroker {
         self.maybe_sleep();
         self.inner.fetch_margins(now_utc)
     }
+
+    fn drain_execution_updates(&self) -> Vec<BrokerExecutionUpdate> {
+        self.inner.drain_execution_updates()
+    }
+
+    fn estimate_margin(&self, query: &MarginQuery<'_>) -> Option<Money> {
+        self.inner.estimate_margin(query)
+    }
 }
 
 #[tokio::test]
@@ -245,8 +253,7 @@ async fn p0_1_flatten_continues_after_cancel_barrier_clears_via_actor_tick() {
     let cfg = AccountActorConfig {
         tick_interval_ms: 25,
         ..AccountActorConfig::paper_default(account, test_config())
-    }
-    .with_paper_adapter(Arc::clone(&paper));
+    };
 
     let (guard, _) = spawn_account_actor(
         cfg,
@@ -455,8 +462,7 @@ async fn p0_2_failed_position_fetch_while_halted_refuses_order_fail_closed() {
 
     let broker = Arc::new(FaultableBroker::new(Arc::clone(&paper)));
     let (guard, _) = spawn_account_actor(
-        AccountActorConfig::paper_default(account, test_config())
-            .with_paper_adapter(Arc::clone(&paper)),
+        AccountActorConfig::paper_default(account, test_config()),
         ledger,
         Arc::clone(&broker) as Arc<dyn BrokerAdapter>,
         Arc::clone(&hub),
@@ -751,8 +757,7 @@ async fn p1_paper_fills_reach_ledger_immediately_under_continuous_polling_and_da
         AccountActorConfig {
             tick_interval_ms: 25,
             ..AccountActorConfig::paper_default(account, test_config())
-        }
-        .with_paper_adapter(Arc::clone(&paper)),
+        },
         ledger,
         Arc::clone(&paper) as Arc<dyn BrokerAdapter>,
         Arc::clone(&hub),
@@ -956,7 +961,7 @@ async fn p1_halt_is_immediate_despite_slow_broker_reads_and_failed_reconcile_nev
         market_protection: None,
         confirm: true,
     });
-    hub.notify_ws_reconnected(Utc::now(), Instant::now());
+    hub.notify_ws_connected(Utc::now(), Instant::now());
     let mut imported = false;
     for _ in 0..20 {
         tokio::time::sleep(StdDuration::from_millis(25)).await;
@@ -1066,11 +1071,11 @@ async fn p2_same_second_ticks_candles_0600_ledger_bounded_line_ws_backoff_and_mc
     // 1. MCX/CDS explicit multiplier (NOT lot_size = 1).
     assert_eq!(
         default_contract_multiplier(Exchange::MCX, "CRUDEOIL"),
-        Decimal::from(100)
+        Some(Decimal::from(100))
     );
     assert_eq!(
         default_contract_multiplier(Exchange::CDS, "USDINR"),
-        Decimal::from(1_000)
+        Some(Decimal::from(1_000))
     );
 
     // 2. Three ticks in the EXACT SAME exchange second -> all 3 stored with sequence 0, 1, 2!
@@ -1114,7 +1119,7 @@ async fn p2_same_second_ticks_candles_0600_ledger_bounded_line_ws_backoff_and_mc
             instrument_token: 408065,
             interval: CandleInterval::Minute1,
             range: TimeRange::new(t0 - Duration::minutes(1), t1 + Duration::minutes(1)).unwrap(),
-            include_incomplete: false,
+            include_incomplete: true,
             limit: None,
         })
         .unwrap();
@@ -1123,6 +1128,9 @@ async fn p2_same_second_ticks_candles_0600_ledger_bounded_line_ws_backoff_and_mc
         1,
         "P2: finalized 1m candle must be persisted"
     );
+    // The feed started at :10, so this bar lacks its first ten seconds. Round 1 called it
+    // complete; Round 2 corrected that (see `docs/reviews/phase-1d-review.md`).
+    assert!(!candles[0].is_complete);
     assert_eq!(candles[0].open, Price::from_str_exact("1500.00").unwrap());
     assert_eq!(candles[0].high, Price::from_str_exact("1502.00").unwrap());
     assert_eq!(candles[0].close, Price::from_str_exact("1502.00").unwrap());

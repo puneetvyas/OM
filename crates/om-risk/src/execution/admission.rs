@@ -6,18 +6,70 @@ use super::{
 };
 use crate::gate::{
     request_from_decision_snapshot, GateAdmission, RiskDecisionOutcome, RiskEvaluationRequest,
-    RiskGate, RiskOverrides,
+    RiskEvaluationResult, RiskGate, RiskOverrides, RuleId, RuleOutcome, RuleStatus,
 };
 use chrono::{DateTime, Utc};
 use om_domain::{OmConfig, Order, OrderEvent, OrderState, TransitionError};
-use om_storage::Ledger;
+use om_storage::{Ledger, StorageError};
 use std::time::Instant;
 use uuid::Uuid;
 
 /// One `order_events` row: from, to, label, detail JSON.
 type TrailStep<'a> = (Option<OrderState>, OrderState, &'a str, &'a str);
 
+/// A saved draft judged against current prices and positions.
+#[derive(Debug, Clone)]
+pub struct DraftPreview {
+    pub order: Order,
+    pub evaluation: RiskEvaluationResult,
+    /// Warnings that were not there when the draft was last judged, so the operator has not
+    /// accepted them by choosing to confirm it.
+    pub new_warnings: Vec<RuleId>,
+}
+
 impl AccountExecutor<'_> {
+    /// Judges a saved draft again without changing it.
+    pub fn preview_draft(
+        &self,
+        ledger: &Ledger,
+        internal_id: Uuid,
+        state_provider: &dyn ExecutionStateProvider,
+        config: &OmConfig,
+        now_utc: DateTime<Utc>,
+        now_mono: Instant,
+    ) -> Result<DraftPreview, ExecutionError> {
+        let order = self.load_draft(ledger, internal_id)?;
+        let mut req = stored_request(ledger, internal_id)?;
+        req.overrides = RiskOverrides::default();
+        req.now_utc = now_utc;
+        let evaluation = RiskGate::evaluate(
+            &req,
+            &state_provider.portfolio_snapshot(now_utc),
+            &state_provider.market_snapshot(req.exchange, &req.tradingsymbol, now_utc, now_mono),
+            config,
+        );
+        let seen = warnings_in(&stored_rules(ledger, internal_id)?);
+        let new_warnings = warnings_in(&evaluation.rules)
+            .into_iter()
+            .filter(|id| !seen.contains(id))
+            .collect();
+        Ok(DraftPreview {
+            order,
+            evaluation,
+            new_warnings,
+        })
+    }
+
+    fn load_draft(&self, ledger: &Ledger, internal_id: Uuid) -> Result<Order, ExecutionError> {
+        let state = match self.load_scoped_order(ledger, internal_id) {
+            Ok(order) if order.state == OrderState::Draft => return Ok(order),
+            Ok(order) => Some(order.state),
+            Err(ExecutionError::OrderNotFound(_)) => None,
+            Err(e) => return Err(e),
+        };
+        Err(ExecutionError::DraftNotConfirmable { internal_id, state })
+    }
+
     pub(super) fn submit_place(
         &mut self,
         ledger: &mut Ledger,
@@ -42,22 +94,7 @@ impl AccountExecutor<'_> {
         config: &OmConfig,
         now_mono: Instant,
     ) -> Result<SubmissionReceipt, ExecutionError> {
-        let draft = match self.load_scoped_order(ledger, internal_id) {
-            Ok(order) if order.state == OrderState::Draft => order,
-            Ok(order) => {
-                return Err(ExecutionError::DraftNotConfirmable {
-                    internal_id,
-                    state: Some(order.state),
-                })
-            }
-            Err(ExecutionError::OrderNotFound(_)) => {
-                return Err(ExecutionError::DraftNotConfirmable {
-                    internal_id,
-                    state: None,
-                })
-            }
-            Err(e) => return Err(e),
-        };
+        let draft = self.load_draft(ledger, internal_id)?;
         let mut req = stored_request(ledger, internal_id)?;
         req.overrides = overrides;
         req.now_utc = now_utc;
@@ -218,6 +255,21 @@ fn stored_request(
             ))
         })?;
     Ok(request_from_decision_snapshot(&snapshot)?)
+}
+
+fn stored_rules(ledger: &Ledger, internal_id: Uuid) -> Result<Vec<RuleOutcome>, ExecutionError> {
+    match ledger.load_latest_decision_rules(internal_id)? {
+        Some(json) => Ok(serde_json::from_str(&json).map_err(StorageError::Serde)?),
+        None => Ok(Vec::new()),
+    }
+}
+
+fn warnings_in(rules: &[RuleOutcome]) -> Vec<RuleId> {
+    rules
+        .iter()
+        .filter(|r| r.status == RuleStatus::WarnRequiresConfirm)
+        .map(|r| r.rule_id)
+        .collect()
 }
 
 fn draft_from_request(req: &RiskEvaluationRequest) -> Result<Order, TransitionError> {

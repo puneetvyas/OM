@@ -10,6 +10,9 @@ use om_domain::{
 use rusqlite::{params, OptionalExtension};
 use uuid::Uuid;
 
+const ACTIVE_STATES: &str =
+    "'RiskCheck', 'Submitting', 'Unknown', 'UnknownEscalated', 'Acknowledged', 'PartiallyFilled'";
+
 impl Ledger {
     /// Atomically persists a new Draft (`from_state == None`) or updates an existing order with
     /// optimistic concurrency (`version` check).
@@ -68,8 +71,7 @@ impl Ledger {
         let mut stmt = self.conn.prepare(&format!(
             "{SELECT_ORDER_COLS} FROM orders
              WHERE account_id = ?1 AND mode = ?2
-               AND state IN ('Draft', 'RiskCheck', 'Submitting', 'Unknown', 'UnknownEscalated',
-                             'Acknowledged', 'PartiallyFilled')
+               AND (state = 'Draft' OR state IN ({ACTIVE_STATES}))
              ORDER BY created_utc ASC, rowid ASC"
         ))?;
         let rows = stmt.query_map(params![account_id, mode.as_db_str()], row_to_order)?;
@@ -127,7 +129,7 @@ impl Ledger {
             .transpose()
     }
 
-    /// Lists orders for one `(account_id, mode)` newest first (bounded by `limit`, Phase 1D CLI/reconcile).
+    /// Lists orders for one `(account_id, mode)` newest first (bounded by `limit`, Phase 1D CLI).
     pub fn list_orders_for_account(
         &self,
         account_id: &str,
@@ -142,6 +144,34 @@ impl Ledger {
              LIMIT ?3"
         ))?;
         let rows = stmt.query_map(params![account_id, mode.as_db_str(), cap], row_to_order)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// Include every active submission, plus recent history for terminal corrections.
+    /// Select row IDs first so overlapping rows are decoded once. Drafts have never been sent.
+    pub fn orders_for_reconciliation(
+        &self,
+        account_id: &str,
+        mode: TradingMode,
+        recent_limit: u32,
+    ) -> Result<Vec<Order>, StorageError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "WITH recent AS (
+                SELECT rowid FROM orders WHERE account_id = ?1 AND mode = ?2
+                ORDER BY created_utc DESC, rowid DESC LIMIT ?3
+             )
+             {SELECT_ORDER_COLS} FROM orders WHERE rowid IN (
+                SELECT rowid FROM recent
+                UNION
+                SELECT rowid FROM orders WHERE account_id = ?1 AND mode = ?2
+                  AND state IN ({ACTIVE_STATES})
+             ) AND state != 'Draft'
+             ORDER BY created_utc DESC, rowid DESC"
+        ))?;
+        let rows = stmt.query_map(
+            params![account_id, mode.as_db_str(), recent_limit],
+            row_to_order,
+        )?;
         rows.map(|row| row?).collect()
     }
 

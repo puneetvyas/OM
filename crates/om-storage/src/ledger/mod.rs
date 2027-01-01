@@ -354,11 +354,6 @@ impl Ledger {
         &self.conn
     }
 
-    /// Mutable access to SQLite connection for non-ledger tables (e.g. daily `instruments` cache).
-    pub fn connection_mut(&mut self) -> &mut Connection {
-        &mut self.conn
-    }
-
     /// True if active-session audit divergence has been detected; trading must remain halted.
     pub fn is_integrity_failed(&self) -> bool {
         self.integrity_failed

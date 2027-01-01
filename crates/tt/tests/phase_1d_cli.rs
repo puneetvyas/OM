@@ -5,7 +5,8 @@ use chrono::Utc;
 use clap::Parser;
 use om_broker::{MarketCalendar, MarketTick, TickMode};
 use om_core::{
-    exit_codes, spawn_account_actor, AccountActorConfig, CoreRouter, MarketHub, OffPathHistorySink,
+    exit_codes, spawn_account_actor, AccountActorConfig, CoreRouter, IpcTransportError, MarketHub,
+    OffPathHistorySink,
 };
 use om_domain::{Exchange, Instrument, Money, OmConfig, Price, TradingMode};
 use om_market_history::{InMemoryMarketHistoryStore, MarketHistoryStore};
@@ -15,7 +16,7 @@ use rust_decimal::Decimal;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
-use tt::{execute_cli_with_sender, Cli};
+use tt::{execute_cli_with_sender, execute_cli_with_typed_sender, Cli};
 use uuid::Uuid;
 
 fn test_config() -> OmConfig {
@@ -473,4 +474,30 @@ async fn tt_cli_end_to_end_preview_idempotency_exit_codes_halt_resume_flatten_do
 
     actor_guard.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lost_answer_is_exit_7_for_anything_that_may_have_changed_an_order() {
+    let run = |args: &[&str], error: IpcTransportError| {
+        let argv = ["tt", "--account", "A"].iter().chain(args);
+        let cli = Cli::try_parse_from(argv).unwrap();
+        execute_cli_with_typed_sender(cli, &mut Vec::new(), &mut Vec::new(), |_| Err(error))
+    };
+    let lost = || IpcTransportError::AmbiguousAfterSend("timeout".into());
+    let garbled = || IpcTransportError::MalformedResponse("not JSON".into());
+    let order = [
+        "order", "buy", "NSE:INFY", "--qty", "5", "--type", "LIMIT", "--price", "1500",
+    ];
+    let confirmed: Vec<&str> = order.iter().copied().chain(["--confirm"]).collect();
+
+    for error in [lost, garbled] {
+        assert_eq!(run(&confirmed, error()), exit_codes::UNKNOWN_ORDER);
+        assert_eq!(run(&["risk", "halt"], error()), exit_codes::UNKNOWN_ORDER);
+        let flatten = ["risk", "flatten", "--confirm"];
+        assert_eq!(run(&flatten, error()), exit_codes::UNKNOWN_ORDER);
+        assert_eq!(run(&order, error()), exit_codes::INFRA_ERROR);
+        assert_eq!(run(&["positions"], error()), exit_codes::INFRA_ERROR);
+    }
+    let unsent = IpcTransportError::BeforeSend("no socket".into());
+    assert_eq!(run(&confirmed, unsent), exit_codes::INFRA_ERROR);
 }

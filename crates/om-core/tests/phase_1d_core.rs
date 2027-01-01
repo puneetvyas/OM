@@ -582,3 +582,28 @@ async fn startup_reconciliation_handles_empty_db_cold_boot_and_tier1_latched_can
         limit: None,
     },);
 }
+
+#[test]
+fn history_flush_reports_prior_append_failure_once_and_writer_recovers() {
+    let store = Arc::new(InMemoryMarketHistoryStore::new());
+    let sink = Arc::new(OffPathHistorySink::spawn(store.clone(), 16));
+    let hub = MarketHub::new(5, MarketCalendar::default(), Some(sink.clone()));
+    hub.load_instruments(vec![test_infy_instrument()], Some(Utc::now().date_naive()));
+    store.set_fault(Some(MarketHistoryError::Unavailable("disk offline".into())));
+    let ingest = || {
+        hub.ingest_binary_frame(
+            &encode_kite_44b_quote_frame(408065, 150_100, 12_400),
+            Utc::now(),
+            Instant::now(),
+        )
+        .unwrap()
+    };
+    ingest();
+    let error = sink.flush_blocking().expect_err("a queued write failed");
+    assert!(error.contains("disk offline"), "{error}");
+    store.set_fault(None);
+    ingest();
+    sink.flush_blocking().unwrap();
+    assert_eq!(sink.health().write_errors, 1);
+    assert_eq!(sink.health().store.total_ticks, 1);
+}

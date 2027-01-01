@@ -142,6 +142,18 @@ pub struct PlaceOrderParams {
     pub override_note: Option<String>,
 }
 
+impl PlaceOrderParams {
+    /// Apply the same default on first submission and on a request-ID replay.
+    pub(crate) fn effective_protection(&self) -> Option<MarketProtection> {
+        let market = matches!(
+            self.order_type,
+            OrderType::Market | OrderType::StopLossMarket
+        );
+        self.market_protection
+            .or(market.then_some(MarketProtection::Auto))
+    }
+}
+
 /// Order modification parameters sent over IPC.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModifyOrderParams {
@@ -279,6 +291,74 @@ pub enum IpcCommand {
     },
 }
 
+impl IpcCommand {
+    /// Whether this command, once `om-core` has it, may have changed an order at the broker.
+    ///
+    /// If the answer to such a command is lost, the outcome is unknown (exit 7). Reporting a plain
+    /// failure would invite the operator to send the order again.
+    pub fn may_change_orders(&self) -> bool {
+        match self {
+            Self::RiskHalt { .. } => true,
+            Self::OrderCancel { confirm, .. } | Self::RiskFlatten { confirm, .. } => *confirm,
+            other => other.sends_order_terms(),
+        }
+    }
+
+    /// Whether this command sends prices and quantities that go out of date while it waits.
+    pub(crate) fn sends_order_terms(&self) -> bool {
+        match self {
+            Self::OrderPlace(p) => p.confirm,
+            Self::OrderModify(p) => p.confirm,
+            Self::OrderConfirmDraft { confirm, .. } => *confirm,
+            _ => false,
+        }
+    }
+
+    /// Account and mode this command is for, or `None` if it is not about an account.
+    pub fn account_scope(&self) -> Option<(&str, TradingMode)> {
+        match self {
+            Self::Doctor { account_id, mode }
+            | Self::SessionStatus { account_id, mode }
+            | Self::SessionPremarket { account_id, mode }
+            | Self::SessionLogout { account_id, mode }
+            | Self::OrderConfirmDraft {
+                account_id, mode, ..
+            }
+            | Self::OrderCancel {
+                account_id, mode, ..
+            }
+            | Self::OrderList {
+                account_id, mode, ..
+            }
+            | Self::OrderShow {
+                account_id, mode, ..
+            }
+            | Self::Positions { account_id, mode }
+            | Self::Holdings { account_id, mode }
+            | Self::Funds { account_id, mode }
+            | Self::RiskStatus { account_id, mode }
+            | Self::RiskHalt {
+                account_id, mode, ..
+            }
+            | Self::RiskResume {
+                account_id, mode, ..
+            }
+            | Self::RiskFlatten {
+                account_id, mode, ..
+            }
+            | Self::ReconcileNow { account_id, mode } => Some((account_id.as_str(), *mode)),
+            Self::OrderPlace(p) => Some((p.account_id.as_str(), p.mode)),
+            Self::OrderModify(p) => Some((p.account_id.as_str(), p.mode)),
+            Self::Ping
+            | Self::InstrumentsSearch { .. }
+            | Self::QuoteGet { .. }
+            | Self::HistoryTicks { .. }
+            | Self::HistoryCandles { .. }
+            | Self::HistoryHealth => None,
+        }
+    }
+}
+
 /// Maps a [`BrokerError`] to its deterministic `CLI-5` exit code.
 pub fn exit_code_for_broker_error(err: &BrokerError) -> u8 {
     u8::try_from(err.cli_exit_code()).unwrap_or(exit_codes::INFRA_ERROR)
@@ -323,7 +403,7 @@ pub fn exit_code_for_stop_error(err: &StopControlError) -> u8 {
 /// order (`P1` -> exit `7` for mutating orders).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpcTransportError {
-    /// Failed before the request reached `om-core` (socket missing, connect refused, write failed).
+    /// Failed before the request reached `om-core` (socket missing, connect refused).
     BeforeSend(String),
     /// Request was written to `om-core`, then reading the reply timed out or the connection closed.
     AmbiguousAfterSend(String),
@@ -367,7 +447,10 @@ pub fn send_ipc_request_typed(
     stream
         .write_all(line.as_bytes())
         .and_then(|_| stream.flush())
-        .map_err(|e| IpcTransportError::BeforeSend(format!("failed to send IPC request: {e}")))?;
+        // The newline may have been delivered before the failure, so this is not "before send".
+        .map_err(|e| {
+            IpcTransportError::AmbiguousAfterSend(format!("failed while sending IPC request: {e}"))
+        })?;
 
     // Request bytes have now been delivered to `om-core`; any read timeout or EOF from this point
     // onward is ambiguous for mutating orders!

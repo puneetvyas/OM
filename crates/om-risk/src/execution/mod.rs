@@ -41,6 +41,7 @@ mod outcomes;
 mod recovery;
 mod revalidation;
 
+pub use admission::DraftPreview;
 pub use admitted::AdmissionMismatch;
 pub(crate) use admitted::AdmittedOrder;
 pub use commands::{CancelOrderCommand, ExecutionCommand, ReplaceOrderCommand, SubmissionReceipt};

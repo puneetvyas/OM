@@ -1,7 +1,9 @@
 # OM — Technical Architecture & Design
 
 > Derived from [Business & Functional Specification](spec/functional-specification.md) (Dec 25, 2026).
-> Status: **Active — Phase 1A (`v0.02`), Phase 1B (`v0.3.1`) & Phase 1C (`v0.4`) signed off; Phase 1D next** (updated Jan 1, 2027).
+> Status: **Active — Phase 1A (`v0.02`), Phase 1B (`v0.3.1`) & Phase 1C (`v0.4`) signed off; Phase 1D built, awaiting sign-off** (updated Jan 1, 2027).
+
+[Visual walkthrough](../README.md#visual-blueprint) · [Interactive HTML](design-visual.html) · [Order transitions](#complete-state-transition-matrix) · [Requirements](spec/functional-specification.md)
 
 ## 1. Architectural Principles
 
@@ -75,10 +77,10 @@ flowchart TD
 ```text
 OM/
 ├── README.md
-├── Cargo.toml                        # Rust workspace root (om-domain, om-storage, om-broker, om-risk; + om-core, tt next)
+├── Cargo.toml                        # Rust workspace root (8 crates; the DuckDB adapter is outside default builds)
 ├── docs/
 │   ├── DESIGN.md                     # This technical design document
-│   ├── DECISIONS.md                  # Settled ADRs (ADR-01..22), owner decisions, Zerodha API checks
+│   ├── DECISIONS.md                  # Settled ADRs (ADR-01..27), owner decisions, Zerodha API checks
 │   ├── IMPLEMENTATION-STATUS.md      # Live implemented vs. planned capability inventory
 │   ├── DEVELOPMENT.md                # Verified build/lint/test/doc commands & Phase 1D contracts
 │   ├── EXECUTION-INVARIANTS.md       # Rules the execution pipeline must always keep, with tests
@@ -88,7 +90,8 @@ OM/
 │   ├── reviews/
 │   │   ├── phase-1a-review.md        # Phase 1A 8-round review & resolution log (v0.02)
 │   │   ├── phase-1b-review.md        # Phase 1B 8-round review & resolution log (v0.3)
-│   │   └── phase-1c-review.md        # Phase 1C Round 1–4 review, remediation & benchmark log
+│   │   ├── phase-1c-review.md        # Phase 1C review, remediation & benchmark log
+│   │   └── phase-1d-review.md        # Phase 1D Rounds 1–3, and open items
 │   └── spec/
 │       ├── functional-specification.md
 │       └── images/                   # Order lifecycle & architecture diagrams
@@ -103,7 +106,15 @@ OM/
 │   │       ├── controls/             # halt, flatten, recovery
 │   │       ├── paper/                # matching, charges, accounting, lifecycle, persistence, state
 │   │       └── rate_limiter.rs       # Exit-first queue and rate budget (crate-private)
-│   ├── om-core/                      # [Phase 1D] Daemon binary: IPC server, live WS driver, reconciliation loop, alerts
+│   ├── om-market-history/            # [Phase 1D] Storage contract for ticks and candles, in-memory store
+│   ├── om-market-history-duckdb/     # [Phase 1D] Optional DuckDB/Parquet store
+│   ├── om-core/                      # [Phase 1D] The running service
+│   │   └── src/
+│   │       ├── actor/                # One thread per account: mailbox, schedule, commands, Flatten, P&L
+│   │       ├── reconciler/           # cycle, merge, positions, report
+│   │       ├── market_data/          # instruments, contracts, hub, candles, kite_feed
+│   │       ├── daemon/               # Settings, secrets, Paper setup, background jobs
+│   │       └── ipc.rs, server.rs, history_sink.rs, lock.rs
 │   └── tt/                           # [Phase 1D] Companion CLI binary (`tt`)
 ├── desktop/                          # [Phase 1E] Tauri v2 + TypeScript + React workspace app
 │   ├── src-tauri/                    # Minimal Tauri shell bridging to om-core
@@ -128,7 +139,7 @@ The functional specification sketches 8 conceptual states with `Filled (in full 
 - Live exchange states (`Acknowledged`, `PartiallyFilled`) carry orthogonal in-flight overlays **`InFlightOps { pending_replace, pending_cancel }`** (`ADR-11`) so a modify reply (`ReplaceAccepted` / `ReplaceRejected`) never erases an in-flight cancel, `CancelRejected` unlocks retry/Flatten, modify rejections keep the old live order intact, risk reserves **`max(old, new)` exposure** during replace, and **`Flatten` barrier-waits** until conflicting exits reach a confirmed terminal state.
 - **Anomaly vs. Duplicate Separation:** Consistent duplicate fills/closes on terminal `Filled`/`PartiallyCancelled`/`NotFilled` return `IgnoredStale` (`INT-5`). Live broker ACKs or fills on dead terminal orders (`Blocked`/`NotFilled`) or over-fills on already-terminal orders return **`AnomalyRequireHalt`** (`STP-4`). On **non-terminal** broker-facing states (`Submitting`, `Unknown`, `Acknowledged`, `PartiallyFilled`), an over-fill returns `Err(TransitionError::InvalidFillQuantity)` (`crates/om-domain/src/order.rs`)—Phase 1C/1D callers **must** treat `TransitionError::InvalidFillQuantity` as a reconciliation anomaly and trigger auto-Halt (`STP-4`). `ClosedZeroFill` is accepted directly from `Submitting` and `Unknown` as well as `Acknowledged`.
 - **`Unknown` never auto-transitions to terminal `NotFilled` on a 30s timer** (`ADR-10`): at `t=30s` unmatched, it escalates to **`Unknown (Escalated · Symbol Held)`** (non-terminal) so late 09:15 IST exchange fills never hit a terminal state.
-- **Monotonic forward progression (`ADR-12`):** WebSocket postbacks correlate by `client_tag` even before HTTP `POST /orders` returns `broker_order_id`, allowing direct `Submitting → PartiallyFilled | Filled | PartiallyCancelled` and `Acknowledged → PartiallyCancelled` (IOC partial fill) while rejecting any out-of-order backward state regression.
+- **Monotonic forward progression (`ADR-12`)**. The domain accepts direct fills and IOC partial cancellations. The service applies streamed news only to an order with an established broker ID in the same account and mode. A late acknowledgement cannot undo a fill.
 
 ```mermaid
 stateDiagram-v2
@@ -176,6 +187,8 @@ stateDiagram-v2
 
 ### Complete State Transition Matrix
 
+Open [the blueprint](design-visual.html) locally and select **Order FSM** to explore this table. The visual matrix splits the three filled outcomes from `Unknown` into separate rows. Use `#state-Unknown`, `#scenario-unknown_timeout` or `#ref-ADR-10` after the local file name to open a specific view.
+
 | From | To | Trigger | Guards & Preconditions | Ledger / System Side Effects | Spec / Exit |
 | --- | --- | --- | --- | --- | --- |
 | `[*]` | `Draft` | User, CLI, basket, alert, or strategy creates order | Valid instrument, lot/tick size, unique `(account_id, request_id)` | Persist `ORDERS` (`Draft`) + unique 20-char alphanumeric `client_tag` (`OM<role><17-id>`); child splits get distinct tags | `INT-1..2`, `CLI-6`, `ORD-7` |
@@ -184,7 +197,7 @@ stateDiagram-v2
 | `RiskCheck` | `Blocked` | Any `RSK-1..11` fails, `is_halted`, `ACT-12`, or **dequeue re-check / queue TTL fails** | Fail-closed (gate error or `Halt` purge while queued also blocks) | Insert `RISK_DECISIONS` + HMAC-SHA256 `AUDIT_LOG`; zero network calls | `RSK-1..11`, `ACT-12`, Exit `3` |
 | `RiskCheck` | `Submitting` | Risk checks pass + `RSK-8` rate slot acquired + **dequeue re-validation OK** | Re-check `is_halted`, `RSK-10` staleness, `RSK-5` margin & queue TTL at dequeue; exits prioritized; non-zero market protection | Persist `Submitting` in SQLite **before** HTTP request fires | `INT-1`, `RSK-8`, `NFR-2` |
 | `Submitting` | `Acknowledged` | Synchronous broker `200` ACK (or Paper ACK) | Valid `broker_order_id`; **monotonic check** (ignored if WS already advanced state) | Bind `broker_order_id`; fire `DELETE /orders` immediately if `cancel_requested == true` | `INT-2`, `ADR-08`, `ADR-12` |
-| `Submitting` | `PartiallyFilled` / `Filled` / `PartiallyCancelled` | WS postback correlated by `client_tag` arrives **before** HTTP `200` reply | Monotonic rank strictly higher than `Submitting`; deduplicated `trade_id` | Bind `broker_order_id`, insert `FILLS`, ignore late HTTP `200` state regression | `ADR-12`, `INT-5` |
+| `Submitting` | `PartiallyFilled` / `Filled` / `PartiallyCancelled` | Domain transition for an identified fill before acknowledgement | Proven order identity and monotonic fill quantity | Apply the fill and ignore stale acknowledgements. The service defers tag-only evidence to reconciliation | `ADR-12`, `INT-5` |
 | `Submitting` | `NotFilled` | Synchronous broker `4xx` rejection | Zero fills | Store raw + plain-language reason (`ORD-13`), bump consecutive-reject counter (`STP-4`) | `ORD-13`, `STP-4`, Exit `4` |
 | `Submitting` | `Unknown` | HTTP timeout, socket reset, `5xx`, or **crash boot promotion** | Reply absent/ambiguous (all persisted `Submitting` rows promote here on boot) | Start 3-tier `client_tag` reconciliation (WS + `GET /orders`); **never auto-resend**; preserve `cancel_requested` latch | `ACT-1`, `ACT-5`, Exit `7` |
 | `Submitting` / `Unknown` | `Submitting` / `Unknown` *(Cancel Latched)* | User or `Halt` triggers cancel **before** `broker_order_id` exists | Order still in-flight (no `broker_order_id` yet) | Persist `cancel_requested = true` in SQLite + audit log (`ADR-08`); auto-fire `DELETE /orders` the instant `broker_order_id` lands | `ADR-08`, `STP-1` |
@@ -220,20 +233,36 @@ stateDiagram-v2
 Kite Connect does not provide server-enforced idempotency like FIX `ClOrdID`; its `tag` parameter is a correlation key capped at **20 alphanumeric characters** (`^[A-Za-z0-9]{1,20}$`):
 
 - **Tag encoding (`crates/om-domain/src/tag.rs` — Implemented):** `OM` (2 chars namespace) + role (`E` Entry, `X` Exit/Protective Stop, `F` Flatten, `B` Basket) + **17-char custom 85-bit Crockford Base32** (`42 bits` milliseconds since `2025-01-01T00:00:00Z` + `16 bits` per-process atomic sequence counter + `27 bits` UUIDv4 randomness). Every child order from a client-side freeze-quantity split (`ORD-7`) receives its own distinct 20-char `client_tag`, linked via `parent_internal_id` in SQLite.
-- **3-Tier Reconciliation Ladder (Implemented matcher: `om_domain::reconcile::reconcile_unknown_order`; full orchestration loop: Phase 1D):**
-  1. **Tier 1 — Exact Tag Match (`count == 1`):** Implemented matcher returns `ReconcileMatch::Tier1Exact { broker_order_id }`. Planned Phase 1D orchestration binds `broker_order_id`, promotes state monotonically, clears symbol hold, and fires any persisted `cancel_requested` latch.
-  2. **Tier 2 — Multi-Match Anomaly (`count > 1`):** Implemented matcher returns `ReconcileMatch::Tier2MultiMatch { broker_order_ids }` (does **not** auto-resolve legs). Planned Phase 1D orchestration will inspect `parent_order_id` for structurally expected child legs or hold the symbol and alert the operator.
-  3. **Tier 3 — Missing/Stripped Tag Candidate (`count == 0`):** Implemented matcher scans unclaimed broker orders matching `(exchange, tradingsymbol, side, product, order_type, quantity, price)` with lower-bound timestamp check `order_timestamp_utc >= anchor_utc - 5s`, where `anchor_utc = submitted_utc.unwrap_or(created_utc)` (no upper timestamp bound is currently enforced in the pure matcher; upper-bound/clock-skew handling belongs to Phase 1D orchestration). Returns `ReconcileMatch::Tier3HeuristicCandidates` — **never auto-binds**; keeps the symbol in **`Unknown (Escalated · Symbol Held)`** for explicit operator confirmation.
+- **3-Tier Reconciliation Ladder (matcher: `om_domain::reconcile::reconcile_unknown_order`; orchestration: `om-core/src/reconciler/`):**
+  1. **Tier 1 — Exact Tag Match (`count == 1`):** Implemented matcher returns `ReconcileMatch::Tier1Exact { broker_order_id }`. The reconciler binds `broker_order_id`, promotes state monotonically, clears the symbol hold, and fires any persisted `cancel_requested` latch.
+  2. **Tier 2 — Multi-Match Anomaly (`count > 1`):** Implemented matcher returns `ReconcileMatch::Tier2MultiMatch { broker_order_ids }` (does **not** auto-resolve legs). The reconciler reports it, holds the symbol at once and leaves the choice to the operator. Using `parent_order_id` to recognise split orders is still to be built.
+  3. **Tier 3 — Missing/Stripped Tag Candidate (`count == 0`):** Implemented matcher scans unclaimed broker orders matching `(exchange, tradingsymbol, side, product, order_type, quantity, price)` with lower-bound timestamp check `order_timestamp_utc >= anchor_utc - 5s`, where `anchor_utc = submitted_utc.unwrap_or(created_utc)` (no upper timestamp bound is currently enforced in the pure matcher; the reconciler adds none). Returns `ReconcileMatch::Tier3HeuristicCandidates` — **never auto-binds**; keeps the symbol in **`Unknown (Escalated · Symbol Held)`** for explicit operator confirmation.
+
+### How the service runs an account (`ADR-24`–`ADR-26`)
+
+One thread owns each account. It takes one command at a time, Halts first, and after each command does whatever background work is due, so a busy client cannot hold that work up:
+
+1. Write fills and closures reported by the broker to the ledger.
+2. Move Flatten sessions on, or re-read positions after a fill.
+3. Send queued orders that have rate capacity.
+4. Halt if the daily loss limit is broken.
+5. Reconcile if 60 s have passed or the feed has reconnected.
+
+Work that reads the broker checks for a waiting Halt between reads and gives way. Failed work is retried after 1 s, then after longer waits. The rules are in [EXECUTION-INVARIANTS.md](EXECUTION-INVARIANTS.md#service-rules-om-core).
+
+**Position check (`STP-4`, `ADR-25`).** The ledger's fills since midnight IST are compared with `quantity - overnight_quantity`. A difference halts the account only if a second reading shows the same one.
 
 ### In-Flight Cancel & Modify Race Guards (`ADR-08`, `ADR-11`)
 
-- **Cancel before ACK (`Submitting` / `Unknown`):** Because `DELETE /orders/{variety}/{order_id}` requires `broker_order_id`, cancelling in-flight persists **`cancel_requested = true`** in SQLite + audit log. The millisecond `broker_order_id` lands (via HTTP ACK, WS postback, or Tier-1 tag match), `om-core` automatically dispatches `DELETE /orders`—resolving cleanly to `NotFilled`, `PartiallyCancelled`, or `Filled` (if execution beat cancel).
+- **Cancel before ACK (`Submitting` / `Unknown`):** Because `DELETE /orders/{variety}/{order_id}` requires `broker_order_id`, cancelling in-flight persists **`cancel_requested = true`** in SQLite + audit log. Once an acknowledgement or unique order-book match establishes the broker ID, `om-core` automatically dispatches `DELETE /orders`—resolving cleanly to `NotFilled`, `PartiallyCancelled`, or `Filled` (if execution beat cancel).
 - **Modify in-flight (`PendingReplace`):** Risk checks reserve **`max(old_exposure, new_exposure)`** until replace ACK/reject. Exchange rejection of a modify clears `in_flight.pending_replace = None` (leaving any concurrent `in_flight.pending_cancel` untouched) and keeps the order live at its **old** price/qty (never `NotFilled`).
 - **Cancel in-flight (`PendingCancel`) & `Flatten` Barrier:** Duplicate cancels and concurrent modifies are blocked while `PendingCancel` is active. **`Flatten` (`STP-2`, `ACT-7`) barrier-waits** until every conflicting exit order reaches a confirmed terminal state (`NotFilled`, `PartiallyCancelled`, or `Filled`), then recalculates open net quantity (`INT-7`) before submitting the close order—preventing position reversal.
 
 ### Full State Machine Rebuild from Kite (`ADR-09`, `ADR-13`)
 
-On client exit, crash, or fresh-machine startup, `om-core` uses an institutional **WS-Buffer-First** rebuild sequence to eliminate the snapshot-to-stream gap:
+**Current implementation.** The Paper actor recovers its ledger and reads the broker before the daemon starts the optional feed. During each reconciliation it buffers incoming updates, checks the latest 2,000 ledger rows plus all active submissions, and drains updates by known broker ID. The storage query deduplicates overlapping rows. An unknown order outside the recent window still receives a match or escalation check. A tag-only update may have to wait until the next reconciliation.
+
+**Target live workflow.** The following sequence describes the planned live rebuild, including connection before startup reads, GTTs and order history.
 
 1. **Boot Lock (`RECONCILING`) & Crash Promotion:** Start with trading locked and strategies paused (`STR-9`, `ACT-5`). Immediately promote any local persisted `Submitting` rows to `Unknown` (never re-submitting them).
 2. **Connect & Buffer WebSocket FIRST:** Establish Kite WebSocket connection and buffer all incoming order postbacks in memory before calling REST—closing the missed-fill window during snapshot fetch.
@@ -255,7 +284,7 @@ On client exit, crash, or fresh-machine startup, `om-core` uses an institutional
 - **Write-ahead persistence (`INT-1`):** Every order transitions `Draft -> RiskCheck -> Submitting` in SQLite *before* the broker HTTP call fires.
 - **Unique correlation tag (`INT-2`):** Every individual submission (including split child legs) receives a unique 20-char alphanumeric `client_tag` (`OM<role><17-id>`) plus optional caller `(account_id, request_id)` (`CLI-6`) for strict idempotency.
 - **Unknown-order escalation (`ACT-1`, `ADR-10`):** Unmatched `Unknown` orders never auto-resend and never auto-close on a 30s timer—they escalate to `Unknown (Escalated · Symbol Held)` until matched or explicitly resolved.
-- **Zerodha as source of truth (`INT-3`, `INT-4`, `INT-6`):** Reconciles orders, trades, and positions on startup (WS-buffer-first), on every reconnect, and every 60 seconds while orders are open. External orders enter directly into their true post-broker state (`Acknowledged` / `PartiallyFilled` / `Filled` / `PartiallyCancelled` / `NotFilled`) and count toward risk totals.
+- **Zerodha as source of truth (`INT-3`, `INT-4`, `INT-6`):** Reconciles orders, trades, and positions on startup (WS-buffer-first), on every reconnect, and every 60 seconds, even when flat. External orders enter directly into their true post-broker state (`Acknowledged` / `PartiallyFilled` / `Filled` / `PartiallyCancelled` / `NotFilled`) and count toward risk totals.
 - **Deduplicated fills & safe exits (`INT-5`, `INT-7`):** Fill events are deduplicated by `(broker_order_id, broker_trade_id)`. Exit orders recalculate net open quantity immediately before submission (and after `Flatten` cancel barriers clear) so exits never reverse a position.
 - **Market protection:** Market orders always include a non-zero market protection value (`auto` or configured %) and never send `0`.
 
@@ -301,7 +330,7 @@ Every order enters `RiskGate::evaluate(order, portfolio_state, market_state, con
 
 ### Stop Controls (`STP-1`–`STP-6`, `crates/om-risk/src/controls/`, `ADR-21`)
 
-- **Halt (`HaltController::trigger_halt`):** Immediate, no confirmation. Persists `is_halted = true` first (`STP-5`), loads the open orders from the ledger (the caller's in-memory copies are used only where the ledger cannot answer), dispatches all broker cancels (rate-budgeted, retrying failed/pending cancels, never aborting on stale versions or audit integrity failure), and commits all mutated + purged orders in **ONE atomic SQLite batch** (`Ledger::save_order_transitions_batch`: 11–21 ms for 50 orders in release) with per-order fallback. Preserves protective stops across both open positions and `CNC` delivery holdings ONLY up to aggregate remaining inventory (`P0-4`), preserves active `OrderRole::Flatten` closes, sets `strategy_pause_requested = true` (actual runtime acknowledgement wired in Phase 1D/R3), and reports per-order results (`HaltReport`). Clearing requires confirmed operator resume (`HaltController::resume_from_halt`) with a non-empty note.
+- **Halt (`HaltController::trigger_halt`):** Immediate, no confirmation. Persists `is_halted = true` first (`STP-5`), loads the open orders from the ledger (the caller's in-memory copies are used only where the ledger cannot answer), dispatches all broker cancels (rate-budgeted, retrying failed/pending cancels, never aborting on stale versions or audit integrity failure), and commits all mutated + purged orders in **ONE atomic SQLite batch** (`Ledger::save_order_transitions_batch`: 11–21 ms for 50 orders in release) with per-order fallback. Preserves protective stops across both open positions and `CNC` delivery holdings ONLY up to aggregate remaining inventory (`P0-4`), preserves active `OrderRole::Flatten` closes, sets `strategy_pause_requested = true` (strategy runtime follows in R3), and reports per-order results (`HaltReport`). Clearing requires confirmed operator resume (`HaltController::resume_from_halt`) with a non-empty note.
 - **Flatten (`FlattenSession`):** Requires `confirmed = true`, runs `Halt` ONCE and cancels ONLY `preserved_protective_stop_ids` (zero double-cancels), persists durably in SQLite `flatten_sessions` (Migration 003), tracks independent legs per `(Exchange, Symbol, Product)` (`WaitingForCancels -> Ready -> IntentPersisted -> Queued -> Submitted -> PositionVerifiedFlat`), requires each cancelled order's own ledger row to be terminal (`refresh_barriers`) and affirmative zero-position evidence (`reconcile_positions`) before sealing `FlattenStatus::Completed`, supports `FlattenPricing::BoundedLimit` on stale feeds, routes every close through `AccountExecutor`, and returns TTL-dropped / 429 / rejected legs cleanly to `Ready`. Before every decision, each leg is brought into line with the ledger row of its close order. A leg is finished only when the position is zero, its close is withdrawn or terminal, and no other open order exists on it.
 - **Auto-Halt triggers (`STP-4`):** Daily loss breach (`RSK-4`), unresolved position mismatch during reconciliation, terminal-state broker anomaly (`AnomalyRequireHalt`) or non-terminal over-fill (`TransitionError::InvalidFillQuantity` via `classify_fsm_auto_halt`), empty-DB cold boot (`ADR-13`), or consecutive broker rejections above threshold (`ConsecutiveRejectTracker`).
 
@@ -413,7 +442,8 @@ erDiagram
     }
 ```
 
-- **Tamper-evident audit log (`SEC-7` — Implemented in `om-storage`):** `audit_log` is append-only, keyed with **HMAC-SHA256** (Keychain-backed key) across `(seq || prev_hash || event_type || payload_json || created_utc)` and anchored externally outside SQLite (`~/.om/audit.anchor`, HMAC-signed and `sync_all()`-flushed) so row tampering, binary corruption, dropped tables, and tail truncation all latch fail-closed halt. Currently verified via `Ledger::verify_audit_chain()` (surfaced by `tt doctor` in Phase 1D). Standalone `POLICY_BLOCK` rows record `ACT-12` rejections without requiring an `orders` row. Order transition audit payloads record `price`, `trigger_price`, `quantity`, `filled_quantity`, `in_flight`, `version`, and `submitted_utc` *(field-name mapping across layers: Rust domain `Order.in_flight`, SQLite column `orders.pending_op_json`, audit JSON key `in_flight` in `crates/om-storage/src/ledger.rs`)*. Schema upgrades run atomically via SQLite transactions (Migration 001 + additive Migration 002 for `instrument_type` and `segment`).
+- **Tamper-evident audit log (`SEC-7` — Implemented in `om-storage`):** `audit_log` is append-only, keyed with **HMAC-SHA256** (Keychain-backed key) across `(seq || prev_hash || event_type || payload_json || created_utc)` and anchored externally outside SQLite (`~/.om/audit.anchor`, HMAC-signed and `sync_all()`-flushed) so row tampering, binary corruption, dropped tables, and tail truncation all latch fail-closed halt. Currently verified via `Ledger::verify_audit_chain()` (shown by `tt doctor`). Standalone `POLICY_BLOCK` rows record `ACT-12` rejections without requiring an `orders` row. Order transition audit payloads record `price`, `trigger_price`, `quantity`, `filled_quantity`, `in_flight`, `version`, and `submitted_utc` *(field-name mapping across layers: Rust domain `Order.in_flight`, SQLite column `orders.pending_op_json`, audit JSON key `in_flight` in `crates/om-storage/src/ledger/`)*. Schema upgrades run atomically via SQLite transactions (Migration 001 + additive Migration 002 for `instrument_type` and `segment`).
+- **Writer lifecycle.** The [history writer](../crates/om-core/src/history_sink/writer.rs) groups at most 128 ticks and candles combined. A flush ends the batch and reports the first backend failure since the previous flush. Health retains cumulative failures. Queue drops are counted separately. The writer never replays a failed batch. IPC and the feed stop on an explicit signal or a closed control channel. The feed bounds the close handshake at one second.
 - **Market Data Store (Implemented — Phase 1D, `ADR-23`):** Raw ticks (30-day rolling retention by default) and OHLCV candles are written off the live execution path via `om_core::OffPathHistorySink` behind the technology-agnostic `om_market_history::MarketHistoryStore` trait (`InMemoryMarketHistoryStore` for tests/dev; optional `om_market_history_duckdb::DuckDbMarketHistoryStore` persisting to DuckDB + atomically renamed ZSTD Parquet partitions under `exchange=<EX>/date=<IST_DATE>/ticks.parquet`). Production refuses silent fallback to in-memory storage.
 
 ---
@@ -440,6 +470,8 @@ erDiagram
 
 ### `tt` CLI Contract (`CLI-1`–`CLI-8`)
 
+For a repeated placement, [replay](../crates/om-core/src/actor/commands/replay.rs) compares the requested instrument, side, product, role, terms, planned stop and effective protection with the **first** saved risk request. Later changes affect the returned order but never redefine the original command. A mismatch or missing original cannot authorise a new placement. The risk crate owns snapshot decoding. The CLI service owns response codes.
+
 - **Preview-first:** All mutating commands (`tt order buy ...`) print a dry-run preview (including margin, charges, and risk check outcome) unless `--confirm` is passed. Live execution additionally requires `--live` (default mode is `paper`).
 - **Structured output:** `--json` emits versioned envelopes (`{"schema_version": 1, "ok": true, "data": ...}`) on `stdout`; diagnostics and warnings always go to `stderr`.
 - **Exit codes (`CLI-5`):**
@@ -452,7 +484,7 @@ erDiagram
 | `4` | Broker rejection |
 | `5` | Expired or missing Zerodha session |
 | `6` | Network / connectivity, rate-limit, parse, or storage failure |
-| `7` | Unknown order state (reconciliation pending / ambiguous broker reply) |
+| `7` | Unknown result: ambiguous broker reply, or the answer to a command that may have changed an order was lost |
 
 ---
 
@@ -467,6 +499,6 @@ R1 exit criterion: **10 trading days of live monitoring and paper trading with z
 | **1A** | ✅ Done (`v0.02` / `phase1A`) | Workspace & Ledger Foundation | `INT-1..2`, `SEC-1`, `SEC-7` | Rust workspace (`om-domain`, `om-storage`), atomic SQLite migrations, HMAC-SHA256 audit log + signed external anchor, configurable limits (`defaults.toml`), native macOS Keychain wrapper |
 | **1B** | ✅ Signed off for 1C (`v0.3` / `phase1B`) | Broker Adapters & Pre-Market Checks | `ACC-1..3`, `ACC-6`, `MKT-1`, `MKT-5` | `om-broker`: Kite Connect OAuth (`state`-bound) & REST adapter, hardened `/usr/bin/curl` HTTPS transport (`-q`, `globoff`, `compressed`), daily instrument guards & diffing, binary WS codecs + postback buffer + subscription allocator + dual-clock staleness & 2026–2027 holiday calendar, account-verified `kite` CLI adapter + binary contract test, 7-point SNTP/IP pre-market checks *(live certification pending real Zerodha/Keychain/sleep tests)* |
 | **1C** | ✅ Signed off for 1D (`v0.4` / `phase1C`) | Risk Gate, Execution Pipeline & Paper Engine (`om-risk`) | `RSK-1..11`, `STP-1..6`, `ORD-1..3`, `STR-1` | `crates/om-risk`: modular fail-closed `RiskGate` (`gate/`), account-owned `AccountExecutor` (`ExecutionCommand`, split `submit`/`dispatch_ready`, full re-check before sending, restart recovery), `8/s` + `400/min` monotonic rate queue, batched Halt & durable per-`(Exchange, Symbol, Product)` `FlattenSession` (incl. `BoundedLimit` stale-feed close), and modular `paper/` engine (shared `QuoteBook`, weekend/holiday expiry, April 2026 `charges.toml`, checked saves) |
-| **1D** | 🚧 Implemented (`phase-1d`, pending review) | Core Daemon, Live WS, `tt` CLI & Market History | `CLI-1..8`, `POS-1`, `POS-5..6`, `ADR-23` | `crates/om-market-history` contract + `InMemoryMarketHistoryStore` + reusable contract tests; `crates/om-core` headless daemon (`0600` Unix IPC, dedicated blocking per-account actor, WS-buffer-first reconciliation, live `tokio-tungstenite` Kite WS driver + dual-clock `StalenessTracker`, off-path history sink); `crates/tt` preview-first CLI (`--json`, `--request-id`, exit codes `0..7`); optional `crates/om-market-history-duckdb` Parquet/DuckDB adapter passing the shared contract suite |
+| **1D** | 🔎 Built (`phase-1d`, Rounds 1–3 applied, awaiting sign-off) | Core Daemon, Live WS, `tt` CLI & Market History | `CLI-1..8`, `POS-1`, `POS-5..6`, `ADR-23` | `crates/om-market-history` contract + `InMemoryMarketHistoryStore` + reusable contract tests; `crates/om-core` headless daemon (`0600` Unix IPC, dedicated blocking per-account actor, WS-buffer-first reconciliation, live `tokio-tungstenite` Kite WS driver + dual-clock `StalenessTracker`, off-path history sink); `crates/tt` preview-first CLI (`--json`, `--request-id`, exit codes `0..7`); optional `crates/om-market-history-duckdb` Parquet/DuckDB adapter passing the shared contract suite |
 | **1E** | Planned | Desktop Terminal (Tauri + TS) | `WSP-1..6`, `MKT-2..4`, `CHT-1..3`, `ALT-1..2`, `ALT-4` | Dockable multi-monitor layout, colour-linked panels, command palette, watchlists, 5-level depth, charts + 40 indicators, paper order ticket, alerts, health screen |
 | **1F** | Planned | R1 Acceptance & Soak Test | `ACT-1..5`, `ACT-8..12`, `NFR-1..9` | Simulated failure drills (lost replies, crashes, stale feeds, rate bursts, Kite CLI strategy block) + 10-day soak validation |
