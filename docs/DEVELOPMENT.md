@@ -1,5 +1,7 @@
 # OM — Developer & Verification Guide
 
+[Home](../README.md) · [Visual walkthrough](../README.md#visual-blueprint) · [Interactive HTML blueprint](design-visual.html) · [Code map](CODE-MAP.md) · [Implementation status](IMPLEMENTATION-STATUS.md)
+
 Operational reference for building, linting, testing, and verifying the OM Rust workspace.
 
 ---
