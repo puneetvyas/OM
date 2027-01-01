@@ -312,58 +312,25 @@ fn monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automa
     );
     assert!(!tracker.is_feed_healthy(utc_plus_1s, mono_plus_20s));
 
-    // 1e) Provisional MCX/CDS 2027 calendar:
-    //     - Listed holiday/special session (2027-03-10 11:30 IST) -> UncertainProvisional / UncertainMarketHours
-    //     - Regular weekday in hours (2027-01-04 11:00 IST) -> Open / Fresh when ticks arrive
-    //     - Regular weekday outside hours (2027-01-05 03:00 IST) -> Closed / MarketClosed
+    // 1e) Confirmed MCX/CDS 2027 calendar (MCX/TRD/719/2026, NSE/CD/78114):
+    //     - Morning-closed festival day (2027-03-10 11:30 IST) -> Closed / MarketClosed
+    //     - Evening session on same day (2027-03-10 19:00 IST) -> Open
+    //     - Live pre-market check on 2027-01-04 -> Ready (holiday_calendar Pass)
     let mcx_2027_mar10 = DateTime::parse_from_rfc3339("2027-03-10T11:30:00+05:30")
         .unwrap()
         .with_timezone(&Utc);
     assert_eq!(
         market_hours_status_ist(Exchange::MCX, mcx_2027_mar10, &cal),
-        MarketHoursStatus::UncertainProvisional {
-            in_provisional_window: false
-        }
-    );
-    tracker.record_tick_mono(555001, Exchange::MCX, mcx_2027_mar10, t0_mono);
-    assert_eq!(
-        tracker.freshness(555001, mcx_2027_mar10, t0_mono),
-        TickFreshness::UncertainMarketHours
-    );
-    assert!(tracker.is_stale(555001, mcx_2027_mar10, t0_mono));
-
-    let regular_2027_open = DateTime::parse_from_rfc3339("2027-01-04T11:00:00+05:30")
-        .unwrap()
-        .with_timezone(&Utc);
-    for (tok, ex) in [(555002u64, Exchange::MCX), (555003u64, Exchange::CDS)] {
-        assert_eq!(
-            market_hours_status_ist(ex, regular_2027_open, &cal),
-            MarketHoursStatus::Open
-        );
-        tracker.record_tick_mono(tok, ex, regular_2027_open, t0_mono);
-        assert_eq!(
-            tracker.freshness(
-                tok,
-                regular_2027_open + Duration::seconds(1),
-                t0_mono + StdDuration::from_secs(1)
-            ),
-            TickFreshness::Fresh
-        );
-    }
-
-    let regular_2027_closed = DateTime::parse_from_rfc3339("2027-01-05T03:00:00+05:30")
-        .unwrap()
-        .with_timezone(&Utc);
-    assert_eq!(
-        market_hours_status_ist(Exchange::MCX, regular_2027_closed, &cal),
         MarketHoursStatus::Closed
     );
+    let mcx_2027_mar10_pm = DateTime::parse_from_rfc3339("2027-03-10T19:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
     assert_eq!(
-        tracker.freshness(555002, regular_2027_closed, t0_mono),
-        TickFreshness::MarketClosed
+        market_hours_status_ist(Exchange::MCX, mcx_2027_mar10_pm, &cal),
+        MarketHoursStatus::Open
     );
 
-    // 1d) Live pre-market check on 2027-01-04 warns because MCX & CDS 2027 calendars are provisional!
     let cfg_2027 =
         OmConfig::from_toml_str(include_str!("../../../../config/defaults.toml")).unwrap();
     let jan_4_2027_ts = DateTime::parse_from_rfc3339("2027-01-04T09:00:00+05:30")
@@ -406,19 +373,128 @@ fn monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automa
         feed_healthy: true,
         margins: Ok(&fresh_margins_2027),
     });
-    assert_eq!(rep_2027.verdict, PreMarketVerdict::ReadyWithWarnings);
+    assert_eq!(rep_2027.verdict, PreMarketVerdict::Ready);
     let cal_item_2027 = rep_2027
         .checks
         .iter()
         .find(|c| c.id == "holiday_calendar")
         .unwrap();
-    assert_eq!(cal_item_2027.status, CheckStatus::Warn);
-    assert!(cal_item_2027.detail.contains("CDS"));
-    assert!(cal_item_2027.detail.contains("MCX"));
+    assert_eq!(cal_item_2027.status, CheckStatus::Pass);
 
-    // 2) Unconfirmed Diwali Muhurat date reports UncertainMarketHours (is_stale == true)
+    // 1f) Provisional-calendar regression fixture (synthetic 2028 MCX & CDS):
+    //     - Listed holiday/special session (2028-03-10 11:30 IST) -> UncertainProvisional / UncertainMarketHours
+    //     - Regular weekday in hours (2028-01-04 11:00 IST) -> Open / Fresh when ticks arrive
+    //     - Regular weekday outside hours (2028-01-05 03:00 IST) -> Closed / MarketClosed
+    let provisional_cal = MarketCalendar::from_toml_str(
+        r#"
+[meta]
+covered_years = [2028]
+
+[[provisional_calendars]]
+exchange = "MCX"
+year = 2028
+
+[[provisional_calendars]]
+exchange = "CDS"
+year = 2028
+
+[[special_sessions]]
+exchange = "MCX"
+date = "2028-03-10"
+open_ist = "17:00"
+close_ist = "23:55"
+"#,
+    )
+    .unwrap();
+    let mcx_2028_mar10 = DateTime::parse_from_rfc3339("2028-03-10T11:30:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert_eq!(
+        market_hours_status_ist(Exchange::MCX, mcx_2028_mar10, &provisional_cal),
+        MarketHoursStatus::UncertainProvisional {
+            in_provisional_window: false
+        }
+    );
+    let mut prov_tracker = StalenessTracker::with_calendar(5, provisional_cal.clone());
+    prov_tracker.record_tick_mono(555001, Exchange::MCX, mcx_2028_mar10, t0_mono);
+    assert_eq!(
+        prov_tracker.freshness(555001, mcx_2028_mar10, t0_mono),
+        TickFreshness::UncertainMarketHours
+    );
+    assert!(prov_tracker.is_stale(555001, mcx_2028_mar10, t0_mono));
+
+    let regular_2028_open = DateTime::parse_from_rfc3339("2028-01-04T11:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    for (tok, ex) in [(555002u64, Exchange::MCX), (555003u64, Exchange::CDS)] {
+        assert_eq!(
+            market_hours_status_ist(ex, regular_2028_open, &provisional_cal),
+            MarketHoursStatus::Open
+        );
+        prov_tracker.record_tick_mono(tok, ex, regular_2028_open, t0_mono);
+        assert_eq!(
+            prov_tracker.freshness(
+                tok,
+                regular_2028_open + Duration::seconds(1),
+                t0_mono + StdDuration::from_secs(1)
+            ),
+            TickFreshness::Fresh
+        );
+    }
+
+    let regular_2028_closed = DateTime::parse_from_rfc3339("2028-01-05T03:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert_eq!(
+        market_hours_status_ist(Exchange::MCX, regular_2028_closed, &provisional_cal),
+        MarketHoursStatus::Closed
+    );
+    assert_eq!(
+        prov_tracker.freshness(555002, regular_2028_closed, t0_mono),
+        TickFreshness::MarketClosed
+    );
+
+    let jan_4_2028_ts = DateTime::parse_from_rfc3339("2028-01-04T09:00:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    let jan_4_2028 = NaiveDate::from_ymd_opt(2028, 1, 4).unwrap();
+    let live_session_2028 = SessionInfo {
+        login_utc: Some(jan_4_2028_ts),
+        expires_utc: Some(jan_4_2028_ts + Duration::hours(12)),
+        ..live_session_2027.clone()
+    };
+    let fresh_margins_2028 = MarginsSnapshot {
+        fetched_utc: jan_4_2028_ts - Duration::seconds(5),
+        ..fresh_margins_2027.clone()
+    };
+    let rep_2028 = run_premarket_checks(&PreMarketInputs {
+        now_utc: jan_4_2028_ts,
+        mode: TradingMode::Live,
+        config: &cfg_2027,
+        session: &live_session_2028,
+        observed_egress_ip: Some("198.51.100.10"),
+        registered_static_ips: &["198.51.100.10".into()],
+        clock_measurement: Some(SntpMeasurement::from_offset_ms(0, 15, jan_4_2028_ts)),
+        instrument_master_valid_date: Some(jan_4_2028),
+        instrument_diff: None,
+        instrument_conflicting_duplicates: &[],
+        calendar: Some(&provisional_cal),
+        feed_healthy: true,
+        margins: Ok(&fresh_margins_2028),
+    });
+    assert_eq!(rep_2028.verdict, PreMarketVerdict::ReadyWithWarnings);
+    let cal_item_2028 = rep_2028
+        .checks
+        .iter()
+        .find(|c| c.id == "holiday_calendar")
+        .unwrap();
+    assert_eq!(cal_item_2028.status, CheckStatus::Warn);
+    assert!(cal_item_2028.detail.contains("CDS"));
+    assert!(cal_item_2028.detail.contains("MCX"));
+
+    // 2) Unconfirmed 2027 Diwali Muhurat date reports UncertainMarketHours (is_stale == true)
     //    and halts automation in Live pre-market checks!
-    let muhurat_ts = DateTime::parse_from_rfc3339("2026-11-08T18:30:00+05:30")
+    let muhurat_ts = DateTime::parse_from_rfc3339("2027-10-29T18:30:00+05:30")
         .unwrap()
         .with_timezone(&Utc);
     tracker.record_tick_mono(408065, Exchange::NSE, muhurat_ts, t0_mono);
@@ -433,7 +509,7 @@ fn monotonic_freshness_rejects_future_ticks_and_unconfirmed_sessions_halt_automa
     );
 
     let cfg = OmConfig::from_toml_str(include_str!("../../../../config/defaults.toml")).unwrap();
-    let muhurat_date = NaiveDate::from_ymd_opt(2026, 11, 8).unwrap();
+    let muhurat_date = NaiveDate::from_ymd_opt(2027, 10, 29).unwrap();
     let live_session = SessionInfo {
         account_id: "test-account".into(),
         mode: TradingMode::Live,

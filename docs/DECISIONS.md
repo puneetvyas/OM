@@ -62,16 +62,16 @@ Tracks settled architectural decisions, signed-off owner decisions, Zerodha API 
 
 ## 3. Zerodha API Facts to Verify Manually (Before R2 Live)
 
-Because Zerodha's API documentation blocks automated scraping, confirm these points directly in the browser/support docs before R2 live trading:
+Reviewed against published Zerodha/Kite Connect docs and exchange circulars on `2027-01-02`:
 
-- [ ] **Z-1:** Whether Kite CLI is permitted for scripted orders and whether the static IP requirement applies to it.
-- [ ] **Z-2:** Whether order modifications and cancellations count toward the 10 orders/second rate limit.
-- [ ] **Z-3:** Current daily order cap (`5,000` per Kite CLI guide vs. `3,000` in earlier Zerodha notes).
-- [ ] **Z-4:** Market order and validity restrictions for MCX commodity contracts via API.
-- [ ] **Z-5:** Current API support for mutual funds, MTF (margin trading), and broker-hosted alerts.
-- [ ] **Z-6:** Historical candle retention by interval and availability of expired F&O contracts.
-- [ ] **Z-7:** Availability of an official Zerodha sandbox / test environment.
-- [ ] **Z-8:** Whether the static IP requirement applies to GTT trigger orders, position conversions, and cancellations.
+- [x] **Z-1:** Zerodha's `introducing-kite-cli` announcement states scripting the official Kite CLI does **not** change its static-IP rule (no static IP required for Kite CLI itself). Separately, Kite Connect API automated/scripted order routes require a whitelisted static IP under SEBI retail algo rules. OM keeps `ACT-12` blocking Kite CLI for strategies, schedules, and alert rules (`ADR-02`).
+- [x] **Z-2:** Order modify and cancel share the `10 req/s` and `400/min` rate limits with placements (~10 s cooldown on HTTP `429`) and do not count toward the `5,000/day` placed-order cap; max `25` modifications per order.
+- [x] **Z-3:** Confirmed `5,000 orders/day` per user/API key across varieties (counting placed, rejected, and cancelled placement attempts; raised from legacy `3,000`).
+- [x] **Z-4:** MCX uses `/orders/regular` with `exchange="MCX"` and requires `DAY` validity for algo/API orders (`IOC` and `TTL` are unsupported on MCX algo/API routes). API market orders must carry non-zero `market_protection` (`-1` auto or `> 0..=100%`; `0` is rejected). MCX MIS auto square-off runs **10 minutes** before close. *(R2 prerequisite: reject non-`DAY` MCX orders client-side before submission in `KiteConnectAdapter` place/modify, with tests.)*
+- [x] **Z-5:** `MTF` is supported (`product="MTF"` on eligible equity delivery); direct Mutual Funds API order placement is discontinued (read-only holdings/order history only); Kite Alerts API supports up to `500` active alerts with `365`-day validity.
+- [x] **Z-6:** Historical candle lookback is interval-limited (e.g., `60` days/query for 1-minute bars); expired F&O contract tokens are recycled and unavailable intraday; `continuous=1` returns daily bars across expired NFO/MCX futures.
+- [ ] **Z-7:** Kite Connect documents a demo sandbox (`https://sandbox.kite.trade`, shared `sandboxdemo` credentials), whereas Zerodha's support FAQ states it offers no sandbox. General/personal production-parity access remains open pending broker confirmation (OM uses `PaperBrokerAdapter` in the meantime).
+- [ ] **Z-8:** Order place/modify/cancel require a whitelisted static IP; read-only endpoints and WebSockets do not. GTT API static-IP exemption guidance (`forum.kite.trade` clarification) and position-conversion endpoint behavior remain pending direct broker confirmation before R2 Live.
 
 ---
 
@@ -79,8 +79,8 @@ Because Zerodha's API documentation blocks automated scraping, confirm these poi
 
 These checks need a real Zerodha session or a real machine, and are required before enabling Live mode:
 
-- [ ] **L-1:** Live Zerodha Kite Connect OAuth login (`build_login_url_with_state` + `wait_for_request_token_with_state`), gzipped `/instruments` download, and read/order-status round-trip against a real Zerodha session.
+- [ ] **L-1:** Live Zerodha Kite Connect OAuth login (`build_login_url_with_state` + `wait_for_request_token_with_state`), gzipped `/instruments` download, and authenticated read/order-status round-trip against a real Zerodha session.
 - [ ] **L-2:** Signed-in `kite` CLI (`0.2.8` / `0.3.5+`) live read responses (`user profile`, `user margins`, `orders list`, `portfolio positions`) and re-run of the `kite` contract test after any CLI upgrade.
-- [ ] **L-3:** Native macOS Login Keychain test (`macos_native_keychain_round_trip_with_special_chars -- --ignored`) on an unlocked keychain, plus signing considerations across binary rebuilds.
+- [ ] **L-3:** Native macOS Login Keychain round-trip (`macos_native_keychain_round_trip_with_special_chars -- --ignored`) **passed** on `2027-01-02` (`0.03 s`) on an unlocked keychain with a single test binary & fresh service name. Still open: code-signing and rebuilt-binary access to existing stored credentials before Live mode.
 - [ ] **L-4:** Real macOS sleep/wake soak check verifying `StalenessTracker` flags stale ticks immediately on wake.
-- [ ] **L-5:** Verify official 2027 MCX and NSE-CD (CDS) holiday circulars and remove the two `[[provisional_calendars]]` entries in `config/holidays.toml` (plus confirm exact 2026/2027 Diwali Muhurat timings when published).
+- [x] **L-5:** Official 2027 MCX (`MCX/TRD/719/2026`), 2027 NSE-CD (`NSE/CD/78114` Ref `53/2026`, `NCL/CD/78137` Ref `55/2026`), and historical 2026 Diwali Muhurat circulars (`NSE/CMTR/76941`, `NSE/FAOP/76940`, BSE `20261019-9`/`20261019-10`, `MCX/TRD/590/2026`) applied to `config/holidays.toml` on `2027-01-02`; both `[[provisional_calendars]]` entries removed *(2027-10-29 Diwali Muhurat remains `confirmed = false` until per-exchange Oct 2027 circulars publish exact timings)*.
