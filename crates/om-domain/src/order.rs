@@ -95,6 +95,18 @@ pub struct PendingReplace {
     pub new_qty: Option<u64>,
     /// Worst-case exposure `max(old_exposure, new_exposure)` reserved until replace ACK/reject.
     pub reserved_exposure: Money,
+    /// Remaining requested terms, persisted so a modify whose broker reply was lost can still be
+    /// reconciled after a restart. Applied to the order only by `ReplaceAccepted`.
+    #[serde(default)]
+    pub new_terms: Option<ReplaceTerms>,
+}
+
+/// Order type, validity and protection requested by an in-flight modify.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplaceTerms {
+    pub order_type: OrderType,
+    pub validity: Validity,
+    pub market_protection: Option<MarketProtection>,
 }
 
 /// Orthogonal in-flight broker operation flags on live states (ADR-11).
@@ -267,6 +279,9 @@ pub enum OrderEvent {
         new_price: Option<Price>,
         new_trigger_price: Option<Price>,
         new_qty: Option<u64>,
+        /// `None` keeps the order type, validity and protection, and an absent price then keeps the
+        /// current one. `Some` makes the request complete: an absent price means no price.
+        new_terms: Option<ReplaceTerms>,
         reserved_exposure: Money,
         max_modifications: u8,
     },
@@ -671,6 +686,7 @@ impl Order {
                     new_price,
                     new_trigger_price,
                     new_qty,
+                    new_terms,
                     reserved_exposure,
                     max_modifications,
                 },
@@ -694,9 +710,17 @@ impl Order {
                         ));
                     }
                 }
-                let eff_price = new_price.or(self.price);
-                let eff_trigger = new_trigger_price.or(self.trigger_price);
-                validate_order_prices(self.order_type, eff_price, eff_trigger)
+                // Judge the order as it will be, so a change of order type is checked against the
+                // new type's price requirements.
+                let (order_type, price, trigger_price) = match new_terms {
+                    Some(terms) => (terms.order_type, new_price, new_trigger_price),
+                    None => (
+                        self.order_type,
+                        new_price.or(self.price),
+                        new_trigger_price.or(self.trigger_price),
+                    ),
+                };
+                validate_order_prices(order_type, price, trigger_price)
                     .map_err(TransitionError::InvalidReplaceParameters)?;
 
                 self.in_flight.pending_replace = Some(PendingReplace {
@@ -704,6 +728,7 @@ impl Order {
                     new_trigger_price,
                     new_qty,
                     reserved_exposure,
+                    new_terms,
                 });
                 self.updated_utc = now_utc;
                 Ok(TransitionOutcome::Transitioned)
@@ -718,17 +743,24 @@ impl Order {
                     qty,
                 },
             ) => {
-                if self.in_flight.pending_replace.is_none() {
+                let Some(pending) = &self.in_flight.pending_replace else {
                     return Err(TransitionError::NoPendingOp("PendingReplace"));
-                }
+                };
                 if qty == 0 || qty < self.filled_quantity {
                     return Err(TransitionError::InvalidReplaceParameters(
                         "accepted qty must be > 0 and >= filled_quantity",
                     ));
                 }
-                validate_order_prices(self.order_type, price, trigger_price)
+                let new_terms = pending.new_terms;
+                let accepted_type = new_terms.map_or(self.order_type, |t| t.order_type);
+                validate_order_prices(accepted_type, price, trigger_price)
                     .map_err(TransitionError::InvalidReplaceParameters)?;
 
+                if let Some(terms) = new_terms {
+                    self.order_type = terms.order_type;
+                    self.validity = terms.validity;
+                    self.market_protection = terms.market_protection;
+                }
                 self.price = price;
                 self.trigger_price = trigger_price;
                 self.quantity = qty;
@@ -1055,6 +1087,90 @@ impl OrderEvent {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accepted_replace_applies_the_requested_order_type() {
+        let now = Utc::now();
+        let mut order = sample_limit_order();
+        let (qty, limit) = (order.quantity, order.price);
+        for event in [
+            OrderEvent::BeginRiskCheck,
+            OrderEvent::RiskPassedAndDequeued,
+            OrderEvent::BrokerAcknowledged {
+                broker_order_id: "B1".into(),
+                sub_status: None,
+            },
+            OrderEvent::RequestReplace {
+                new_price: limit,
+                new_trigger_price: limit,
+                new_qty: Some(qty),
+                new_terms: Some(ReplaceTerms {
+                    order_type: OrderType::StopLossLimit,
+                    validity: Validity::Ioc,
+                    market_protection: None,
+                }),
+                reserved_exposure: Money::ZERO,
+                max_modifications: 25,
+            },
+        ] {
+            order.apply(event, now).unwrap();
+        }
+        order
+            .apply(
+                OrderEvent::ReplaceAccepted {
+                    price: limit,
+                    trigger_price: limit,
+                    qty,
+                },
+                now,
+            )
+            .unwrap();
+        assert_eq!(order.order_type, OrderType::StopLossLimit);
+        assert_eq!(order.validity, Validity::Ioc);
+    }
+
+    #[test]
+    fn replace_prices_are_checked_against_the_requested_order_type() {
+        use OrderType::{Limit, Market, StopLossLimit, StopLossMarket};
+        let now = Utc::now();
+        let p = Some(Price::from_str_exact("1500.00").unwrap());
+        // (from, its trigger, to, requested price, requested trigger, valid)
+        for (from, old_trigger, to, price, trigger, valid) in [
+            (Limit, None, StopLossLimit, p, None, false),
+            (Limit, None, StopLossLimit, p, p, true),
+            (Limit, None, StopLossMarket, None, None, false),
+            (Limit, None, Limit, None, None, false),
+            (Limit, None, Market, None, None, true),
+            (StopLossLimit, p, Limit, None, None, false),
+            (StopLossLimit, p, Limit, p, None, true),
+            (StopLossLimit, p, StopLossMarket, None, p, true),
+        ] {
+            let mut order = sample_limit_order();
+            order.order_type = from;
+            order.trigger_price = old_trigger;
+            order.state = OrderState::Acknowledged;
+            let before = order.clone();
+            let result = order.apply(
+                OrderEvent::RequestReplace {
+                    new_price: price,
+                    new_trigger_price: trigger,
+                    new_qty: None,
+                    new_terms: Some(ReplaceTerms {
+                        order_type: to,
+                        validity: Validity::Day,
+                        market_protection: None,
+                    }),
+                    reserved_exposure: Money::ZERO,
+                    max_modifications: 25,
+                },
+                now,
+            );
+            assert_eq!(result.is_ok(), valid, "{from:?} to {to:?}: {result:?}");
+            if !valid {
+                assert_eq!(order, before);
+            }
+        }
+    }
 
     fn sample_limit_order() -> Order {
         Order::new_draft(
@@ -1400,6 +1516,7 @@ mod tests {
                 new_price: Some(Price::from_str_exact("1505").unwrap()),
                 new_trigger_price: None,
                 new_qty: Some(120),
+                new_terms: None,
                 reserved_exposure: Money::from_str_exact("180600").unwrap(),
                 max_modifications: 25,
             },
@@ -1454,6 +1571,7 @@ mod tests {
                 new_price: None,
                 new_trigger_price: None,
                 new_qty: Some(120),
+                new_terms: None,
                 reserved_exposure: Money::from_str_exact("180000").unwrap(),
                 max_modifications: 25,
             },
@@ -1483,6 +1601,7 @@ mod tests {
                     new_price: None,
                     new_trigger_price: None,
                     new_qty: Some(120),
+                    new_terms: None,
                     reserved_exposure: Money::from_str_exact("180000").unwrap(),
                     max_modifications: 25,
                 },
@@ -1513,6 +1632,7 @@ mod tests {
                     new_price: None,
                     new_trigger_price: None,
                     new_qty: Some(120),
+                    new_terms: None,
                     reserved_exposure: Money::from_str_exact("180000").unwrap(),
                     max_modifications: 25,
                 },
@@ -1582,6 +1702,7 @@ mod tests {
                 new_price: None,
                 new_trigger_price: None,
                 new_qty: Some(120),
+                new_terms: None,
                 reserved_exposure: Money::from_str_exact("180000").unwrap(),
                 max_modifications: 25,
             },
@@ -1611,6 +1732,7 @@ mod tests {
                 new_price: Some(Price::from_str_exact("1510").unwrap()),
                 new_trigger_price: None,
                 new_qty: Some(100),
+                new_terms: None,
                 reserved_exposure: Money::from_str_exact("151000").unwrap(),
                 max_modifications: 25,
             },
@@ -1641,6 +1763,7 @@ mod tests {
                     new_price: Some(Price::from_str_exact("1520").unwrap()),
                     new_trigger_price: None,
                     new_qty: Some(100),
+                    new_terms: None,
                     reserved_exposure: Money::from_str_exact("152000").unwrap(),
                     max_modifications: 25,
                 },
@@ -1729,6 +1852,7 @@ mod tests {
                 new_price: Some(Price::from_str_exact("1460").unwrap()),
                 new_trigger_price: Some(Price::from_str_exact("1465").unwrap()),
                 new_qty: Some(100),
+                new_terms: None,
                 reserved_exposure: Money::from_str_exact("146000").unwrap(),
                 max_modifications: 25,
             },
@@ -1834,6 +1958,7 @@ mod tests {
                         new_price: Some(Price::from_str_exact("1505").unwrap()),
                         new_trigger_price: None,
                         new_qty: Some(100),
+                        new_terms: None,
                         reserved_exposure: Money::from_str_exact("150500").unwrap(),
                         max_modifications: 25,
                     },

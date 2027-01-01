@@ -82,7 +82,36 @@ pub enum BrokerError {
     Storage(String),
 }
 
+/// What a failed place / modify / cancel call proves about the broker's state (`ACT-1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MutationFailure {
+    /// The broker certainly did not apply the request; local reservations may be released.
+    NotApplied,
+    /// The broker may have applied it; keep worst-case exposure and reconcile, never resend.
+    Ambiguous,
+}
+
 impl BrokerError {
+    /// Single classification of mutation errors shared by place, modify and cancel.
+    ///
+    /// Adapters must return `AmbiguousNetwork` for any transport failure after a mutation may have
+    /// left the machine; `Connectivity` and `SessionExpired` therefore mean it was not applied.
+    /// `Parse` and `Storage` give no such proof and stay ambiguous.
+    pub fn mutation_failure(&self) -> MutationFailure {
+        match self {
+            Self::Rejected { .. }
+            | Self::RateLimited(_)
+            | Self::InvalidInput(_)
+            | Self::SessionExpired(_)
+            | Self::Connectivity(_)
+            | Self::PaperModeBlocksLiveOrder
+            | Self::AutomatedOrderBlockedOnKiteCli { .. } => MutationFailure::NotApplied,
+            Self::AmbiguousNetwork(_) | Self::Parse(_) | Self::Storage(_) => {
+                MutationFailure::Ambiguous
+            }
+        }
+    }
+
     /// Maps directly to documented `tt` CLI exit codes (`CLI-5`).
     pub fn cli_exit_code(&self) -> i32 {
         match self {
@@ -417,6 +446,24 @@ pub trait BrokerAdapter: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_replies_that_prove_nothing_happened_count_as_not_applied() {
+        let not_applied = [
+            BrokerError::RateLimited("429".into()),
+            BrokerError::Rejected {
+                plain_reason: "No".into(),
+                raw_reason: "no".into(),
+            },
+        ];
+        for err in not_applied {
+            assert_eq!(err.mutation_failure(), MutationFailure::NotApplied);
+        }
+        assert_eq!(
+            BrokerError::AmbiguousNetwork("timeout".into()).mutation_failure(),
+            MutationFailure::Ambiguous
+        );
+    }
 
     #[test]
     fn http_request_and_response_debug_redact_tokens_and_secrets() {

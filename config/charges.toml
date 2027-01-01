@@ -1,0 +1,40 @@
+# OM — Effective-Dated Indian Statutory & Zerodha Charge Schedule
+# Versioned and persisted with every simulated Paper Engine fill so historical net P&L remains
+# auditable and reproducible across Finance Act / SEBI / exchange fee revisions (STR-1, REP-3, ADR-22).
+#
+# Source reference: Zerodha Charges (https://zerodha.com/charges/) + Finance Act STT revisions
+# effective 2026-04-01. Verify against broker contract notes before R2 Live tax/P&L reporting.
+
+version = "IN-ZERODHA-2026-04-01"
+effective_from = "2026-04-01"
+source_note = "Zerodha retail brokerage + Indian STT/CTT, NSE/BSE/MCX/CDS txn, SEBI & Stamp Duty (effective 2026-04-01)"
+
+# Brokerage
+flat_brokerage_inr = "20"            # ₹20 flat cap per executed order (intraday/F&O/CDS/MCX); ₹0 for equity CNC delivery
+intraday_brokerage_rate = "0.0003"   # 0.03% capped at ₹20/order for equity MIS & futures
+gst_rate = "0.18"                    # 18% on (brokerage + exchange txn + SEBI turnover fee)
+sebi_rate = "0.000001"               # ₹10 per crore (0.0001%) on both sides
+
+# STT / CTT (rates expressed as ratios; effective 2026-04-01)
+stt_equity_delivery_both = "0.001"   # 0.1% on Buy & Sell (CNC)
+stt_equity_intraday_sell = "0.00025" # 0.025% on Sell (MIS)
+stt_equity_futures_sell = "0.0005"   # 0.05% on Sell (effective 1 Apr 2026, up from 0.02%)
+stt_equity_options_sell = "0.0015"   # 0.15% on Sell premium (effective 1 Apr 2026, up from 0.10%)
+ctt_mcx_futures_sell = "0.0001"      # 0.01% on Sell (non-agri futures)
+ctt_mcx_options_sell = "0.0005"      # 0.05% on Sell (commodity options)
+
+# Exchange transaction charges (ratios)
+exch_nse_equity = "0.0000307"        # 0.00307% NSE cash equity
+exch_bse_equity = "0.0000375"        # 0.00375% BSE cash equity (group A/B)
+exch_nfo_futures = "0.0000173"       # 0.00173% NSE F&O futures
+exch_nfo_options = "0.0003503"       # 0.03503% NSE F&O options (on premium)
+exch_mcx = "0.000021"                # 0.0021% MCX
+exch_cds = "0.0000035"               # 0.00035% CDS
+
+# Stamp duty (Buy side only, ratios)
+stamp_equity_delivery_buy = "0.00015" # 0.015%
+stamp_equity_intraday_buy = "0.00003" # 0.003%
+stamp_futures_buy = "0.00002"         # 0.002%
+stamp_options_buy = "0.00003"         # 0.003%
+stamp_mcx_buy = "0.00002"             # 0.002%
+stamp_cds_buy = "0.000001"            # 0.0001%

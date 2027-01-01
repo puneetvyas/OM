@@ -141,6 +141,36 @@ ALTER TABLE instruments ADD COLUMN instrument_type TEXT NOT NULL DEFAULT '';
 ALTER TABLE instruments ADD COLUMN segment         TEXT NOT NULL DEFAULT '';
 "#;
 
+/// Additive Migration 003: durable Phase 1C risk config rollover, Flatten session crash recovery,
+/// and offline Paper Engine snapshot state.
+pub const MIGRATION_003_RISK_AND_PAPER_STATE: &str = r#"
+CREATE TABLE IF NOT EXISTS risk_config_state (
+    account_id                TEXT PRIMARY KEY,
+    active_risk_json          TEXT NOT NULL,
+    pending_effective_ist_date TEXT,
+    pending_risk_json         TEXT,
+    updated_utc               TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS flatten_sessions (
+    flatten_id                TEXT PRIMARY KEY,
+    account_id                TEXT NOT NULL,
+    mode                      TEXT NOT NULL,
+    status                    TEXT NOT NULL,
+    state_json                TEXT NOT NULL,
+    created_utc               TEXT NOT NULL,
+    updated_utc               TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_flatten_sessions_account_status
+    ON flatten_sessions(account_id, status);
+
+CREATE TABLE IF NOT EXISTS paper_snapshots (
+    account_id                TEXT PRIMARY KEY,
+    snapshot_json             TEXT NOT NULL,
+    updated_utc               TEXT NOT NULL
+);
+"#;
+
 pub fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
@@ -183,6 +213,24 @@ pub fn run_migrations(conn: &mut Connection) -> rusqlite::Result<()> {
             tx.execute_batch(MIGRATION_002_INSTRUMENT_METADATA)?;
             tx.execute(
                 "INSERT INTO schema_migrations (version, applied_utc) VALUES (2, ?1)",
+                [chrono::Utc::now().to_rfc3339()],
+            )?;
+        }
+        tx.commit()?;
+    }
+
+    // Migration 003: atomic durable tables for risk config rollover, Flatten sessions, and paper snapshots.
+    {
+        let tx = conn.transaction()?;
+        let v3_applied: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 3",
+            [],
+            |r| r.get(0),
+        )?;
+        if v3_applied == 0 {
+            tx.execute_batch(MIGRATION_003_RISK_AND_PAPER_STATE)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_utc) VALUES (3, ?1)",
                 [chrono::Utc::now().to_rfc3339()],
             )?;
         }

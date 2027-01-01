@@ -12,5 +12,5 @@ pub use keychain::{
 };
 pub use ledger::{
     AccountRecord, FillCompleteness, FillRecord, FillWriteOutcome, Ledger, OrderFillShortfall,
-    RiskDecisionRecord, StorageError, WriteOutcome,
+    RiskConfigStateRow, RiskDecisionRecord, StorageError, WriteOutcome,
 };

@@ -1,7 +1,7 @@
 # OM — Technical Architecture & Design
 
 > Derived from [Business & Functional Specification](spec/functional-specification.md) (Dec 25, 2026).
-> Status: **Active — Phase 1A (`v0.02` / `phase1A`) & Phase 1B (`v0.3` / `phase1B`) complete and signed off for Phase 1C** (updated Dec 31, 2026).
+> Status: **Active — Phase 1A (`v0.02`), Phase 1B (`v0.3.1`) & Phase 1C (`v0.4`) signed off; Phase 1D next** (updated Jan 1, 2027).
 
 ## 1. Architectural Principles
 
@@ -75,25 +75,34 @@ flowchart TD
 ```text
 OM/
 ├── README.md
-├── Cargo.toml                        # Rust workspace root (om-domain, om-storage, om-broker; + om-risk, om-core, tt next)
+├── Cargo.toml                        # Rust workspace root (om-domain, om-storage, om-broker, om-risk; + om-core, tt next)
 ├── docs/
 │   ├── DESIGN.md                     # This technical design document
-│   ├── DECISIONS.md                  # Settled ADRs (ADR-01..18), owner decisions, Zerodha API checks
+│   ├── DECISIONS.md                  # Settled ADRs (ADR-01..22), owner decisions, Zerodha API checks
 │   ├── IMPLEMENTATION-STATUS.md      # Live implemented vs. planned capability inventory
 │   ├── DEVELOPMENT.md                # Verified build/lint/test/doc commands & Phase 1D contracts
+│   ├── EXECUTION-INVARIANTS.md       # Rules the execution pipeline must always keep, with tests
+│   ├── RECOVERY-MATRIX.md            # What a restart does to every order and Flatten state
 │   ├── PREMARKET-CHECKS.md           # 7-point pre-market readiness contract & decision matrix
 │   ├── design-visual.html            # Self-contained interactive HTML architectural blueprint
 │   ├── reviews/
 │   │   ├── phase-1a-review.md        # Phase 1A 8-round review & resolution log (v0.02)
-│   │   └── phase-1b-review.md        # Phase 1B 8-round review & resolution log (v0.3)
+│   │   ├── phase-1b-review.md        # Phase 1B 8-round review & resolution log (v0.3)
+│   │   └── phase-1c-review.md        # Phase 1C Round 1–4 review, remediation & benchmark log
 │   └── spec/
 │       ├── functional-specification.md
 │       └── images/                   # Order lifecycle & architecture diagrams
 ├── crates/
-│   ├── om-domain/                    # [Phase 1A ✅] Money/Decimal, Instrument, 10-state Order FSM, Risk config, Reconciliation
-│   ├── om-storage/                   # [Phase 1A ✅] Atomic SQLite Migrations 001–002, Ledger, HMAC-SHA256 Audit + Anchor, Keychain
-│   ├── om-broker/                    # [Phase 1B ✅] BrokerAdapter, KiteConnect REST, KiteCli fallback, curl/SNTP/OAuth net, WS codecs, Instruments, Pre-market
-│   ├── om-risk/                      # [Phase 1C] Risk Gate (RSK-1..11), token-bucket rate limiter, Halt/Flatten, Paper Engine
+│   ├── om-domain/                    # [Phase 1A ✅] Money/Decimal, Instrument, 10-state Order FSM, Risk config (incl. RSK-11 restricted_hours & baseline tightening merge), Reconciliation
+│   ├── om-storage/                   # [Phase 1A ✅] Atomic SQLite Migrations 001–003, Chronological Admission & Batched Halt Persistence, Ledger, HMAC-SHA256 Audit + Anchor, Keychain
+│   ├── om-broker/                    # [Phase 1B ✅] BrokerAdapter, KiteConnect REST, KiteCli fallback, curl/SNTP/OAuth net, WS codecs, FeedHealth (5s/15s), Instruments, Pre-market
+│   ├── om-risk/                      # [Phase 1C ✅] Risk, execution, stop controls and paper trading
+│   │   └── src/
+│   │       ├── gate/                 # Pure rules (RSK-1..11)
+│   │       ├── execution/            # commands, admission, admitted, revalidation, dispatch, modification, mutations, outcomes, recovery, clock
+│   │       ├── controls/             # halt, flatten, recovery
+│   │       ├── paper/                # matching, charges, accounting, lifecycle, persistence, state
+│   │       └── rate_limiter.rs       # Exit-first queue and rate budget (crate-private)
 │   ├── om-core/                      # [Phase 1D] Daemon binary: IPC server, live WS driver, reconciliation loop, alerts
 │   └── tt/                           # [Phase 1D] Companion CLI binary (`tt`)
 ├── desktop/                          # [Phase 1E] Tauri v2 + TypeScript + React workspace app
@@ -101,7 +110,8 @@ OM/
 │   └── src/                          # Dockable panels, command palette, charts, watchlists, tickets
 ├── strategies/                       # [R3] Python SDK, strategy runner & backtest harness
 └── config/
-    ├── defaults.toml                 # Configurable Zerodha limits, risk defaults, operations thresholds
+    ├── defaults.toml                 # Configurable Zerodha limits, risk defaults (incl. RSK-11 & 300s margin freshness), operations thresholds
+    ├── charges.toml                  # Versioned, effective-dated Indian statutory & Zerodha charge schedule (`IN-ZERODHA-2026-04-01`)
     └── holidays.toml                 # 2026–2027 Indian exchange holidays, special sessions & provisional flags
 ```
 
@@ -269,18 +279,36 @@ Every order enters `RiskGate::evaluate(order, portfolio_state, market_state, con
 | `RSK-8` | Aggregate order rate | 8 orders/sec | Priority queue (exits first) + dequeue re-check (`is_halted`, `RSK-5`, `RSK-10`, TTL) |
 | `RSK-9` | Daily order count | 1,000/day | Block new risk; allow exits |
 | `RSK-10` | Price staleness | > 5s (liquid instruments) | Block automated & market orders |
-| `RSK-11` | Restricted symbols / products / hours | User-configured (`restricted_symbols`, `restricted_products` in `defaults.toml`; `restricted_hours` planned for Phase 1C) | Block |
+| `RSK-11` | Restricted symbols / products / hours | User-configured (`restricted_symbols`, `restricted_products`, and IST `restricted_hours` windows in `defaults.toml`) | Block (emergency `OrderRole::Flatten` risk-reducing exits exempt) |
 
-- **Limit change asymmetry:** Tightening any limit takes effect immediately; loosening a limit is queued and takes effect on the next trading day.
-- **Dequeue safety (`RSK-8`):** Any order delayed in the 8/s rate-limit queue is re-validated for `is_halted`, price staleness (`RSK-10`), available margin (`RSK-5`), and queue TTL right before entering `Submitting`; pressing `Halt` immediately purges all non-exit queued entries to `Blocked`.
+- **One execution owner per account (`AccountExecutor`, `ADR-20`):** Each `(account_id, TradingMode)` has one `AccountExecutor`, which privately holds the broker handle and the rate queue. Callers submit `ExecutionCommand::{Place, ConfirmWarningDraft, Replace, Cancel}` and name existing orders by ID. The rules it keeps are in [EXECUTION-INVARIANTS.md](EXECUTION-INVARIANTS.md).
+
+  ```text
+  submit()          request -> Risk Gate -> save RiskCheck + decision -> AdmittedOrder -> queue
+  dispatch_ready()  queue -> ledger row unchanged? -> Risk Gate again -> save Submitting -> broker -> save answer
+  recover()         ledger -> queue again | close | reconcile | monitor
+  ```
+
+  `submit()` returns a receipt for that command only. `dispatch_ready()` returns a `DispatchBatch`: every event, keyed by `internal_id`, plus the reason if it stopped early. Once the broker has been called, a failed save is reported on the event (`ledger_error`) and never hides the result. HTTP 429 means not accepted (`NotFilled`); a lost reply means `Unknown`.
+- **Measured latency (`NFR-2`, release, 3 runs of 200 orders, WAL + `FULL` + signed anchor):** confirmation to broker entry 8–15 ms median, 16–19 ms p99; end to end with the paper broker 12–23 ms median, 23–28 ms p99. Two durable commits account for nearly all of the time before the broker; the second gate pass takes about 0.12 ms. IPC and live HTTPS are not included.
+- **Modify and cancel:** A modify needs a free rate slot beyond those queued exits need, otherwise nothing is saved or sent. If its reply is lost, the order keeps the pending change and the larger exposure until `reconcile_replace` settles it. A cancel never waits for capacity. Cancelling an unsent order withdraws it without a broker call.
+- **Admission constraints:** The first approval fixes the exact terms, approval time, expiry and whether the order must reduce risk, and saves them with the decision. Dispatch and restart both call `check_eligible`, which requires those constraints **and** a fresh pass of the whole Risk Gate. Later checks can only be stricter.
+- **Restart (`recover_account`):** Required: an executor refuses placements, modifies and dispatch until it succeeds, while cancels and Halt always work. See [RECOVERY-MATRIX.md](RECOVERY-MATRIX.md).
+- **Limit change asymmetry & durability (`RiskConfigManager`, `ADR-19`):** Mixed updates are split field-by-field (`OmConfig::split_risk_change`): tightened fields take effect immediately while ONLY loosened fields queue for the next IST trading day, persisted with `baseline_default` in SQLite `risk_config_state` (Migration 003) so newly tightened `defaults.toml` bounds merge immediately on reload (`OmConfig::apply_tightened_defaults`) without clobbering approved next-day loosenings.
+- **Dequeue safety & dual rate budgets (`RateLimitQueue`, `RSK-8`, `ADR-20`):** Owned per-account by `AccountExecutor`. Enforces BOTH `8/s` AND `400/min` (`max_orders_per_min`) with monotonic sliding windows (immune to backward wall-clock steps and macOS sleep bursts), isolates a dedicated reserved exit lane (`128` slots) from the entry lane (`256` slots). It decides capacity and priority only; `AccountExecutor` checks each order it takes, including the deadline on both clocks, before and after the gate. Refused orders do not use a slot. Changed caps apply to orders already queued, and a changed TTL can only shorten their deadline.
 - **Replace exposure rule (`ADR-11`):** While `PendingReplace` is in-flight, risk reserves `max(old_exposure, new_exposure)` until replace ACK or rejection.
 - **Connection policy (`ACT-12`):** `KiteCliAdapter` explicitly rejects any order whose `source` is `Strategy`, `Schedule`, or `AlertRule`. When a `PolicyBlockRecorder` is configured (`LedgerPolicyBlockRecorder`), it writes a standalone HMAC-chained `POLICY_BLOCK` row to `audit_log` and also inserts a `BLOCK` `risk_decisions` row if the referenced `orders` row already exists; if no recorder is configured or auditing fails, `audit_error` is surfaced on `BrokerError::AutomatedOrderBlockedOnKiteCli`.
 
-### Stop Controls (`STP-1`–`STP-6`)
+### Stop Controls (`STP-1`–`STP-6`, `crates/om-risk/src/controls/`, `ADR-21`)
 
-- **Halt (`tt risk halt` / global hotkey / persistent UI button):** Immediate, no confirmation. Sets `halted = true` in SQLite (survives crash/restart), purges queued non-exit entries, pauses all strategies, cancels open entry orders (across both `Acknowledged` and `PartiallyFilled`, and latches `cancel_requested = true` on in-flight `Submitting`/`Unknown` entries), **preserves protective stop-loss orders** (identified via `OMX` tag prefix + position-reducing check), and reports per-order cancellation results.
-- **Flatten:** Executes Halt first, then (after confirmation) issues cancels for conflicting open exits and **barrier-waits until every conflicting exit reaches a confirmed terminal state** (`NotFilled`, `PartiallyCancelled`, or `Filled`), then recomputes open net quantity (`INT-7`) before closing selected or all positions (`ACT-7`)—preventing accidental position reversal.
-- **Auto-Halt triggers (`STP-4`):** Daily loss breach (`RSK-4`), unresolved position mismatch during reconciliation, terminal-state broker anomaly, empty-DB cold boot (`ADR-13`), or consecutive broker rejections above threshold.
+- **Halt (`HaltController::trigger_halt`):** Immediate, no confirmation. Persists `is_halted = true` first (`STP-5`), loads the open orders from the ledger (the caller's in-memory copies are used only where the ledger cannot answer), dispatches all broker cancels (rate-budgeted, retrying failed/pending cancels, never aborting on stale versions or audit integrity failure), and commits all mutated + purged orders in **ONE atomic SQLite batch** (`Ledger::save_order_transitions_batch`: 11–21 ms for 50 orders in release) with per-order fallback. Preserves protective stops across both open positions and `CNC` delivery holdings ONLY up to aggregate remaining inventory (`P0-4`), preserves active `OrderRole::Flatten` closes, sets `strategy_pause_requested = true` (actual runtime acknowledgement wired in Phase 1D/R3), and reports per-order results (`HaltReport`). Clearing requires confirmed operator resume (`HaltController::resume_from_halt`) with a non-empty note.
+- **Flatten (`FlattenSession`):** Requires `confirmed = true`, runs `Halt` ONCE and cancels ONLY `preserved_protective_stop_ids` (zero double-cancels), persists durably in SQLite `flatten_sessions` (Migration 003), tracks independent legs per `(Exchange, Symbol, Product)` (`WaitingForCancels -> Ready -> IntentPersisted -> Queued -> Submitted -> PositionVerifiedFlat`), requires each cancelled order's own ledger row to be terminal (`refresh_barriers`) and affirmative zero-position evidence (`reconcile_positions`) before sealing `FlattenStatus::Completed`, supports `FlattenPricing::BoundedLimit` on stale feeds, routes every close through `AccountExecutor`, and returns TTL-dropped / 429 / rejected legs cleanly to `Ready`. Before every decision, each leg is brought into line with the ledger row of its close order. A leg is finished only when the position is zero, its close is withdrawn or terminal, and no other open order exists on it.
+- **Auto-Halt triggers (`STP-4`):** Daily loss breach (`RSK-4`), unresolved position mismatch during reconciliation, terminal-state broker anomaly (`AnomalyRequireHalt`) or non-terminal over-fill (`TransitionError::InvalidFillQuantity` via `classify_fsm_auto_halt`), empty-DB cold boot (`ADR-13`), or consecutive broker rejections above threshold (`ConsecutiveRejectTracker`).
+
+### Offline Paper Engine (`STR-1`, `ORD-1..3`, `crates/om-risk/src/paper/`, `ADR-22`)
+
+- **`PaperBrokerAdapter`** (`paper/`) implements `om_broker::BrokerAdapter` (`BrokerAdapterKind::Paper`) with zero network I/O across `Market`, `Limit`, `StopLossLimit` (`SL`), and `StopLossMarket` (`SL-M`) orders, `CNC`/`MIS`/`NRML` products, and `Day` (calendar-aware weekend/holiday-skipping session-close expiry) / `Ioc` / `TtlMinutes` validities.
+- Uses one authoritative mutable `QuoteBook` per symbol (preventing depth double-fills across ticks and immediate orders), refuses fills during closed market hours (weekends/holidays), floors `MarketProtection::Auto` at `max(ltp * pct, 2 * tick_size)` (so ₹1 options fill), enforces cash/margin sufficiency (100% option buyer premium) and owned `CNC` holding checks, deducts statutory charges (`config/charges.toml`, `IN-ZERODHA-2026-04-01`) exactly once on split CNC position+holding sales, resets `SL`/`SL-M` `triggered = false` on modify, applies minimum 1-tick adverse slippage with 4-decimal CDS precision (`0.0025`) and `contract_multiplier` P&L scaling, saves to a file (`with_auto_save_path`) or SQLite `paper_snapshots` (Migration 003) in a checked envelope, pausing new orders while saves fail, indexes active orders & `positions_by_symbol` in O(1) (`NFR-3`: 0.33–0.35 ms for 3,000 ticks + 1,000 open positions + 5,000 historical orders), and exposes `PaperExecutionEvent` (`drain_events()`) plus injectable `PaperFault` drills.
 
 ---
 
@@ -288,7 +316,7 @@ Every order enters `RiskGate::evaluate(order, portfolio_state, market_state, con
 
 ### SQLite Ledger (`~/.om/ledger.db` — WAL mode, encrypted on server in R3)
 
-> Authoritative DDL source of truth: [`crates/om-storage/src/migrations.rs`](../crates/om-storage/src/migrations.rs) (atomic Migration 001 + additive Migration 002; also creates `schema_migrations`, `order_events`, `position_snapshots`, and `strategy_versions`). Note: `orders.instrument_token` and `orders.source_json` reference instruments and strategies logically (no SQLite `FOREIGN KEY` constraints to `instruments` or `strategy_versions`).
+> Authoritative DDL source of truth: [`crates/om-storage/src/migrations.rs`](../crates/om-storage/src/migrations.rs) (atomic Migrations 001–003; also creates `schema_migrations`, `order_events`, `position_snapshots`, `strategy_versions`, `risk_config_state`, `flatten_sessions`, and `paper_snapshots`). Note: `orders.instrument_token` and `orders.source_json` reference instruments and strategies logically (no SQLite `FOREIGN KEY` constraints to `instruments` or `strategy_versions`).
 
 ```mermaid
 erDiagram
@@ -432,13 +460,13 @@ erDiagram
 
 R1 exit criterion: **10 trading days of live monitoring and paper trading with zero unexplained account differences.**
 
-> **Versioning convention (`DOC-08`):** Git release tags (`v0.01`, `v0.02`, `v0.3`, plus milestone tags `phase1A`, `phase1B`) track project milestones, while internal workspace crates remain at `0.1.0` in `Cargo.toml` until R1 (`v1.0.0`) stabilizes public crate APIs. See [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) for the live capability-by-capability inventory.
+> **Versioning convention (`DOC-08`):** Git release tags (`v0.01`, `v0.02`, `v0.3`, `v0.4`, plus milestone tags `phase1A`, `phase1B`, `phase1C`) track project milestones, while internal workspace crates remain at `0.1.0` in `Cargo.toml` until R1 (`v1.0.0`) stabilizes public crate APIs. See [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) for the live capability-by-capability inventory.
 
 | Phase | Status | Milestone | Key Spec IDs | Deliverable |
 | --- | --- | --- | --- | --- |
 | **1A** | ✅ Done (`v0.02` / `phase1A`) | Workspace & Ledger Foundation | `INT-1..2`, `SEC-1`, `SEC-7` | Rust workspace (`om-domain`, `om-storage`), atomic SQLite migrations, HMAC-SHA256 audit log + signed external anchor, configurable limits (`defaults.toml`), native macOS Keychain wrapper |
 | **1B** | ✅ Signed off for 1C (`v0.3` / `phase1B`) | Broker Adapters & Pre-Market Checks | `ACC-1..3`, `ACC-6`, `MKT-1`, `MKT-5` | `om-broker`: Kite Connect OAuth (`state`-bound) & REST adapter, hardened `/usr/bin/curl` HTTPS transport (`-q`, `globoff`, `compressed`), daily instrument guards & diffing, binary WS codecs + postback buffer + subscription allocator + dual-clock staleness & 2026–2027 holiday calendar, account-verified `kite` CLI adapter + binary contract test, 7-point SNTP/IP pre-market checks *(live certification pending real Zerodha/Keychain/sleep tests)* |
-| **1C** | ⏳ Next | Risk Gate & Paper Engine (`om-risk`) | `RSK-1..11`, `STP-1..6`, `ORD-1..3`, `STR-1` | `crates/om-risk`: synchronous risk gate, token-bucket rate limiter, Halt/Flatten state machine, realistic Paper Engine (slippage, charges, partial fills, rejections) |
+| **1C** | ✅ Signed off for 1D (`v0.4` / `phase1C`) | Risk Gate, Execution Pipeline & Paper Engine (`om-risk`) | `RSK-1..11`, `STP-1..6`, `ORD-1..3`, `STR-1` | `crates/om-risk`: modular fail-closed `RiskGate` (`gate/`), account-owned `AccountExecutor` (`ExecutionCommand`, split `submit`/`dispatch_ready`, full re-check before sending, restart recovery), `8/s` + `400/min` monotonic rate queue, batched Halt & durable per-`(Exchange, Symbol, Product)` `FlattenSession` (incl. `BoundedLimit` stale-feed close), and modular `paper/` engine (shared `QuoteBook`, weekend/holiday expiry, April 2026 `charges.toml`, checked saves) |
 | **1D** | Planned | Core Daemon, Live WS & `tt` CLI | `CLI-1..8`, `POS-1`, `POS-5..6` | `om-core` async IPC daemon + live Kite WebSocket connection driver (must use dual-clock `StalenessTracker::freshness`/`is_stale`/`stale_tokens`/`is_feed_healthy` and state-bound OAuth `build_login_url_with_state`/`wait_for_request_token_with_state`) + `tt` CLI (`session`, `quote`, `order`, `positions`, `risk`, `doctor`), idempotent `--request-id`, `--json`, exit codes |
 | **1E** | Planned | Desktop Terminal (Tauri + TS) | `WSP-1..6`, `MKT-2..4`, `CHT-1..3`, `ALT-1..2`, `ALT-4` | Dockable multi-monitor layout, colour-linked panels, command palette, watchlists, 5-level depth, charts + 40 indicators, paper order ticket, alerts, health screen |
 | **1F** | Planned | R1 Acceptance & Soak Test | `ACT-1..5`, `ACT-8..12`, `NFR-1..9` | Simulated failure drills (lost replies, crashes, stale feeds, rate bursts, Kite CLI strategy block) + 10-day soak validation |

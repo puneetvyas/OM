@@ -4,6 +4,7 @@ members = [
     "crates/om-domain",
     "crates/om-storage",
     "crates/om-broker",
+    "crates/om-risk",
 ]
 
 [workspace.package]

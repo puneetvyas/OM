@@ -78,6 +78,7 @@ pub fn map_kite_status(
                     new_trigger_price: None,
                     new_qty: None,
                     reserved_exposure: Money::ZERO,
+                    new_terms: None,
                 }),
                 pending_cancel: false,
             },
@@ -149,6 +150,8 @@ pub struct BrokerOrderSnapshot {
     pub quantity: u64,
     pub filled_quantity: u64,
     pub price: Option<Price>,
+    /// Needed to confirm a trigger-only modify of a stop order whose reply was lost.
+    pub trigger_price: Option<Price>,
     pub status: KiteBrokerStatus,
     /// Broker-supplied rejection / cancellation status detail preserved for ORD-13.
     pub status_message: Option<String>,
@@ -343,6 +346,7 @@ mod tests {
             order_type: OrderType::Limit,
             quantity: 10,
             filled_quantity: 0,
+            trigger_price: None,
             price: Some(Price::from_str_exact("1500.00").unwrap()),
             status: KiteBrokerStatus::Open,
             status_message: None,

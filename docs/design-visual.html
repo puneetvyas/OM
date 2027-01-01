@@ -762,7 +762,7 @@
   <main class="container">
     <!-- HERO -->
     <div class="hero">
-      <div class="hero-eyebrow">Active Blueprint · Phase 1A (v0.02) &amp; Phase 1B (v0.3) Complete · Dec 31, 2026</div>
+      <div class="hero-eyebrow">Active Blueprint · Phase 1A (v0.02), 1B (v0.3.1) &amp; 1C (v0.4) Signed Off · Jan 1, 2027</div>
       <h1>OM: Keyboard-First Zerodha Order Management Terminal</h1>
       <p>
         Visual architectural blueprint derived from <code>docs/DESIGN.md</code> and the Business &amp; Functional Specification.
@@ -1537,13 +1537,23 @@
       </div>
 
       <div class="stop-grid">
+        <div class="stop-box">
+          <h4><span>SUBMIT (ADR-20)</span><span class="tag tag-blue">Never Sends</span></h4>
+          <p>Request, Risk Gate, save <code>RiskCheck</code> and the decision, bind both into one immutable <code>AdmittedOrder</code> with its original expiry and exit-only constraint, then queue (exits first).</p>
+        </div>
+        <div class="stop-box">
+          <h4><span>DISPATCH (ADR-20)</span><span class="tag tag-blue">Checked Again</span></h4>
+          <p>Compare with the ledger row, run the full Risk Gate again, save <code>Submitting</code>, call the broker, save the answer. Every result is returned, even if a later order fails.</p>
+        </div>
+      </div>
+      <div class="stop-grid">
         <div class="stop-box halt">
           <h4><span>HALT (STP-1 · STP-3 · STP-5)</span><span class="tag tag-amber">Instant · No Confirm</span></h4>
-          <p>Reachable via global hotkey, persistent button, or <code>tt risk halt</code>. Purges queued non-exit entries, pauses strategies, cancels open entries (across <code>Acknowledged</code> &amp; <code>PartiallyFilled</code>; latches in-flight <code>Submitting</code>/<code>Unknown</code>), <strong>preserves protective stops</strong> (<code>OMX</code> tag + position-reducing check), and persists across restarts.</p>
+          <p>Persists halt first (and still fires broker cancels if SQLite/audit fails), purges matching account entries, retries failed/429 cancels, preserves aggregate-capped protective stops (positions + <code>CNC</code> holdings) and active <code>Flatten</code> closes, and survives restarts.</p>
         </div>
         <div class="stop-box flatten">
-          <h4><span>FLATTEN (STP-2 · ACT-7 · ADR-11)</span><span class="tag tag-red">Terminal Barrier · Safe Exit</span></h4>
-          <p>Triggers Halt first, sends cancels for conflicting open exits and <strong>barrier-waits until every exit reaches a confirmed terminal state</strong> (<code>NotFilled</code> / <code>PartiallyCancelled</code> / <code>Filled</code>), then recalculates exact open quantity (<code>INT-7</code>) before closing—eliminating reversal races.</p>
+          <h4><span>FLATTEN (STP-2 · ACT-7 · ADR-11 · ADR-21)</span><span class="tag tag-red">Per-Symbol Barrier · Mandatory Gate</span></h4>
+          <p>Runs Halt once and cancels only preserved protective stops (zero double-cancels), persists durably in SQLite (Migration 003), tracks <strong>per-(Exchange, Symbol, Product) legs</strong> with affirmative terminal-order &amp; zero-position verification, supports <code>BoundedLimit</code> closes on stale feeds, routes every close through <code>AccountExecutor</code> + <code>RiskGate</code> + <code>RateLimitQueue</code>, and seals <code>Completed</code> only once every leg is flat and no order on it can still execute. After a restart, legs resume from the ledger.</p>
         </div>
       </div>
     </section>
@@ -1665,15 +1675,16 @@
           <h3 style="margin: 0 0 12px; font-size: 16px;">Current &amp; Planned Repository Tree</h3>
           <div class="tree"><span class="dir">OM/</span>
 ├── Cargo.toml                 <span class="cmt"># Rust workspace root</span>
-├── <span class="dir">docs/</span>                      <span class="cmt"># DESIGN.md, DECISIONS.md, reviews/</span>
+├── <span class="dir">docs/</span>                      <span class="cmt"># DESIGN, DECISIONS, EXECUTION-INVARIANTS, RECOVERY-MATRIX, reviews/</span>
 ├── <span class="dir">config/</span>
-│   ├── defaults.toml          <span class="cmt"># Zerodha limits &amp; risk defaults</span>
+│   ├── defaults.toml          <span class="cmt"># Zerodha limits &amp; risk defaults (300s margin freshness)</span>
+│   ├── charges.toml           <span class="cmt"># Versioned April 2026 Indian statutory charges</span>
 │   └── holidays.toml          <span class="cmt"># 2026–2027 exchange holidays &amp; Muhurat</span>
 ├── <span class="dir">crates/</span>
 │   ├── <span class="dir">om-domain/</span>             <span class="cmt"># [1A ✅] Money, 10-state FSM, Risk config</span>
 │   ├── <span class="dir">om-storage/</span>            <span class="cmt"># [1A ✅] SQLite WAL, HMAC Audit, Keychain</span>
 │   ├── <span class="dir">om-broker/</span>             <span class="cmt"># [1B ✅] Kite REST/CLI, WS codecs, SNTP, Pre-market</span>
-│   ├── <span class="dir">om-risk/</span>               <span class="cmt"># [1C] RSK-1..11, Rate Limiter, Halt/Flatten, Paper</span>
+│   ├── <span class="dir">om-risk/</span>               <span class="cmt"># [1C ✅] gate/, execution/, controls/, paper/, rate queue</span>
 │   ├── <span class="dir">om-core/</span>               <span class="cmt"># [1D] Headless daemon, Live WS &amp; IPC server</span>
 │   └── <span class="dir">tt/</span>                    <span class="cmt"># [1D] Companion CLI client</span>
 ├── <span class="dir">desktop/</span>                   <span class="cmt"># [1E] Tauri v2 + React/TypeScript UI</span>
@@ -1762,9 +1773,9 @@
           <div class="chip-row"><span class="chip">ACC-1..3</span><span class="chip">MKT-1</span><span class="chip">MKT-5</span></div>
         </div>
         <div class="phase-card">
-          <div class="phase-head"><span class="phase-code">PHASE 1C · UP NEXT</span><span class="chip">Safety Core</span></div>
-          <div class="phase-title">Risk Gate &amp; Paper Engine</div>
-          <div class="phase-desc">Synchronous <code>RSK-1..11</code> evaluator, 8/s rate queue, persistent Halt/Flatten, realistic paper fills with slippage &amp; charges.</div>
+          <div class="phase-head"><span class="phase-code">PHASE 1C · ✅ v0.4</span><span class="chip">Safety Core</span></div>
+          <div class="phase-title">Risk Gate, AccountExecutor &amp; Paper Engine</div>
+          <div class="phase-desc"><code>om-risk</code>: Risk Gate (<code>RSK-1..11</code>), one <code>AccountExecutor</code> per account with a full re-check before every send, restart recovery, batched Halt, durable per-leg Flatten, and the offline Paper Engine. Confirmation to broker entry: 16–19 ms p99.</div>
           <div class="chip-row"><span class="chip">RSK-1..11</span><span class="chip">STP-1..6</span><span class="chip">STR-1</span></div>
         </div>
         <div class="phase-card">

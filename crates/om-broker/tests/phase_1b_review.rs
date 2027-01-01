@@ -1474,7 +1474,15 @@ fn r2_migration_002_is_atomic_and_reopen_safe() {
             r.get(0)
         })
         .unwrap();
-    assert_eq!(max_v, 2);
+    assert!(max_v >= 2);
+    let has_v2: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 2",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(has_v2, 1);
 
     // Simulate an interrupted Migration 002 transaction rolling back before commit:
     // the DB remains cleanly at v1 and a subsequent run_migrations succeeds without duplicate-column error!
@@ -1504,7 +1512,7 @@ fn r2_migration_002_is_atomic_and_reopen_safe() {
             r.get(0)
         })
         .unwrap();
-    assert_eq!(v, 2);
+    assert!(v >= 2);
 }
 
 #[test]

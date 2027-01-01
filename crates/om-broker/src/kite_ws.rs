@@ -4,6 +4,7 @@ use crate::session::ist_offset;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Utc, Weekday};
 use om_domain::{BrokerOrderSnapshot, Exchange, KiteBrokerStatus, OrderType, Price, Side};
 use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::{Duration as StdDuration, Instant};
 
@@ -382,6 +383,7 @@ pub(crate) fn parse_kite_order_row(
             BrokerError::Parse(format!("order[{index}] missing integer 'filled_quantity'"))
         })?;
     let price = parse_optional_json_price(v.get("price"))?;
+    let trigger_price = parse_optional_json_price(v.get("trigger_price"))?;
     let status = KiteBrokerStatus::from_kite_str(req_str("status")?);
     let status_message = v
         .get("status_message")
@@ -406,6 +408,7 @@ pub(crate) fn parse_kite_order_row(
         quantity,
         filled_quantity,
         price,
+        trigger_price,
         status,
         status_message,
         order_timestamp_utc,
@@ -865,8 +868,19 @@ pub fn is_within_market_hours_ist(
     )
 }
 
+/// Multi-tier market feed heartbeat health (`NFR-7`: early 5s warning + 15s unhealthy threshold).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FeedHealth {
+    /// Feed activity received within the last 5 seconds (dual-clock verified).
+    Healthy,
+    /// Feed silent for > 5 seconds and <= 15 seconds — surface visible warning (`NFR-7`).
+    DegradedWarning,
+    /// Feed silent for > 15 seconds, never received activity, or clock anomaly.
+    Unhealthy,
+}
+
 /// Explicit per-instrument tick freshness state (`MKT-5`, `RSK-10`, SF-M2, R5-3, R5-4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TickFreshness {
     /// Live tick received within `stale_threshold` (monotonic / non-negative elapsed time).
     Fresh,
@@ -977,12 +991,34 @@ impl StalenessTracker {
     /// requires BOTH monotonic `Instant` AND wall-clock UTC elapsed durations to be within
     /// `0..=feed_heartbeat_timeout`. Immune to macOS sleep AND backward wall-clock rollbacks.
     pub fn is_feed_healthy(&self, now_utc: DateTime<Utc>, now_mono: Instant) -> bool {
-        let mono_ok = self.last_feed_activity_mono.is_some_and(|last| {
-            now_mono
-                .checked_duration_since(last)
-                .is_some_and(|elapsed| elapsed <= self.feed_heartbeat_timeout_std)
-        });
-        mono_ok && self.is_feed_healthy_utc_replay(now_utc)
+        !matches!(self.feed_health(now_utc, now_mono), FeedHealth::Unhealthy)
+    }
+
+    /// Dual-clock tiered feed health (`NFR-7`): warns after `5s` silence (`DegradedWarning`) and
+    /// marks `Unhealthy` after `15s` (or on missing activity / backward clock anomaly).
+    pub fn feed_health(&self, now_utc: DateTime<Utc>, now_mono: Instant) -> FeedHealth {
+        let warn_std = StdDuration::from_secs(5);
+        let warn_utc = Duration::seconds(5);
+        let (Some(last_mono), Some(last_utc)) =
+            (self.last_feed_activity_mono, self.last_feed_activity_utc)
+        else {
+            return FeedHealth::Unhealthy;
+        };
+        let Some(mono_elapsed) = now_mono.checked_duration_since(last_mono) else {
+            return FeedHealth::Unhealthy;
+        };
+        let utc_elapsed = now_utc - last_utc;
+        if utc_elapsed < Duration::zero()
+            || mono_elapsed > self.feed_heartbeat_timeout_std
+            || utc_elapsed > self.feed_heartbeat_timeout
+        {
+            return FeedHealth::Unhealthy;
+        }
+        if mono_elapsed > warn_std || utc_elapsed > warn_utc {
+            FeedHealth::DegradedWarning
+        } else {
+            FeedHealth::Healthy
+        }
     }
 
     /// Wall-clock-only heartbeat check strictly for deterministic offline replay/tests (`R7-1`).

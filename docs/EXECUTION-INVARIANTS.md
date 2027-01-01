@@ -1,0 +1,96 @@
+# Execution Invariants
+
+Rules that `crates/om-risk` must keep, whatever is added later. Each has a permanent test in
+`crates/om-risk/tests/execution_invariants.rs` or `crates/om-risk/src/rate_limiter/tests.rs`.
+Change a rule here and in its ADR before changing the code.
+
+## Ownership
+
+| Question | Only answer |
+| --- | --- |
+| Who may approve an order? | `RiskGate` |
+| Who may queue, send, modify or cancel? | `AccountExecutor`, one per `(account, mode)` |
+| Who may build a live placement request? | `AdmittedOrder::place_request` |
+| Where does order state live? | The SQLite ledger; memory is only a working copy |
+| Who decides whether an approved order may still be sent? | `check_eligible`, for dispatch and restart alike |
+| Who decides what a Flatten close did? | The ledger row of that close order |
+
+The queue, the approval and the broker handle are private to `om-risk`. Other crates get
+`QueueStats`, receipts and events.
+
+## Invariants
+
+| # | Invariant | How it is kept | Test |
+| --- | --- | --- | --- |
+| E1 | The terms approved are the terms sent. | `AdmittedOrder` has private fields and refuses to bind an approval to an order with other terms. | `approval_cannot_be_bound_to_an_order_with_other_terms` |
+| E2 | The order sent is still the saved order. | State, version and terms are compared with the ledger row before sending. | `p0_1_order_changed_in_the_ledger_after_approval_is_never_sent` |
+| E3 | An order that would not be approved now is not sent. | The full Risk Gate runs again for each order, with current limits, positions, prices and Halt state. An order approved as an exit must still reduce the position, before and after a restart. | `p0_6_limit_tightened_after_approval_blocks_the_queued_order`, `r4_exit_recovered_after_the_position_closed_never_becomes_an_entry` |
+| E4 | Waiting behind a slow call counts as waiting. | The clock is read for each order, and the deadline is checked before and after the gate runs. | `p0_6_slow_broker_call_ages_the_orders_queued_behind_it`, `r4_time_spent_checking_counts_towards_every_deadline` |
+| E5 | `Submitting` is saved before the broker is called. | A row still in `RiskCheck` therefore proves that nothing was sent. | `p0_4_storage_failure_keeps_earlier_events_and_the_unsent_order` |
+| E6 | No result is lost. | `dispatch_ready` returns a `DispatchBatch` holding every event, plus the reason it stopped early. | `p0_4_storage_failure_keeps_earlier_events_and_the_unsent_order` |
+| E7 | A request the broker may have accepted is never sent again. | Ambiguous placements become `Unknown`; ambiguous modifies stay pending. | `p0_2_crash_around_the_broker_call_is_reconciled_and_never_resent` |
+| E8 | A pending modify reserves the larger exposure. | Only a clear rejection or reconciliation releases it. | `p0_5_lost_modify_reply_keeps_reservation_until_the_broker_shows_the_new_terms` |
+| E9 | Nothing extends a deadline: not a restart, nor a longer configured TTL. | The expiry is saved at approval. The earlier of that and the current policy applies; an age that cannot be proved counts as expired. | `p0_2_restart_after_the_deadline_closes_old_orders_and_reopens_the_legs`, `r4_longer_ttl_never_revives_an_order_even_after_several_restarts` |
+| E10 | A completed Flatten has nothing left that can execute. | See below. | `p0_3_*` |
+| E11 | Paper state that cannot be saved is reported. | New orders pause until a save succeeds. | `p1_2_failed_save_is_visible_and_pauses_new_orders_until_fixed` |
+| E12 | No order is accepted or sent before recovery. | Only `recover_account` marks an executor ready, after orders **and** Flatten sessions are recovered. Until then, and after any later recovery that fails, it returns `RecoveryRequired`. Cancels and Halt always work, so a broken ledger cannot disable them. | `r4_unrecovered_executor_takes_no_orders_but_can_still_cancel_and_halt`, `r5_failed_account_recovery_leaves_the_executor_unready_until_a_retry_succeeds` |
+| E13 | Halt does not depend on the caller's list of orders. | Open orders come from the ledger. In-memory copies are used only where the ledger cannot answer. | `r4_halt_finds_orders_the_caller_did_not_list_and_empties_the_queue`, `r4_halt_uses_last_known_orders_only_where_the_ledger_cannot_answer` |
+
+### E10: when a Flatten leg is finished
+
+All three must hold:
+
+1. The broker reports a zero position.
+2. The leg's close order is withdrawn or in a terminal state.
+3. The ledger has no other order on that instrument and product that could still execute.
+
+If the position is flat but a close is still queued, it is withdrawn. If it is live, it is
+cancelled and the leg waits for confirmation. If it is `Unknown`, the leg waits for reconciliation.
+
+## Two kinds of limit on an approved order
+
+| | Admission constraints | Risk Gate |
+| --- | --- | --- |
+| Fixed when | First approval, saved with that decision | Evaluated again at every check |
+| Contents | Exact terms, approval time, expiry, must reduce risk | Limits, positions, margin, prices, Halt |
+| May change | Never | Yes |
+
+An order must satisfy both. Later decisions about the same order are recorded for audit and never
+replace its constraints. Add a new limit that must survive a restart to `AdmissionConstraints`; add
+one that depends on current state to the gate.
+
+## Adding an order attribute
+
+A new executable attribute needs a test for each of: risk evaluation, saving, broker request,
+restart recovery and reconciliation. For placements the field lists are in `OrderTerms` and
+`AdmittedOrder::place_request`. For modifies they are all in `execution/modification.rs`, where
+each conversion names every field and stops compiling if one is missed.
+
+## Rate capacity
+
+| Action | Needs a free slot | Counts against the budget |
+| --- | --- | --- |
+| Place | Yes, exits first | Yes |
+| Modify | Yes, beyond the slots queued exits need | Yes |
+| Cancel (user, Halt, Flatten) | No | Yes |
+
+Cancels never wait because they remove risk. The cost is that a large Halt can use the budget and
+delay later placements, including Flatten closes, by up to one second per 8 cancels and by more if
+the per-minute cap is reached. A cancel burst can also exceed the broker's own limit; a refused
+cancel is reported and retried by the next Halt. Whether Zerodha counts modifies and cancels
+towards its limit is still open (`Z-2`).
+
+## Duties of the caller (Phase 1D)
+
+- Call `recover_account` for each new executor. Until it succeeds, orders are refused (E12).
+- Run each account's executor, ledger and broker calls on one dedicated blocking thread or actor.
+  They are synchronous by design; never call them on a Tokio async worker. A parallel cancel fan-out
+  must not hold `&mut Ledger` across a network call.
+- Process `DispatchBatch::events` before looking at `interruption`.
+- Include every order from `RiskCheck` onwards in `RiskPortfolioSnapshot::working_orders`.
+- Pass Halt and Flatten the orders held in memory as `last_known`, above all any order from an event
+  that had a `ledger_error`. One unreadable row makes the whole ledger list unavailable.
+- Save broker fills and closures to the ledger before calling `refresh_barriers` or
+  `reconcile_positions`.
+- Pass pending modifies to `reconcile_replace` with a fresh snapshot of the same broker order.
+- Show `durability_error` and `PersistenceFailed` to the operator.

@@ -114,6 +114,15 @@ pub struct FillRecord {
     pub filled_utc: DateTime<Utc>,
 }
 
+/// Persisted active & pending next-day risk configuration JSON row (`risk_config_state`, Migration 003).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RiskConfigStateRow {
+    pub active_risk_json: String,
+    pub pending_effective_ist_date: Option<String>,
+    pub pending_risk_json: Option<String>,
+}
+
+/// Persisted `risk_decisions` table row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RiskDecisionRecord {
     pub decision_id: Uuid,
@@ -799,6 +808,69 @@ impl Ledger {
         Ok(shortfalls)
     }
 
+    /// Exact lookup by `internal_id` (used to resume warning drafts and verify live orders, `P1-A`).
+    pub fn find_by_internal_id(&self, internal_id: Uuid) -> Result<Option<Order>, StorageError> {
+        self.conn
+            .query_row(
+                &format!("{SELECT_ORDER_COLS} FROM orders WHERE internal_id = ?1"),
+                [internal_id.to_string()],
+                row_to_order,
+            )
+            .optional()?
+            .transpose()
+    }
+
+    /// Every non-terminal order of one account and mode, oldest first (startup recovery, Flatten sealing).
+    pub fn load_open_orders(
+        &self,
+        account_id: &str,
+        mode: TradingMode,
+    ) -> Result<Vec<Order>, StorageError> {
+        let mut stmt = self.conn.prepare(&format!(
+            "{SELECT_ORDER_COLS} FROM orders
+             WHERE account_id = ?1 AND mode = ?2
+               AND state IN ('Draft', 'RiskCheck', 'Submitting', 'Unknown', 'UnknownEscalated',
+                             'Acknowledged', 'PartiallyFilled')
+             ORDER BY created_utc ASC, rowid ASC"
+        ))?;
+        let rows = stmt.query_map(params![account_id, mode.as_db_str()], row_to_order)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// Snapshot JSON of the decision that first admitted an order. Later decisions for the same
+    /// order never replace it, so its original constraints survive any number of restarts.
+    pub fn load_admission_snapshot(
+        &self,
+        internal_id: Uuid,
+    ) -> Result<Option<String>, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT snapshot_json FROM risk_decisions
+                 WHERE internal_id = ?1 AND result = 'PASS' ORDER BY rowid ASC LIMIT 1",
+                [internal_id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Snapshot JSON of the most recent risk decision for an order, which carries the full
+    /// evaluated request needed to confirm a draft.
+    pub fn load_latest_decision_snapshot(
+        &self,
+        internal_id: Uuid,
+    ) -> Result<Option<String>, StorageError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT snapshot_json FROM risk_decisions WHERE internal_id = ?1
+                 ORDER BY rowid DESC LIMIT 1",
+                [internal_id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Strict idempotency lookup by `(account_id, request_id)` (CLI-6, ACT-2).
     pub fn find_by_request_id(
         &self,
@@ -887,6 +959,331 @@ impl Ledger {
             None => WriteOutcome::Committed,
         };
         Ok((count, outcome))
+    }
+
+    /// Atomically persists an order admission in **ONE SQLite transaction + ONE anchor sync** (`NFR-2`):
+    /// inserts/updates the `orders` row, inserts every lifecycle event in `event_trail` strictly in
+    /// **chronological order** (`P1-B`), records the `RiskDecisionRecord` in `risk_decisions`, and
+    /// seals both HMAC-chained `audit_log` entries together.
+    pub fn persist_order_admission(
+        &mut self,
+        order: &mut Order,
+        from_state: Option<OrderState>,
+        event_trail: &[(Option<OrderState>, OrderState, &str, &str)],
+        decision: &RiskDecisionRecord,
+        now_utc: DateTime<Utc>,
+    ) -> Result<WriteOutcome, StorageError> {
+        let anchor_policy = self.ensure_writable_integrity()?;
+        let key = self.audit_hmac_key.clone();
+        let expected = self.expected_head.clone();
+        let res = (|| -> Result<(u64, audit::AuditEntry), StorageError> {
+            let key_bytes = key.expose_secret().as_bytes();
+            let tx = self.conn.transaction()?;
+            let final_label = event_trail
+                .last()
+                .map(|(_, _, lbl, _)| *lbl)
+                .unwrap_or("OrderAdmission");
+            let new_version = upsert_order_row_in_tx(&tx, order, from_state)?;
+            // P1-B: Insert every event in strict chronological order (None->Draft, Draft->RiskCheck, ...).
+            for (ev_from, ev_to, ev_label, ev_detail) in event_trail {
+                tx.execute(
+                    "INSERT INTO order_events (internal_id, from_state, to_state, event_label, detail_json, created_utc)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        order.internal_id.to_string(),
+                        ev_from.map(|s| s.as_db_str()),
+                        ev_to.as_db_str(),
+                        ev_label,
+                        ev_detail,
+                        now_utc.to_rfc3339(),
+                    ],
+                )?;
+            }
+            tx.execute(
+                "INSERT INTO risk_decisions (decision_id, internal_id, result, rules_json, snapshot_json, override_note, decided_utc)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    decision.decision_id.to_string(),
+                    decision.internal_id.to_string(),
+                    decision.result,
+                    decision.rules_json,
+                    decision.snapshot_json,
+                    decision.override_note,
+                    decision.decided_utc.to_rfc3339(),
+                ],
+            )?;
+            let dec_payload = serde_json::to_string(decision)?;
+            let dec_entry = audit::append_entry_checked(
+                &tx,
+                key_bytes,
+                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
+                "RISK_DECISION",
+                &dec_payload,
+                decision.decided_utc,
+            )?;
+            let ord_payload =
+                build_order_audit_payload(order, from_state, final_label, new_version);
+            let ord_entry = audit::append_entry_checked(
+                &tx,
+                key_bytes,
+                Some((dec_entry.seq, dec_entry.entry_hash.as_str())),
+                "ORDER_ADMISSION",
+                &ord_payload,
+                now_utc,
+            )?;
+            tx.commit()?;
+            Ok((new_version, ord_entry))
+        })();
+        let (new_version, entry) = self.mark_integrity_failed_if_audit_err(res)?;
+        order.version = new_version;
+        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
+        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+    }
+
+    /// Atomically persists a batch of order transitions in **ONE SQLite transaction + ONE anchor sync**
+    /// (used by `HaltController` so cancelling 50 orders takes ~10 ms instead of ~370 ms).
+    pub fn save_order_transitions_batch(
+        &mut self,
+        updates: &mut [(&mut Order, Option<OrderState>, String, String)],
+        now_utc: DateTime<Utc>,
+    ) -> Result<WriteOutcome, StorageError> {
+        if updates.is_empty() {
+            return Ok(WriteOutcome::Committed);
+        }
+        let anchor_policy = self.ensure_writable_integrity()?;
+        let key = self.audit_hmac_key.clone();
+        let initial_head = self.expected_head.clone();
+        let res = (|| -> Result<(Vec<u64>, audit::AuditEntry), StorageError> {
+            let key_bytes = key.expose_secret().as_bytes();
+            let tx = self.conn.transaction()?;
+            let mut running_head = initial_head;
+            let mut new_versions = Vec::with_capacity(updates.len());
+            let mut last_entry: Option<audit::AuditEntry> = None;
+
+            for (order, from_state, event_label, detail_json) in updates.iter() {
+                let new_v = persist_order_in_tx(
+                    &tx,
+                    order,
+                    *from_state,
+                    event_label,
+                    detail_json,
+                    now_utc,
+                )?;
+                let audit_payload =
+                    build_order_audit_payload(order, *from_state, event_label, new_v);
+                let entry = audit::append_entry_checked(
+                    &tx,
+                    key_bytes,
+                    running_head.as_ref().map(|(s, h)| (*s, h.as_str())),
+                    "ORDER_TRANSITION",
+                    &audit_payload,
+                    now_utc,
+                )?;
+                running_head = Some((entry.seq, entry.entry_hash.clone()));
+                last_entry = Some(entry);
+                new_versions.push(new_v);
+            }
+            tx.commit()?;
+            Ok((new_versions, last_entry.expect("non-empty batch")))
+        })();
+        let (new_versions, entry) = self.mark_integrity_failed_if_audit_err(res)?;
+        for ((order, _, _, _), new_v) in updates.iter_mut().zip(new_versions) {
+            order.version = new_v;
+        }
+        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
+        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+    }
+
+    /// Persists active & pending next-day risk configuration for an account across restarts (Migration 003).
+    pub fn save_risk_config_state(
+        &mut self,
+        account_id: &str,
+        active_risk_json: &str,
+        pending_effective_ist_date: Option<&str>,
+        pending_risk_json: Option<&str>,
+        now_utc: DateTime<Utc>,
+    ) -> Result<WriteOutcome, StorageError> {
+        let anchor_policy = self.ensure_writable_integrity()?;
+        let key = self.audit_hmac_key.clone();
+        let expected = self.expected_head.clone();
+        let res = (|| -> Result<audit::AuditEntry, StorageError> {
+            let tx = self.conn.transaction()?;
+            tx.execute(
+                "INSERT INTO risk_config_state (account_id, active_risk_json, pending_effective_ist_date, pending_risk_json, updated_utc)
+                 VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(account_id) DO UPDATE SET
+                   active_risk_json = excluded.active_risk_json,
+                   pending_effective_ist_date = excluded.pending_effective_ist_date,
+                   pending_risk_json = excluded.pending_risk_json,
+                   updated_utc = excluded.updated_utc",
+                params![
+                    account_id,
+                    active_risk_json,
+                    pending_effective_ist_date,
+                    pending_risk_json,
+                    now_utc.to_rfc3339(),
+                ],
+            )?;
+            let payload = serde_json::json!({
+                "account_id": account_id,
+                "pending_effective_ist_date": pending_effective_ist_date,
+                "has_pending_update": pending_risk_json.is_some(),
+            })
+            .to_string();
+            let entry = audit::append_entry_checked(
+                &tx,
+                key.expose_secret().as_bytes(),
+                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
+                "RISK_CONFIG_SAVED",
+                &payload,
+                now_utc,
+            )?;
+            tx.commit()?;
+            Ok(entry)
+        })();
+        let entry = self.mark_integrity_failed_if_audit_err(res)?;
+        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
+        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+    }
+
+    /// Loads persisted active & pending risk configuration JSON for an account, if present.
+    pub fn load_risk_config_state(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<RiskConfigStateRow>, StorageError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT active_risk_json, pending_effective_ist_date, pending_risk_json
+                 FROM risk_config_state WHERE account_id = ?1",
+                [account_id],
+                |r| {
+                    Ok(RiskConfigStateRow {
+                        active_risk_json: r.get(0)?,
+                        pending_effective_ist_date: r.get(1)?,
+                        pending_risk_json: r.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Persists durable Flatten session state & close intents for crash recovery (Migration 003).
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_flatten_session_state(
+        &mut self,
+        flatten_id: Uuid,
+        account_id: &str,
+        mode: TradingMode,
+        status: &str,
+        state_json: &str,
+        created_utc: DateTime<Utc>,
+        now_utc: DateTime<Utc>,
+    ) -> Result<WriteOutcome, StorageError> {
+        let anchor_policy = self.ensure_writable_integrity()?;
+        let key = self.audit_hmac_key.clone();
+        let expected = self.expected_head.clone();
+        let res = (|| -> Result<audit::AuditEntry, StorageError> {
+            let tx = self.conn.transaction()?;
+            tx.execute(
+                "INSERT INTO flatten_sessions (flatten_id, account_id, mode, status, state_json, created_utc, updated_utc)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(flatten_id) DO UPDATE SET
+                   status = excluded.status,
+                   state_json = excluded.state_json,
+                   updated_utc = excluded.updated_utc",
+                params![
+                    flatten_id.to_string(),
+                    account_id,
+                    mode.as_db_str(),
+                    status,
+                    state_json,
+                    created_utc.to_rfc3339(),
+                    now_utc.to_rfc3339(),
+                ],
+            )?;
+            let payload = serde_json::json!({
+                "flatten_id": flatten_id.to_string(),
+                "account_id": account_id,
+                "mode": mode.as_db_str(),
+                "status": status,
+            })
+            .to_string();
+            let entry = audit::append_entry_checked(
+                &tx,
+                key.expose_secret().as_bytes(),
+                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
+                "FLATTEN_SESSION_UPDATED",
+                &payload,
+                now_utc,
+            )?;
+            tx.commit()?;
+            Ok(entry)
+        })();
+        let entry = self.mark_integrity_failed_if_audit_err(res)?;
+        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
+        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+    }
+
+    /// Loads persisted Flatten session JSON rows for `account_id` (optionally only non-terminal).
+    pub fn load_flatten_sessions_json(
+        &self,
+        account_id: &str,
+        only_active: bool,
+    ) -> Result<Vec<String>, StorageError> {
+        let sql = if only_active {
+            "SELECT state_json FROM flatten_sessions
+             WHERE account_id = ?1 AND status != 'Completed'
+             ORDER BY created_utc ASC"
+        } else {
+            "SELECT state_json FROM flatten_sessions
+             WHERE account_id = ?1
+             ORDER BY created_utc ASC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([account_id], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Persists an offline Paper Engine snapshot JSON so order IDs, trades, positions, and cash
+    /// survive restarts without resetting sequences (Migration 003).
+    pub fn save_paper_snapshot_json(
+        &mut self,
+        account_id: &str,
+        snapshot_json: &str,
+        now_utc: DateTime<Utc>,
+    ) -> Result<(), StorageError> {
+        self.ensure_integrity_ok()?;
+        self.conn.execute(
+            "INSERT INTO paper_snapshots (account_id, snapshot_json, updated_utc)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id) DO UPDATE SET
+               snapshot_json = excluded.snapshot_json,
+               updated_utc = excluded.updated_utc",
+            params![account_id, snapshot_json, now_utc.to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    /// Loads a persisted Paper Engine snapshot JSON for `account_id`, if present.
+    pub fn load_paper_snapshot_json(
+        &self,
+        account_id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT snapshot_json FROM paper_snapshots WHERE account_id = ?1",
+                [account_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(row)
     }
 
     pub fn record_risk_decision(
@@ -1045,7 +1442,9 @@ fn has_any_ledger_rows(conn: &Connection) -> rusqlite::Result<bool> {
             EXISTS(SELECT 1 FROM orders) OR
             EXISTS(SELECT 1 FROM order_events) OR
             EXISTS(SELECT 1 FROM fills) OR
-            EXISTS(SELECT 1 FROM risk_decisions)
+            EXISTS(SELECT 1 FROM risk_decisions) OR
+            EXISTS(SELECT 1 FROM risk_config_state) OR
+            EXISTS(SELECT 1 FROM flatten_sessions)
         )",
         [],
         |r| r.get(0),
@@ -1086,13 +1485,10 @@ fn build_order_audit_payload(
     .to_string()
 }
 
-fn persist_order_in_tx(
+fn upsert_order_row_in_tx(
     tx: &rusqlite::Transaction<'_>,
     order: &Order,
     from_state: Option<OrderState>,
-    event_label: &str,
-    detail_json: &str,
-    now_utc: DateTime<Utc>,
 ) -> Result<u64, StorageError> {
     let source_json = serde_json::to_string(&order.source)?;
     let validity_json = serde_json::to_string(&order.validity)?;
@@ -1102,7 +1498,7 @@ fn persist_order_in_tx(
         .map(|m| serde_json::to_string(&m))
         .transpose()?;
 
-    let new_version = if from_state.is_none() {
+    if from_state.is_none() {
         tx.execute(
             "INSERT INTO orders (
                 internal_id, parent_internal_id, request_id, client_tag, broker_order_id,
@@ -1154,33 +1550,39 @@ fn persist_order_in_tx(
                 order.updated_utc.to_rfc3339(),
             ],
         )?;
-        order.version
+        Ok(order.version)
     } else {
         let next_v = order.version + 1;
         let updated = tx.execute(
             "UPDATE orders SET
                 broker_order_id   = ?1,
-                quantity          = ?2,
-                filled_quantity   = ?3,
-                price_dec         = ?4,
-                trigger_price_dec = ?5,
-                state             = ?6,
-                pending_op_json   = ?7,
-                cancel_requested  = ?8,
-                mod_count         = ?9,
-                broker_sub_status = ?10,
-                reject_plain      = ?11,
-                reject_raw        = ?12,
-                version           = ?13,
-                submitted_utc     = COALESCE(submitted_utc, ?14),
-                updated_utc       = ?15
-             WHERE internal_id = ?16 AND version = ?17",
+                order_type        = ?2,
+                validity_json     = ?3,
+                quantity          = ?4,
+                filled_quantity   = ?5,
+                price_dec         = ?6,
+                trigger_price_dec = ?7,
+                mkt_prot_json     = ?8,
+                state             = ?9,
+                pending_op_json   = ?10,
+                cancel_requested  = ?11,
+                mod_count         = ?12,
+                broker_sub_status = ?13,
+                reject_plain      = ?14,
+                reject_raw        = ?15,
+                version           = ?16,
+                submitted_utc     = COALESCE(submitted_utc, ?17),
+                updated_utc       = ?18
+             WHERE internal_id = ?19 AND version = ?20",
             params![
                 order.broker_order_id,
+                format!("{:?}", order.order_type),
+                validity_json,
                 order.quantity as i64,
                 order.filled_quantity as i64,
                 order.price.map(|p| p.to_string()),
                 order.trigger_price.map(|p| p.to_string()),
+                mkt_prot_json,
                 order.state.as_db_str(),
                 in_flight_json,
                 i32::from(order.cancel_requested),
@@ -1201,9 +1603,19 @@ fn persist_order_in_tx(
                 expected_version: order.version,
             });
         }
-        next_v
-    };
+        Ok(next_v)
+    }
+}
 
+fn persist_order_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    order: &Order,
+    from_state: Option<OrderState>,
+    event_label: &str,
+    detail_json: &str,
+    now_utc: DateTime<Utc>,
+) -> Result<u64, StorageError> {
+    let new_version = upsert_order_row_in_tx(tx, order, from_state)?;
     tx.execute(
         "INSERT INTO order_events (internal_id, from_state, to_state, event_label, detail_json, created_utc)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -1394,6 +1806,85 @@ mod tests {
             halt_reason: None,
             updated_utc: Utc::now(),
         }
+    }
+
+    #[test]
+    fn open_orders_are_scoped_to_account_and_mode_and_exclude_closed_ones() {
+        let mut ledger = Ledger::open_in_memory(test_key(), None).unwrap();
+        ledger.upsert_account(&sample_account(false)).unwrap();
+        let now = Utc::now();
+        let live = make_live_order(&mut ledger, "OPEN1", 10, now);
+        let mut closed = make_live_order(&mut ledger, "DONE1", 10, now);
+        closed
+            .apply(
+                OrderEvent::ClosedZeroFill {
+                    broker_order_id: Some("DONE1".into()),
+                    plain_reason: "Cancelled".into(),
+                    raw_reason: None,
+                },
+                now,
+            )
+            .unwrap();
+        ledger
+            .save_order_transition(
+                &mut closed,
+                Some(OrderState::Acknowledged),
+                "Closed",
+                "{}",
+                now,
+            )
+            .unwrap();
+
+        let open = ledger
+            .load_open_orders(&live.account_id, live.mode)
+            .unwrap();
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].internal_id, live.internal_id);
+        let other_mode = match live.mode {
+            TradingMode::Paper => TradingMode::Live,
+            TradingMode::Live => TradingMode::Paper,
+        };
+        assert!(ledger
+            .load_open_orders(&live.account_id, other_mode)
+            .unwrap()
+            .is_empty());
+        assert!(ledger
+            .load_open_orders("nobody", live.mode)
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
+    fn admission_snapshot_is_the_first_approval_whatever_is_decided_later() {
+        let mut ledger = Ledger::open_in_memory(test_key(), None).unwrap();
+        ledger.upsert_account(&sample_account(false)).unwrap();
+        let order = make_live_order(&mut ledger, "ADM1", 10, Utc::now());
+        for (result, snapshot) in [("WARN", "1"), ("PASS", "2"), ("PASS", "3"), ("BLOCK", "4")] {
+            ledger
+                .record_risk_decision(&RiskDecisionRecord {
+                    decision_id: Uuid::now_v7(),
+                    internal_id: order.internal_id,
+                    result: result.into(),
+                    rules_json: "[]".into(),
+                    snapshot_json: snapshot.into(),
+                    override_note: None,
+                    decided_utc: Utc::now(),
+                })
+                .unwrap();
+        }
+        let id = order.internal_id;
+        assert_eq!(
+            ledger.load_admission_snapshot(id).unwrap().as_deref(),
+            Some("2")
+        );
+        assert_eq!(
+            ledger.load_latest_decision_snapshot(id).unwrap().as_deref(),
+            Some("4")
+        );
+        assert_eq!(
+            ledger.load_admission_snapshot(Uuid::now_v7()).unwrap(),
+            None
+        );
     }
 
     fn make_live_order(

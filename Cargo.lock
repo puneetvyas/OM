@@ -396,6 +396,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "om-risk"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "om-broker",
+ "om-domain",
+ "om-storage",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "toml",
+ "uuid",
+]
+
+[[package]]
 name = "om-storage"
 version = "0.1.0"
 dependencies = [

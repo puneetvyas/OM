@@ -37,10 +37,12 @@ internal_max_orders_per_sec = 8              # RSK-8: below Zerodha's 10/s, exit
 queue_ttl_secs = 5                           # RSK-8: drop stale queued orders at dequeue
 internal_max_orders_per_day = 1000           # RSK-9: block new risk, allow exits
 stale_price_threshold_secs = 5               # RSK-10: block auto & market orders
+max_margin_snapshot_age_secs = 300           # RSK-5: fail-closed when margin snapshot > 5m old
 consecutive_reject_halt_threshold = 5        # STP-4: auto-Halt after consecutive broker rejects
 unknown_escalation_secs = 30                 # ADR-10: escalate non-terminally to Symbol Held
 restricted_symbols = []                      # RSK-11
 restricted_products = []                     # RSK-11
+restricted_hours = []                        # RSK-11: [{ start_ist = "09:15", end_ist = "09:20", exchange = "NSE" }]
 
 [operations]
 clock_warn_drift_ms = 500                    # NFR-8

@@ -1,0 +1,18 @@
+[package]
+name = "om-risk"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Synchronous fail-closed Risk Gate (RSK-1..11), exit-prioritized rate limiter, Halt/Flatten stop controls (STP-1..6), and realistic Paper Engine (STR-1)"
+
+[dependencies]
+om-domain = { path = "../om-domain" }
+om-storage = { path = "../om-storage" }
+om-broker = { path = "../om-broker" }
+chrono = { workspace = true }
+rust_decimal = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+toml = { workspace = true }
+uuid = { workspace = true }
