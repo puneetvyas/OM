@@ -4,7 +4,7 @@
 
 ## Rust packages
 
-[Cargo.lock](../Cargo.lock) lists every package and version. CI refuses a licence that is not in [deny.toml](../deny.toml). Most packages are under MIT or Apache-2.0, some under BSD, ISC, Zlib, Unicode or CC0 terms. The web root certificates are under CDLA-Permissive-2.0.
+[Cargo.lock](../Cargo.lock) lists every package and version. [deny.toml](../deny.toml) lists the allowed licences (checked with `cargo deny`). Most packages are under MIT or Apache-2.0, some under BSD, ISC, Zlib, Unicode or CC0 terms. The web root certificates are under CDLA-Permissive-2.0.
 
 Most of these licences ask that their text travels with a compiled program. OM publishes source only. **Before distributing a binary, generate the full notices**, for example with `cargo about`.
 

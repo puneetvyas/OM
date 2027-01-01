@@ -113,7 +113,7 @@ The service recovers the account at startup. For each placement, [order commands
 
 [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Offline HTML](design-visual.html)
 
-After changing the requirements, the decisions or a requirement ID in the code, run these from the root. CI runs each with `--check`.
+After changing the requirements, the decisions or a requirement ID in the code, run these from the root (pass `--check` to verify without rewriting).
 
 - `python3 scripts/blueprint_index.py` rewrites the table in the blueprint, and nothing else in it. A new decision names its phase in its title, such as `(Phase 1D)`.
 - `python3 scripts/traceability.py` rewrites [TRACEABILITY.md](TRACEABILITY.md).

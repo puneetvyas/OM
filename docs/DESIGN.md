@@ -78,7 +78,7 @@ flowchart TD
 ```text
 OM/
 ├── README.md, CONTRIBUTING.md, SECURITY.md, CODE_OF_CONDUCT.md, CHANGELOG.md, AGENTS.md
-├── .github/                          # CI, pull request and issue templates
+├── .github/                          # Pull request and issue templates
 ├── scripts/                          # Generated tables and link check
 ├── Cargo.toml                        # Rust workspace root (9 crates; the DuckDB adapter is outside default builds)
 ├── docs/

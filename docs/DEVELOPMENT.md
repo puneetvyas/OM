@@ -8,8 +8,8 @@ Operational reference for building, linting, testing, and verifying the OM Rust 
 
 ## 1. Prerequisites
 
-- **Rust** `1.100` or newer, with `rustfmt` and `clippy`. [rust-toolchain.toml](../rust-toolchain.toml) selects the version CI uses, if you have `rustup`
-- **macOS.** It is the only supported platform: credentials are kept in its Keychain. CI also runs the tests on Linux, for information
+- **Rust** `1.100` or newer, with `rustfmt` and `clippy`. [rust-toolchain.toml](../rust-toolchain.toml) selects the pinned version, if you have `rustup`
+- **macOS.** It is the only supported platform: credentials are kept in its Keychain
 - **`/usr/bin/curl`**, which comes with macOS
 - **Python 3**, for the document scripts
 - **Zerodha's `kite` tool** (`0.2.8` or newer), only for one release check
@@ -18,7 +18,7 @@ Operational reference for building, linting, testing, and verifying the OM Rust 
 
 ## 2. Standard Verification Commands
 
-Run these before each commit. [CI](../.github/workflows/ci.yml) runs them again on every pull request.
+Run these before each commit.
 
 ```sh
 # 1. Format
@@ -50,8 +50,6 @@ cargo check -p om-core --features duckdb-history --locked --offline
 ---
 
 ## 3. Where the tests are
-
-CI prints the number of tests passed, failed and ignored in the summary of each run.
 
 | Location | What it covers |
 | --- | --- |
