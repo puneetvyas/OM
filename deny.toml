@@ -1,0 +1,36 @@
+# Dependency policy, checked in CI with `cargo deny check`.
+
+[graph]
+all-features = true
+
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, with no known vulnerability and no patched version. Replacing it touches every crate, so it is planned as its own change." },
+]
+
+[licenses]
+# Adding a licence here is a decision for the owner. See docs/THIRD-PARTY.md.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Zlib",
+]
+# OM's own crates are not published and carry no licence yet.
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

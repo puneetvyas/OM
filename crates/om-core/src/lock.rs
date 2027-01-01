@@ -1,4 +1,4 @@
-//! Exclusive process lock preventing two `om-core` daemons from running on one ledger (`P0-3`).
+//! Exclusive process lock preventing two `om-core` daemons from running on one ledger.
 //!
 //! Uses POSIX/BSD `flock(LOCK_EX | LOCK_NB)` on a `0600` lockfile held open for the lifetime of
 //! the daemon. Released automatically by the kernel even on `SIGKILL` or crash.

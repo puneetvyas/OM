@@ -8,13 +8,13 @@ use om_broker::{
     PositionEntry, PositionsFetchResult, SessionInfo, TickMode,
 };
 use om_core::{
-    spawn_account_actor, AccountActorConfig, AccountActorGuard, AccountActorHandle, IpcCommand,
-    IpcResponse, MarketHub, PlaceOrderParams,
+    spawn_account_actor, AccountActorConfig, AccountActorGuard, AccountActorHandle, MarketHub,
 };
 use om_domain::{
     BrokerOrderSnapshot, Exchange, Instrument, Money, OmConfig, OrderRole, OrderType, Price,
     Product, Side, TradingMode, Validity,
 };
+use om_ipc::{IpcCommand, IpcResponse, PlaceOrderParams};
 use om_risk::{PaperBrokerAdapter, PaperEngineConfig};
 use om_storage::{AccountRecord, InMemoryAuditAnchor, Ledger, SecretString};
 use rust_decimal::Decimal;
@@ -87,7 +87,7 @@ pub fn ledger() -> Ledger {
     ledger
         .upsert_account(&AccountRecord {
             account_id: ACCOUNT.into(),
-            label: "Round 2".into(),
+            label: "Test account".into(),
             color_hex: "#2563EB".into(),
             mode_default: PAPER,
             bod_capital: Money::from_str_exact("1000000.00").unwrap(),
@@ -210,6 +210,14 @@ impl Rig {
     }
 
     pub fn start_with(ledger: Ledger, prepare: impl FnOnce(&FaultyBroker)) -> Self {
+        Self::start_configured(ledger, |_| {}, prepare)
+    }
+
+    pub fn start_configured(
+        ledger: Ledger,
+        configure: impl FnOnce(&mut OmConfig),
+        prepare: impl FnOnce(&FaultyBroker),
+    ) -> Self {
         let now = Utc::now();
         let hub = Arc::new(MarketHub::new(5, MarketCalendar::default(), None));
         hub.load_instruments(
@@ -240,9 +248,11 @@ impl Rig {
                 .on_market_tick(Exchange::NSE, "INFY", t.clone());
         }));
         prepare(&broker);
-        let config = OmConfig::from_toml_str(include_str!("../../../../config/defaults.toml"));
+        let mut config =
+            OmConfig::from_toml_str(include_str!("../../../../config/defaults.toml")).unwrap();
+        configure(&mut config);
         let (guard, _) = spawn_account_actor(
-            AccountActorConfig::paper_default(ACCOUNT, config.unwrap()),
+            AccountActorConfig::paper_default(ACCOUNT, config),
             ledger,
             Arc::clone(&broker) as Arc<dyn BrokerAdapter>,
             Arc::clone(&hub),

@@ -10,7 +10,7 @@ use crate::gate::{GateAdmission, RiskDecisionOutcome, RiskGate};
 use chrono::{DateTime, Duration, Utc};
 use om_broker::{CancelOrderRequest, MutationFailure};
 use om_domain::{
-    BrokerOrderSnapshot, KiteBrokerStatus, OmConfig, Order, OrderEvent, OrderSource, OrderState,
+    BrokerOrderSnapshot, BrokerOrderStatus, OmConfig, Order, OrderEvent, OrderSource, OrderState,
 };
 use om_storage::{Ledger, WriteOutcome};
 use serde_json::json;
@@ -219,7 +219,7 @@ impl AccountExecutor<'_> {
         let shows_new = requested.shown_by(broker);
         let shows_old = ModificationTerms::current(&order).shown_by(broker);
         let settled = observed_utc - order.updated_utc >= Duration::seconds(REPLACE_SETTLE_SECS);
-        let in_transit = broker.status == KiteBrokerStatus::ModifyPending;
+        let in_transit = broker.status == BrokerOrderStatus::ModifyPending;
 
         let (event, label, result) = if in_transit || shows_new == shows_old {
             return Ok(ReplaceReconciliation::StillPending);

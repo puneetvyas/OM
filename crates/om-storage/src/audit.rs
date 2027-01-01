@@ -44,7 +44,7 @@ impl AuditAnchor {
     }
 }
 
-/// Distinguishes transient storage/I/O failures from corrupted/malformed anchor contents (R6-3).
+/// Distinguishes transient storage/I/O failures from corrupted/malformed anchor contents.
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum AnchorStoreError {
     /// Transient storage / I/O failure (e.g., disk full, permissions, lock error).
@@ -124,7 +124,7 @@ impl AuditAnchorStore for FileAuditAnchor {
     }
 
     fn load_anchor(&self) -> Result<Option<AuditAnchor>, AnchorStoreError> {
-        // R7-3 & R8-1: Do NOT call `path.exists()` (returns false on permission errors) and
+        // Do NOT call `path.exists()` (returns false on permission errors) and
         // read raw bytes (not `read_to_string`) so binary / non-UTF-8 corruption (e.g. 0xFF)
         // is classified as `Malformed` rather than a transient `Io` error.
         let raw = match std::fs::read(&self.path) {
@@ -241,7 +241,7 @@ pub enum AuditError {
     CorruptedRowData(String),
 }
 
-/// Typed audit operation error separating transient SQLite failures from true integrity violations (R7-1, R8-2).
+/// Typed audit operation error separating transient SQLite failures from true integrity violations.
 #[derive(Debug, Error)]
 pub enum AuditOpError {
     #[error("sqlite error: {0}")]
@@ -252,12 +252,12 @@ pub enum AuditOpError {
 
 /// Classifies SQLite errors when reading/writing `audit_log` so invalid persisted column types,
 /// invalid UTF-8/conversion errors, or DB file corruption map to `AuditError::CorruptedRowData`
-/// (fail-closed integrity failure), while busy/locked/disk-full/trigger errors stay operational (R8-2).
+/// (fail-closed integrity failure), while busy/locked/disk-full/trigger errors stay operational.
 fn classify_audit_sqlite_error(err: rusqlite::Error) -> AuditOpError {
     match &err {
         rusqlite::Error::InvalidColumnType(_, _, _)
         | rusqlite::Error::IntegralValueOutOfRange(_, _)
-        | rusqlite::Error::Utf8Error(_)
+        | rusqlite::Error::Utf8Error(..)
         | rusqlite::Error::NulError(_)
         | rusqlite::Error::FromSqlConversionFailure(_, _, _) => {
             AuditOpError::Integrity(AuditError::CorruptedRowData(err.to_string()))
@@ -359,7 +359,7 @@ fn compute_entry_hash(
 }
 
 /// Appends a keyed HMAC-SHA256 hash-chained audit row after verifying inside the transaction
-/// that the current DB head matches `expected_head` (fail-closed active-session continuity, R4-3).
+/// that the current DB head matches `expected_head` (fail-closed active-session continuity).
 pub fn append_entry_checked(
     conn: &Connection,
     hmac_key: &[u8],
@@ -454,7 +454,7 @@ pub fn latest_entry(conn: &Connection) -> Result<Option<AuditEntry>, AuditOpErro
 /// Verifies the full HMAC-SHA256 audit chain AND signed external anchor.
 ///
 /// If `anchor_required` is true (an anchor store is configured) and the audit log is non-empty,
-/// a missing anchor file fails with `AuditError::MissingAnchor` (Should Fix #4).
+/// a missing anchor file fails with `AuditError::MissingAnchor`.
 pub fn verify_chain(
     conn: &Connection,
     hmac_key: &[u8],

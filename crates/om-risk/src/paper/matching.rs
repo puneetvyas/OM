@@ -96,7 +96,7 @@ fn trading_day_close_ist(
     })
 }
 
-/// Walks 5-level depth and decrements consumed quantity IN PLACE (`P1-C`, `P1-4`).
+/// Walks 5-level depth and decrements consumed quantity IN PLACE (`P1-C`).
 pub(crate) fn walk_and_consume_book_depth(
     levels: &mut [QuoteDepthLevel],
     side: Side,

@@ -2,8 +2,8 @@
 
 use super::{CommandError, CommandResult};
 use crate::actor::runtime::AccountRuntime;
-use crate::ipc::{exit_codes, PlaceOrderParams};
 use om_domain::{Order, OrderState};
+use om_ipc::{exit_codes, PlaceOrderParams};
 use om_risk::{gate::original_placement, RiskEvaluationRequest};
 use serde_json::json;
 

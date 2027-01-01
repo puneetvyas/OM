@@ -66,13 +66,13 @@ pub enum PositionSnapshotScope {
     Partial,
 }
 
-/// How Flatten prices its close orders (#6: supports bounded limit exits when feed is stale!).
+/// How Flatten prices its close orders (supports bounded limit exits when feed is stale!).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FlattenPricing {
     /// Standard Market close with mandatory non-zero `market_protection` (requires fresh feed).
     Market { market_protection: MarketProtection },
     /// Operator-confirmed bounded `Limit` close prices per `"EXCHANGE:SYMBOL:PRODUCT"` or
-    /// `"EXCHANGE:SYMBOL"` so positions can still be closed safely when the feed is stale (#6)!
+    /// `"EXCHANGE:SYMBOL"` so positions can still be closed safely when the feed is stale!
     BoundedLimit {
         prices: BTreeMap<String, Price>,
         operator_note: String,
@@ -213,7 +213,7 @@ pub struct FlattenSubmitSummary {
 }
 
 /// Result of correlating [`ExecutionEvent`]s into [`FlattenSession`] without losing in-memory
-/// progress if SQLite persistence hits a transient/integrity error after broker acceptance (#1).
+/// progress if SQLite persistence hits a transient/integrity error after broker acceptance.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FlattenApplyResult {
     pub updated_legs: Vec<String>,
@@ -228,7 +228,7 @@ pub struct FlattenSession {
     pub mode: TradingMode,
     pub target: FlattenTarget,
     pub status: FlattenStatus,
-    /// Keyed by `"EXCHANGE:SYMBOL:PRODUCT"` so MIS & CNC on the same symbol are tracked independently (#4).
+    /// Keyed by `"EXCHANGE:SYMBOL:PRODUCT"` so MIS & CNC on the same symbol are tracked independently.
     pub legs: BTreeMap<String, FlattenLegState>,
     pub halt_report: HaltReport,
     pub conflicting_exit_cancel_outcomes: Vec<StopOrderOutcome>,
@@ -281,7 +281,7 @@ impl FlattenSession {
             now_mono,
         );
 
-        // Step 2 (#11): Cancel ONLY orders preserved by Halt (protective stops) on target symbols!
+        // Step 2: Cancel ONLY orders preserved by Halt (protective stops) on target symbols!
         let preserved_set: HashSet<Uuid> = halt_report
             .preserved_protective_stop_ids
             .iter()
@@ -327,7 +327,7 @@ impl FlattenSession {
             &mut anchor_warnings,
         );
 
-        // Step 3 (#4): Build per-(Exchange, Symbol, Product) legs from non-zero open positions!
+        // Step 3: Build per-(Exchange, Symbol, Product) legs from non-zero open positions!
         let mut legs: BTreeMap<String, FlattenLegState> = BTreeMap::new();
         for pos in positions.iter().filter(|p| target.would_close(p)) {
             let key = leg_key(pos.exchange, &pos.tradingsymbol, pos.product);

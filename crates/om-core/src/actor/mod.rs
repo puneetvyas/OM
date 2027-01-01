@@ -23,15 +23,14 @@ mod schedule;
 mod snapshot;
 
 use crate::history_sink::OffPathHistorySink;
-use crate::ipc::{exit_codes, IpcCommand, IpcResponse};
 use crate::market_data::MarketHub;
 use crate::reconciler::ReconciliationReport;
 use mailbox::{Envelope, Mailbox, Refused};
 use om_broker::{BrokerAdapter, MarketCalendar, SntpMeasurement};
-use om_domain::{OmConfig, Price, TradingMode};
+use om_domain::{OmConfig, TradingMode};
+use om_ipc::{exit_codes, IpcCommand, IpcResponse};
 use om_storage::Ledger;
 use runtime::{run_account_thread, AccountParts};
-use std::collections::BTreeMap;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -48,7 +47,6 @@ pub struct AccountActorConfig {
     pub observed_egress_ip: Option<String>,
     pub clock_measurement: Option<SntpMeasurement>,
     pub periodic_reconcile_secs: u64,
-    pub consecutive_reject_halt_threshold: u32,
     /// Longest pause between background sweeps, 5 to 250 ms.
     pub tick_interval_ms: u64,
 }
@@ -58,13 +56,12 @@ impl AccountActorConfig {
         Self {
             account_id: account_id.into(),
             mode: TradingMode::Paper,
+            periodic_reconcile_secs: base_config.operations.reconcile_open_orders_interval_secs,
             base_config,
             calendar: MarketCalendar::default(),
             registered_static_ips: Vec::new(),
             observed_egress_ip: None,
             clock_measurement: None,
-            periodic_reconcile_secs: 60,
-            consecutive_reject_halt_threshold: 5,
             tick_interval_ms: 50,
         }
     }
@@ -189,20 +186,4 @@ pub fn spawn_account_actor(
         .recv()
         .map_err(|_| "account thread ended during startup".to_string())??;
     Ok((guard, report))
-}
-
-/// Parses `--limit` entries: `EXCHANGE:SYMBOL=PRICE` or `EXCHANGE:SYMBOL:PRODUCT=PRICE`.
-pub fn parse_bounded_limit_entries(raw: &[String]) -> Result<BTreeMap<String, Price>, String> {
-    raw.iter()
-        .map(|entry| {
-            let (key, price) = entry.split_once('=').ok_or_else(|| {
-                format!(
-                    "invalid --limit entry '{entry}': expected EXCHANGE:SYMBOL=PRICE or EXCHANGE:SYMBOL:PRODUCT=PRICE"
-                )
-            })?;
-            let price = Price::from_str_exact(price.trim())
-                .map_err(|e| format!("invalid price in --limit '{entry}': {e}"))?;
-            Ok((key.trim().to_ascii_uppercase(), price))
-        })
-        .collect()
 }

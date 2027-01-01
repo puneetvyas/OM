@@ -3,6 +3,14 @@ name = "om-storage"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "SQLite ledger, tamper-evident audit log and operating-system secret store"
+
+[features]
+# Gives tests the raw SQLite connection. Enable it only under `dev-dependencies`.
+test-support = []
 
 [dependencies]
 chrono.workspace = true
@@ -14,3 +22,6 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
+
+[lints]
+workspace = true

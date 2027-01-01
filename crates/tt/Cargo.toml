@@ -3,13 +3,18 @@ name = "tt"
 version.workspace = true
 edition.workspace = true
 authors.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Command line for the OM service"
 
 [dependencies]
 chrono.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
-om-core = { path = "../om-core" }
 om-domain = { path = "../om-domain" }
+om-ipc = { path = "../om-ipc" }
+om-market-history = { path = "../om-market-history" }
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -17,7 +22,10 @@ uuid.workspace = true
 
 [dev-dependencies]
 om-broker = { path = "../om-broker" }
-om-market-history = { path = "../om-market-history" }
+om-core = { path = "../om-core" }
 om-risk = { path = "../om-risk" }
 om-storage = { path = "../om-storage" }
 tokio.workspace = true
+
+[lints]
+workspace = true

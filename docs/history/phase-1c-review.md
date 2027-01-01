@@ -2,6 +2,7 @@
 
 - **Phase:** Phase 1C — Risk Gate, Mandatory Account-Owned Execution Pipeline, Rate Limiter, Batched Halt & Durable Per-Leg Flatten Controls, and Modular Offline Paper Engine (`crates/om-risk`, `om-domain`, `om-storage` Migration 003 + batching, `om-broker` `NFR-7`, `config/charges.toml`)
 - **Status:** Phase 1C complete & signed off for Phase 1D (`v0.4` / `phase1C`). Review G approved the Round 5 code. Review C asked for one more fix, made in Round 6; C had not re-run its own probes on that fix when this was tagged. Live trading still needs a real Zerodha test
+- **Reviewers:** Review G was made by a Google model and Review C by a ChatGPT model. Their exact versions were not recorded
 - **Last Updated:** 2027-01-01
 - **Verification Baseline:** `133 passed, 0 failed, 2 ignored` (`OM_REQUIRE_KITE_CLI=1 cargo test --workspace --locked --offline`), `cargo fmt --all -- --check` clean, `cargo clippy --workspace --all-targets --locked --offline -- -D warnings` clean, `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline` clean.
 - **Release NFR Measurements (this Mac, file-backed SQLite WAL + `synchronous=FULL` + signed anchor, 4 runs of the Round 4 code, each 20 warm-up + 200 measured orders; ranges are across runs):**

@@ -2,12 +2,13 @@
 
 use super::broker_view::BrokerView;
 use super::pnl::AccountPnl;
+use crate::actor::AccountActorConfig;
 use crate::clock::Now;
 use crate::market_data::{InstrumentMaster, MarketHub};
 use crate::reconciler::start_of_ist_day;
 use chrono::{DateTime, Duration, Utc};
 use om_broker::TickFreshness;
-use om_domain::{Exchange, Money, Order, OrderState, TradingMode};
+use om_domain::{Exchange, Money, Order, OrderState, RiskConfig};
 use om_risk::{
     holdings_to_risk_summaries, ExecutionStateProvider, InstrumentMeta, RecentOrderSignature,
     RiskMarketSnapshot, RiskPortfolioSnapshot, SymbolPositionSummary, WorkingOrderSummary,
@@ -17,10 +18,8 @@ use rust_decimal::Decimal;
 use std::sync::Arc;
 use std::time::Instant;
 
-/// How far back `RSK-7` looks for a duplicate, with room to spare.
-const DUPLICATE_WINDOW_SECS: i64 = 10;
-/// Most orders that can be placed within that window at the broker's rate limit.
-const DUPLICATE_CANDIDATES: usize = 32;
+/// Added to the `RSK-7` window when loading candidates. The gate makes the exact comparison.
+const DUPLICATE_MARGIN_SECS: u64 = 5;
 
 /// Portfolio as of one moment, with live prices.
 ///
@@ -33,14 +32,15 @@ pub(super) struct AccountSnapshot {
 
 impl AccountSnapshot {
     pub(super) fn build(
-        account_id: &str,
-        mode: TradingMode,
+        account: &AccountActorConfig,
+        limits: &RiskConfig,
         ledger: &Ledger,
         view: &BrokerView,
         held_unknown_symbols: &[(Exchange, String)],
         hub: &Arc<MarketHub>,
         now: Now,
     ) -> Result<Self, StorageError> {
+        let (account_id, mode) = (account.account_id.as_str(), account.mode);
         let master = hub.instruments();
         let open_orders = ledger.load_open_orders(account_id, mode)?;
         let pnl = AccountPnl::measure(view.positions(), hub);
@@ -75,7 +75,7 @@ impl AccountSnapshot {
                 mode,
                 start_of_ist_day(now.utc),
             )?,
-            recent_orders: recent_orders(account_id, mode, ledger, now.utc)?,
+            recent_orders: recent_orders(account, limits, ledger, now.utc)?,
         };
         Ok(Self {
             portfolio,
@@ -213,19 +213,18 @@ fn working_order(
     })
 }
 
+/// Orders recent enough to be a duplicate under `RSK-7`.
 fn recent_orders(
-    account_id: &str,
-    mode: TradingMode,
+    account: &AccountActorConfig,
+    limits: &RiskConfig,
     ledger: &Ledger,
     now_utc: DateTime<Utc>,
 ) -> Result<Vec<RecentOrderSignature>, StorageError> {
-    let since = now_utc - Duration::seconds(DUPLICATE_WINDOW_SECS);
-    let recent = ledger.list_orders_for_account(account_id, mode, DUPLICATE_CANDIDATES)?;
-    Ok(recent
+    let window_secs = limits.duplicate_order_window_secs + DUPLICATE_MARGIN_SECS;
+    let since = now_utc - Duration::seconds(window_secs as i64);
+    let sent = ledger.submissions_since(&account.account_id, account.mode, since)?;
+    Ok(sent
         .into_iter()
-        .filter(|o| {
-            !matches!(o.state, OrderState::Draft | OrderState::Blocked) && o.created_utc >= since
-        })
         .map(|o| RecentOrderSignature {
             internal_id: o.internal_id,
             request_id: o.request_id,
@@ -233,7 +232,7 @@ fn recent_orders(
             tradingsymbol: o.tradingsymbol,
             side: o.side,
             quantity: o.quantity,
-            submitted_utc: o.submitted_utc.unwrap_or(o.created_utc),
+            submitted_utc: o.submitted_utc,
         })
         .collect())
 }

@@ -4,11 +4,9 @@
 use chrono::Utc;
 use clap::Parser;
 use om_broker::{MarketCalendar, MarketTick, TickMode};
-use om_core::{
-    exit_codes, spawn_account_actor, AccountActorConfig, CoreRouter, IpcTransportError, MarketHub,
-    OffPathHistorySink,
-};
+use om_core::{spawn_account_actor, AccountActorConfig, CoreRouter, MarketHub, OffPathHistorySink};
 use om_domain::{Exchange, Instrument, Money, OmConfig, Price, TradingMode};
+use om_ipc::{exit_codes, IpcTransportError};
 use om_market_history::{InMemoryMarketHistoryStore, MarketHistoryStore};
 use om_risk::{PaperBrokerAdapter, PaperEngineConfig, PaperFault};
 use om_storage::{AccountRecord, FileAuditAnchor, Ledger, SecretString};
@@ -329,7 +327,7 @@ async fn tt_cli_end_to_end_preview_idempotency_exit_codes_halt_resume_flatten_do
             .into_boxed_str(),
     );
 
-    // P1 (`CLI-1..3`): `confirm-draft` without `--confirm` previews only!
+    // `CLI-1..3`: `confirm-draft` without `--confirm` previews only!
     let (code, out, _) = call(vec![
         "order",
         "confirm-draft",
@@ -432,7 +430,7 @@ async fn tt_cli_end_to_end_preview_idempotency_exit_codes_halt_resume_flatten_do
     });
     assert_eq!(code, exit_codes::INFRA_ERROR);
 
-    // 13. P1: Post-send timeout on a confirmed order returns exit code 7 (`UNKNOWN_ORDER`),
+    // 13. Post-send timeout on a confirmed order returns exit code 7 (`UNKNOWN_ORDER`),
     //     auto-generates a `tt-...` request_id, and prints it on stderr + JSON detail!
     let cli = Cli::try_parse_from([
         "tt",
@@ -454,7 +452,7 @@ async fn tt_cli_end_to_end_preview_idempotency_exit_codes_halt_resume_flatten_do
     let mut out = Vec::new();
     let mut err = Vec::new();
     let code = tt::execute_cli_with_typed_sender(cli, &mut out, &mut err, |_| {
-        Err(om_core::IpcTransportError::AmbiguousAfterSend(
+        Err(om_ipc::IpcTransportError::AmbiguousAfterSend(
             "simulated IPC read timeout after sending order".into(),
         ))
     });
@@ -500,4 +498,34 @@ fn a_lost_answer_is_exit_7_for_anything_that_may_have_changed_an_order() {
     }
     let unsent = IpcTransportError::BeforeSend("no socket".into());
     assert_eq!(run(&confirmed, unsent), exit_codes::INFRA_ERROR);
+}
+
+/// A shell that already points at the real daemon must not turn a demo command into a real one.
+#[test]
+fn a_demo_command_never_leaves_the_demo() {
+    let home = std::env::temp_dir().join(format!("tt-demo-{}", uuid::Uuid::new_v4()));
+    let real = home.join(".om/core.sock");
+    let tt = || {
+        let mut tt = std::process::Command::new(env!("CARGO_BIN_EXE_tt"));
+        tt.env_clear().env("HOME", &home).env("OM_DEMO", "1");
+        tt
+    };
+    let inherited = tt()
+        .env("OM_SOCKET", &real)
+        .args(["risk", "flatten", "--confirm"])
+        .output()
+        .unwrap();
+    let explicit = tt()
+        .args(["risk", "flatten", "--confirm", "--socket"])
+        .arg(&real)
+        .output()
+        .unwrap();
+    for refused in [inherited, explicit] {
+        let message = String::from_utf8_lossy(&refused.stderr).into_owned();
+        assert_eq!(refused.status.code(), Some(6), "{message}");
+        assert!(
+            message.contains("OM_DEMO uses only the socket"),
+            "{message}"
+        );
+    }
 }

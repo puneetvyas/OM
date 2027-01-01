@@ -13,6 +13,21 @@ pub enum Exchange {
     MCX,
 }
 
+impl Exchange {
+    /// Reads an exchange code such as `NSE`, ignoring case and surrounding spaces.
+    pub fn from_code(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_uppercase().as_str() {
+            "NSE" => Some(Self::NSE),
+            "BSE" => Some(Self::BSE),
+            "NFO" => Some(Self::NFO),
+            "BFO" => Some(Self::BFO),
+            "CDS" => Some(Self::CDS),
+            "MCX" => Some(Self::MCX),
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for Exchange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self)

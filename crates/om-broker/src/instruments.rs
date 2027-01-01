@@ -2,7 +2,7 @@ use crate::adapter::BrokerError;
 use crate::session::ist_offset;
 use chrono::{DateTime, NaiveDate, Utc};
 use om_domain::{Exchange, Instrument, InstrumentDiff};
-use rusqlite::{params, Connection};
+use om_storage::Ledger;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -13,20 +13,20 @@ pub struct InstrumentParseReport {
     pub instruments: Vec<Instrument>,
     pub skipped_unsupported_exchange: usize,
     pub skipped_malformed: usize,
-    /// Exact or metadata-only duplicate rows (e.g., `NIFTY 50` under `INDICES` & `NSE-INDICES`) cleanly collapsed (R2-SF5, R4-1).
+    /// Exact or metadata-only duplicate rows (e.g., `NIFTY 50` under `INDICES` & `NSE-INDICES`) cleanly collapsed.
     pub deduplicated_identical: usize,
     /// Instrument tokens whose duplicate rows conflicted on trading-critical fields (`exchange`, `tradingsymbol`,
-    /// `instrument_type`, `lot_size`, `tick_size`, `expiry`, or `strike`) — quarantined out of `instruments` and flagged (R3-5, R4-1).
+    /// `instrument_type`, `lot_size`, `tick_size`, `expiry`, or `strike`) — quarantined out of `instruments` and flagged.
     pub conflicting_duplicates: Vec<u64>,
 }
 
 /// Guard rails preventing a corrupt, empty, or truncated `/instruments` download from wiping
-/// the cached SQLite instrument master (MF-6, R2-SF4, R3-4).
+/// the cached SQLite instrument master.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstrumentRefreshGuard {
     /// Minimum parsed instruments required before replacing the table (production default: 10,000).
     pub min_instruments: usize,
-    /// Minimum required instruments per traded exchange on every download including the first (R3-4).
+    /// Minimum required instruments per traded exchange on every download including the first.
     pub min_per_exchange: HashMap<Exchange, usize>,
     /// Maximum tolerated fraction of malformed rows (e.g. `0.05` = 5%).
     pub max_malformed_ratio: Decimal,
@@ -34,7 +34,7 @@ pub struct InstrumentRefreshGuard {
     pub max_drop_ratio: Decimal,
     /// Apply `max_drop_ratio` only when existing cached count is at least this threshold.
     pub min_existing_for_drop_check: usize,
-    /// Maximum tolerated fractional drop for any single exchange (e.g. losing all MCX rows, R2-SF4).
+    /// Maximum tolerated fractional drop for any single exchange (e.g. losing all MCX rows).
     pub per_exchange_max_drop_ratio: Decimal,
     /// Apply `per_exchange_max_drop_ratio` to any exchange with at least this many existing rows.
     pub min_existing_per_exchange_for_drop_check: usize,
@@ -70,7 +70,7 @@ impl InstrumentRefreshGuard {
         }
     }
 
-    /// Overrides the required minimum instrument count per traded exchange (`R3-4`).
+    /// Overrides the required minimum instrument count per traded exchange.
     pub fn with_min_per_exchange(mut self, min_per_exchange: HashMap<Exchange, usize>) -> Self {
         self.min_per_exchange = min_per_exchange;
         self
@@ -100,7 +100,7 @@ pub struct InstrumentSearchQuery {
     pub exchange: Option<Exchange>,
     pub expiry: Option<NaiveDate>,
     pub strike: Option<Decimal>,
-    /// Exact Zerodha `instrument_type` filter (`"CE"`, `"PE"`, `"FUT"`, `"EQ"` — never substring/suffix, SF-I2).
+    /// Exact Zerodha `instrument_type` filter (`"CE"`, `"PE"`, `"FUT"`, `"EQ"` — never substring/suffix).
     pub option_type: Option<String>,
     pub limit: usize,
 }
@@ -136,25 +136,13 @@ fn parse_csv_row(line: &str) -> Vec<String> {
     fields
 }
 
-fn parse_exchange(raw: &str) -> Option<Exchange> {
-    match raw.trim().to_ascii_uppercase().as_str() {
-        "NSE" => Some(Exchange::NSE),
-        "BSE" => Some(Exchange::BSE),
-        "NFO" => Some(Exchange::NFO),
-        "BFO" => Some(Exchange::BFO),
-        "CDS" => Some(Exchange::CDS),
-        "MCX" => Some(Exchange::MCX),
-        _ => None,
-    }
-}
-
 /// Parses Zerodha Kite Connect's daily `/instruments` CSV into broker-agnostic `Instrument`s (`MKT-1`).
 ///
 /// Expected columns:
 /// `instrument_token,exchange_token,tradingsymbol,name,last_price,expiry,strike,tick_size,lot_size,instrument_type,segment,exchange`
 ///
 /// Preserves `INDICES` segment rows (e.g., `NIFTY 50`, `INDIA VIX`) even when `tick_size == 0`
-/// or `lot_size == 0` (SF-I1), while rejecting zero tick/lot on tradable segments.
+/// or `lot_size == 0`, while rejecting zero tick/lot on tradable segments.
 pub fn parse_kite_instruments_csv(
     csv_body: &str,
     valid_date: NaiveDate,
@@ -197,7 +185,7 @@ pub fn parse_kite_instruments_csv(
         let cols = parse_csv_row(line);
         let get = |idx: usize| cols.get(idx).map(|s| s.trim()).unwrap_or("");
 
-        let Some(exchange) = parse_exchange(get(idx_exchange)) else {
+        let Some(exchange) = Exchange::from_code(get(idx_exchange)) else {
             skipped_unsupported_exchange += 1;
             continue;
         };
@@ -278,7 +266,7 @@ pub fn parse_kite_instruments_csv(
             valid_date,
         };
 
-        // R2-SF5, R3-5 & R4-1:
+        // Duplicate rows:
         // Only quarantine a duplicate token when trading-critical fields differ:
         //   exchange, tradingsymbol, instrument_type, lot_size, tick_size, expiry, or strike.
         // If only non-trading metadata differs (e.g. NIFTY 50 listed under both `INDICES` and
@@ -367,10 +355,10 @@ pub fn diff_instrument_masters(
     }
 }
 
-/// Validates a parsed instrument refresh against `InstrumentRefreshGuard` (MF-6) BEFORE deleting
-/// any existing SQLite rows, then atomically replaces the `instruments` table in one transaction.
-pub fn validate_and_save_instruments_to_sqlite(
-    conn: &Connection,
+/// Validates a parsed instrument refresh against `InstrumentRefreshGuard` BEFORE deleting
+/// any saved rows, then replaces the saved list in one transaction.
+pub fn validate_and_save_instruments(
+    ledger: &Ledger,
     report: &InstrumentParseReport,
     guard: &InstrumentRefreshGuard,
 ) -> Result<usize, BrokerError> {
@@ -397,10 +385,10 @@ pub fn validate_and_save_instruments_to_sqlite(
         }
     }
 
-    let existing_count: i64 = conn
-        .query_row("SELECT COUNT(*) FROM instruments", [], |r| r.get(0))
+    let existing_by_exchange = ledger
+        .instrument_counts()
         .map_err(|e| BrokerError::Storage(e.to_string()))?;
-    let existing_usize = existing_count.max(0) as usize;
+    let existing_usize: usize = existing_by_exchange.values().sum();
     if existing_usize >= guard.min_existing_for_drop_check
         && report.instruments.len() < existing_usize
     {
@@ -415,7 +403,7 @@ pub fn validate_and_save_instruments_to_sqlite(
         }
     }
 
-    // R3-4: Enforce per-exchange minimums on EVERY download (including the very first one!)
+    // Enforce per-exchange minimums on EVERY download (including the very first one!)
     // so e.g. a truncated 100-row NSE-only file cannot pass as a healthy instrument master.
     let mut new_counts_by_exchange_enum: HashMap<Exchange, usize> = HashMap::new();
     let mut new_counts_by_exchange: HashMap<String, usize> = HashMap::new();
@@ -442,21 +430,7 @@ pub fn validate_and_save_instruments_to_sqlite(
         }
     }
 
-    // R2-SF4: Per-exchange drop guard (e.g. losing all MCX rows while overall drop is < 50%).
-    let existing_by_exchange: Vec<(String, usize)> = {
-        let mut stmt = conn
-            .prepare("SELECT exchange, COUNT(*) FROM instruments GROUP BY exchange")
-            .map_err(|e| BrokerError::Storage(e.to_string()))?;
-        let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-            .map_err(|e| BrokerError::Storage(e.to_string()))?;
-        let mut v = Vec::new();
-        for row in rows {
-            let (ex, cnt) = row.map_err(|e| BrokerError::Storage(e.to_string()))?;
-            v.push((ex, cnt.max(0) as usize));
-        }
-        v
-    };
+    // Per-exchange drop guard (e.g. losing all MCX rows while overall drop is < 50%).
     for (ex, old_cnt) in existing_by_exchange {
         if old_cnt >= guard.min_existing_per_exchange_for_drop_check {
             let new_cnt = new_counts_by_exchange.get(&ex).copied().unwrap_or(0);
@@ -472,49 +446,14 @@ pub fn validate_and_save_instruments_to_sqlite(
         }
     }
 
-    // No other transaction can be open: SQLite work on one connection is single-threaded here.
-    let tx = conn
-        .unchecked_transaction()
-        .map_err(|e| BrokerError::Storage(e.to_string()))?;
-    tx.execute("DELETE FROM instruments", [])
-        .map_err(|e| BrokerError::Storage(e.to_string()))?;
-    {
-        let mut stmt = tx
-            .prepare(
-                "INSERT INTO instruments (
-                    instrument_token, exchange, tradingsymbol, name,
-                    instrument_type, segment,
-                    expiry, strike_dec, lot_size, tick_size_dec, valid_date
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            )
-            .map_err(|e| BrokerError::Storage(e.to_string()))?;
-        for inst in &report.instruments {
-            stmt.execute(params![
-                inst.instrument_token as i64,
-                inst.exchange.to_string(),
-                inst.tradingsymbol,
-                inst.name,
-                inst.instrument_type,
-                inst.segment,
-                inst.expiry.map(|d| d.format("%Y-%m-%d").to_string()),
-                inst.strike.map(|s| s.to_string()),
-                inst.lot_size as i64,
-                inst.tick_size.to_string(),
-                inst.valid_date.format("%Y-%m-%d").to_string(),
-            ])
-            .map_err(|e| BrokerError::Storage(e.to_string()))?;
-        }
-    }
-    tx.commit()
+    ledger
+        .replace_instruments(&report.instruments)
         .map_err(|e| BrokerError::Storage(e.to_string()))?;
     Ok(report.instruments.len())
 }
 
-/// Convenience wrapper saving a slice of `Instrument`s using the default production `InstrumentRefreshGuard`.
-pub fn save_instruments_to_sqlite(
-    conn: &Connection,
-    instruments: &[Instrument],
-) -> Result<usize, BrokerError> {
+/// Saves today's list after checking it against the default `InstrumentRefreshGuard`.
+pub fn save_instruments(ledger: &Ledger, instruments: &[Instrument]) -> Result<usize, BrokerError> {
     let report = InstrumentParseReport {
         instruments: instruments.to_vec(),
         skipped_unsupported_exchange: 0,
@@ -522,97 +461,23 @@ pub fn save_instruments_to_sqlite(
         deduplicated_identical: 0,
         conflicting_duplicates: Vec::new(),
     };
-    validate_and_save_instruments_to_sqlite(conn, &report, &InstrumentRefreshGuard::default())
+    validate_and_save_instruments(ledger, &report, &InstrumentRefreshGuard::default())
 }
 
-/// Loads all cached instruments from SQLite.
-pub fn load_instruments_from_sqlite(conn: &Connection) -> Result<Vec<Instrument>, BrokerError> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT instrument_token, exchange, tradingsymbol, name,
-                    instrument_type, segment,
-                    expiry, strike_dec, lot_size, tick_size_dec, valid_date
-             FROM instruments ORDER BY instrument_token ASC",
-        )
-        .map_err(|e| BrokerError::Storage(e.to_string()))?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, Option<String>>(6)?,
-                r.get::<_, Option<String>>(7)?,
-                r.get::<_, i64>(8)?,
-                r.get::<_, String>(9)?,
-                r.get::<_, String>(10)?,
-            ))
-        })
-        .map_err(|e| BrokerError::Storage(e.to_string()))?;
-
-    let mut out = Vec::new();
-    for row in rows {
-        let (tok, ex_s, sym, name, inst_type, segment, exp_s, strike_s, lot, tick_s, valid_s) =
-            row.map_err(|e| BrokerError::Storage(e.to_string()))?;
-        let exchange = parse_exchange(&ex_s)
-            .ok_or_else(|| BrokerError::Parse(format!("unknown exchange in SQLite: {ex_s}")))?;
-        let expiry = exp_s
-            .as_deref()
-            .map(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d"))
-            .transpose()
-            .map_err(|e| BrokerError::Parse(e.to_string()))?;
-        let strike = strike_s
-            .as_deref()
-            .map(|s| s.parse::<Decimal>())
-            .transpose()
-            .map_err(|e| BrokerError::Parse(e.to_string()))?;
-        let tick_size = tick_s
-            .parse::<Decimal>()
-            .map_err(|e| BrokerError::Parse(e.to_string()))?;
-        let valid_date = NaiveDate::parse_from_str(&valid_s, "%Y-%m-%d")
-            .map_err(|e| BrokerError::Parse(e.to_string()))?;
-        out.push(Instrument {
-            instrument_token: tok as u64,
-            exchange,
-            tradingsymbol: sym,
-            name,
-            instrument_type: inst_type,
-            segment,
-            expiry,
-            strike,
-            lot_size: lot as u32,
-            tick_size,
-            valid_date,
-        });
-    }
-    Ok(out)
-}
-
-/// Returns the latest `valid_date` present in SQLite's `instruments` table (for `MKT-1` / `ACC-3`).
-pub fn latest_instrument_valid_date(conn: &Connection) -> Result<Option<NaiveDate>, BrokerError> {
-    let raw: Option<String> = conn
-        .query_row("SELECT MAX(valid_date) FROM instruments", [], |r| r.get(0))
-        .map_err(|e| BrokerError::Storage(e.to_string()))?;
-    raw.as_deref()
-        .map(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d"))
-        .transpose()
-        .map_err(|e| BrokerError::Parse(e.to_string()))
-}
-
-/// True iff the cached SQLite instrument master matches today's IST trading date (`MKT-1`).
+/// True only if the saved list is for today's IST trading date (`MKT-1`).
 pub fn is_instrument_master_fresh(
-    conn: &Connection,
+    ledger: &Ledger,
     now_utc: DateTime<Utc>,
 ) -> Result<bool, BrokerError> {
     let today_ist = now_utc.with_timezone(&ist_offset()).date_naive();
-    Ok(latest_instrument_valid_date(conn)? == Some(today_ist))
+    let saved = ledger
+        .instruments_valid_date()
+        .map_err(|e| BrokerError::Storage(e.to_string()))?;
+    Ok(saved == Some(today_ist))
 }
 
 /// Fast local search across instruments by symbol, company name, exchange, expiry, strike,
-/// and exact `instrument_type` (`MKT-2`, SF-I2).
+/// and exact `instrument_type` (`MKT-2`).
 pub fn search_instruments<'a>(
     instruments: &'a [Instrument],
     query: &InstrumentSearchQuery,
@@ -650,7 +515,7 @@ pub fn search_instruments<'a>(
                 }
             }
             if let Some(ref wanted_type) = opt_type {
-                // SF-I2: Compare exact `instrument_type`, never symbol suffix (so "CE" never matches "RELIANCE"!).
+                // Compare exact `instrument_type`, never symbol suffix (so "CE" never matches "RELIANCE"!).
                 if !inst.instrument_type.eq_ignore_ascii_case(wanted_type) {
                     return false;
                 }

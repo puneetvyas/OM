@@ -3,8 +3,9 @@
 use super::{CommandError, CommandResult};
 use crate::actor::runtime::AccountRuntime;
 use crate::clock::Now;
-use crate::ipc::{exit_code_for_stop_error, exit_codes};
+use crate::exit_code::exit_code_for_stop_error;
 use om_domain::{Exchange, Price};
+use om_ipc::exit_codes;
 use om_risk::{FlattenPricing, FlattenTarget, HaltController, HaltReason, StopControlError};
 use serde_json::json;
 use std::collections::BTreeMap;

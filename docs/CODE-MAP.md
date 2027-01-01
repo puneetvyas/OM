@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Design](DESIGN.md) · [Decisions](DECISIONS.md) · [Verification](DEVELOPMENT.md)
 
-The [workspace manifest](../Cargo.toml) lists the libraries built on this branch. The [design document](DESIGN.md) also describes future applications and services. Use the [capability matrix](IMPLEMENTATION-STATUS.md) to check which pieces are available.
+The [workspace manifest](../Cargo.toml) lists the libraries. For a first overview, read [Architecture in ten minutes](ARCHITECTURE.md). The [design document](DESIGN.md) also describes planned parts; [Implementation status](IMPLEMENTATION-STATUS.md) says what exists.
 
 ## Crate boundaries
 
@@ -10,12 +10,14 @@ Each arrow points from a crate to a direct workspace dependency. Follow the crat
 
 ```mermaid
 flowchart LR
-    TT[tt] --> C[om-core]
+    TT[tt] --> I[om-ipc]
+    TT --> MH[om-market-history]
     TT --> D[om-domain]
+    C[om-core] --> I
     C --> R[om-risk]
     C --> B[om-broker]
     C --> S[om-storage]
-    C --> MH[om-market-history]
+    C --> MH
     C -. optional .-> MHD[om-market-history-duckdb]
     C --> D
     MHD --> MH
@@ -26,6 +28,8 @@ flowchart LR
     B --> S
     B --> D
     S --> D
+    I --> MH
+    I --> D
     MH --> D
 ```
 
@@ -35,10 +39,11 @@ flowchart LR
 | [om-storage](../crates/om-storage/src/lib.rs) | Transactional persistence and audit integrity | [Ledger core](../crates/om-storage/src/ledger/mod.rs), [orders](../crates/om-storage/src/ledger/orders.rs), [fills](../crates/om-storage/src/ledger/fills.rs), [state blobs](../crates/om-storage/src/ledger/state_blobs.rs), [schema migrations](../crates/om-storage/src/migrations.rs), [audit chain](../crates/om-storage/src/audit.rs), [Keychain](../crates/om-storage/src/keychain.rs) |
 | [om-market-history](../crates/om-market-history/src/lib.rs) | Analytical market-history storage contract (`ADR-23`) | [Store contract](../crates/om-market-history/src/store.rs), [in-memory adapter](../crates/om-market-history/src/memory.rs), [contract tests](../crates/om-market-history/src/contract_tests.rs) |
 | [om-market-history-duckdb](../crates/om-market-history-duckdb/src/lib.rs) | Optional durable DuckDB + partitioned ZSTD Parquet adapter (`ADR-23`, excluded from default dev builds) | [DuckDB store](../crates/om-market-history-duckdb/src/lib.rs), [contract & Parquet tests](../crates/om-market-history-duckdb/tests/contract.rs) |
-| [om-broker](../crates/om-broker/src/lib.rs) | Broker contracts, data and session checks | [Adapter contract](../crates/om-broker/src/adapter.rs), [Kite Connect](../crates/om-broker/src/kite_connect.rs), [Kite CLI](../crates/om-broker/src/kite_cli.rs), [sessions](../crates/om-broker/src/session.rs) |
+| [om-broker](../crates/om-broker/src/lib.rs) | Broker contracts, data and session checks | [Adapter contract](../crates/om-broker/src/adapter.rs), [Kite Connect](../crates/om-broker/src/kite_connect.rs), [Kite CLI](../crates/om-broker/src/kite_cli.rs), [Kite's rows and status words](../crates/om-broker/src/kite_rows.rs), [feed decoder](../crates/om-broker/src/kite_ws.rs), [sessions](../crates/om-broker/src/session.rs) |
 | [om-risk](../crates/om-risk/src/lib.rs) | Risk policy, order execution, emergency controls and simulation | [Gate](../crates/om-risk/src/gate/), [executor](../crates/om-risk/src/execution/), [controls](../crates/om-risk/src/controls/), [Paper](../crates/om-risk/src/paper/) |
-| [om-core](../crates/om-core/src/lib.rs) | The running service: one thread per account, reconciliation, live prices, local socket | [Account thread](../crates/om-core/src/actor/mod.rs), [reconciler](../crates/om-core/src/reconciler/mod.rs), [market data](../crates/om-core/src/market_data/mod.rs), [IPC contract](../crates/om-core/src/ipc.rs), [server](../crates/om-core/src/server.rs), [history sink](../crates/om-core/src/history_sink.rs), [daemon assembly](../crates/om-core/src/daemon/mod.rs) |
-| [tt](../crates/tt/src/lib.rs) | Thin companion CLI binary (`CLI-1..8`, preview-first, Paper-by-default, `--json`, exit codes `0..7`) | [CLI router & renderer](../crates/tt/src/lib.rs), [CLI tests](../crates/tt/tests/phase_1d_cli.rs) |
+| [om-core](../crates/om-core/src/lib.rs) | The running service: one thread per account, reconciliation, live prices, local socket | [Account thread](../crates/om-core/src/actor/mod.rs), [reconciler](../crates/om-core/src/reconciler/mod.rs), [market data](../crates/om-core/src/market_data/mod.rs), [server](../crates/om-core/src/server.rs), [history sink](../crates/om-core/src/history_sink.rs), [daemon assembly](../crates/om-core/src/daemon/mod.rs) |
+| [om-ipc](../crates/om-ipc/src/lib.rs) | Messages between the service and its clients, and where the socket is (`ADR-28`) | [Messages](../crates/om-ipc/src/lib.rs), [folders and socket](../crates/om-ipc/src/location.rs) |
+| [tt](../crates/tt/src/lib.rs) | Thin companion CLI binary (`CLI-1..8`, preview-first, Paper-by-default, `--json`, exit codes `0..7`) | [arguments](../crates/tt/src/args.rs), [commands](../crates/tt/src/commands.rs), [output](../crates/tt/src/render.rs), [CLI tests](../crates/tt/tests/cli.rs) |
 
 ## Inside om-core
 
@@ -89,15 +94,15 @@ The service recovers the account at startup. For each placement, [order commands
 | Change | Start with | Verify alongside |
 | --- | --- | --- |
 | Add an order state | [State transitions](../crates/om-domain/src/order.rs) | [Ledger orders](../crates/om-storage/src/ledger/orders.rs) and [schema](../crates/om-storage/src/migrations.rs) |
-| Change broker behaviour | [Adapter contract](../crates/om-broker/src/adapter.rs) | [Broker contract tests](../crates/om-broker/tests/phase_1b_review.rs) and [external references](../README.md#nse-and-kite-resources) |
-| Change a session or holiday | [Calendar](../config/holidays.toml) and [pre-market logic](../crates/om-broker/src/premarket.rs) | [Pre-market contract](PREMARKET-CHECKS.md) |
+| Change broker behaviour | [Adapter contract](../crates/om-broker/src/adapter.rs) | [Broker contract tests](../crates/om-broker/tests/broker/main.rs) and [external references](THIRD-PARTY.md#reference) |
+| Change a session or holiday | [Calendar](../config/holidays.toml) and [pre-market logic](../crates/om-broker/src/premarket.rs) or [market hours](../crates/om-broker/src/market_hours.rs) | [Pre-market contract](PREMARKET-CHECKS.md) |
 | Add a risk rule | [Configuration](../crates/om-domain/src/config.rs), [defaults](../config/defaults.toml) and [rules](../crates/om-risk/src/gate/rules.rs) | Admission, queued rechecks and restart under changed policy |
 | Modify an order attribute | [Modification terms](../crates/om-risk/src/execution/modification.rs) and [mutations](../crates/om-risk/src/execution/mutations.rs) | Saved terms, adapter request and reconciliation after a lost reply |
 | Change emergency behaviour | [Halt](../crates/om-risk/src/controls/halt.rs) and [Flatten](../crates/om-risk/src/controls/flatten.rs) | Queued exits, partial fills and restarts in the [recovery matrix](RECOVERY-MATRIX.md) |
-| Change placement fields | [IPC parameters](../crates/om-core/src/ipc.rs) and [replay equality](../crates/om-core/src/actor/commands/replay.rs) | [Original, modified and conflicting requests](../crates/om-core/tests/regressions/identity.rs) |
-| Add a client command | [IPC contract](../crates/om-core/src/ipc.rs) and [commands](../crates/om-core/src/actor/commands/mod.rs) | `may_change_orders`, which decides exit 7, and the [CLI](../crates/tt/src/lib.rs) |
+| Change placement fields | [IPC parameters](../crates/om-ipc/src/lib.rs) and [replay equality](../crates/om-core/src/actor/commands/replay.rs) | [Original, modified and conflicting requests](../crates/om-core/tests/account_behaviour/identity.rs) |
+| Add a client command | [IPC contract](../crates/om-ipc/src/lib.rs) and [commands](../crates/om-core/src/actor/commands/mod.rs) | `may_change_orders`, which decides exit 7, and the [CLI](../crates/tt/src/commands.rs) |
 | Add a broker | [Adapter contract](../crates/om-broker/src/adapter.rs), then [daemon assembly](../crates/om-core/src/daemon/mod.rs) | Nothing in `actor` or `reconciler` should need to change |
-| Change reconciliation | [Cycle](../crates/om-core/src/reconciler/cycle.rs) or [merge](../crates/om-core/src/reconciler/merge.rs) | [Recovery matrix](RECOVERY-MATRIX.md) and [Round 2 tests](../crates/om-core/tests/phase_1d_review_r2.rs) |
+| Change reconciliation | [Cycle](../crates/om-core/src/reconciler/cycle.rs) or [merge](../crates/om-core/src/reconciler/merge.rs) | [Recovery matrix](RECOVERY-MATRIX.md) and [account tests](../crates/om-core/tests/account_behaviour.rs) |
 | Add repeated work to an account | [Schedule](../crates/om-core/src/actor/schedule.rs) and [runtime](../crates/om-core/src/actor/runtime.rs) | Give it its own timer, back off on failure, and give way to a waiting Halt |
 | Add a contract size | [Contracts](../crates/om-core/src/market_data/contracts.rs) | P&L, margin and risk tests for that contract |
 | Change candles or stored ticks | [Candles](../crates/om-core/src/market_data/candles.rs) | `is_complete` for every kind of gap |
@@ -106,8 +111,13 @@ The service recovers the account at startup. For each placement, [order commands
 
 ## Keeping the map current
 
-[Visual blueprint guide](../README.md#visual-blueprint) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Offline HTML](design-visual.html)
+[Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Offline HTML](design-visual.html)
 
-After changing the requirements or decision records, run `python3 scripts/blueprint_index.py` from the root. Run `python3 scripts/blueprint_index.py --check` to detect stale embedded records. The [generator](../scripts/blueprint_index.py) owns only the marked reference block. Update the diagrams, scenario explanations and links separately when behaviour changes.
+After changing the requirements, the decisions or a requirement ID in the code, run these from the root. CI runs each with `--check`.
 
-When a feature lands, update its [status](IMPLEMENTATION-STATUS.md), relevant contract and regression tests together. Record architectural choices in [decisions](DECISIONS.md). For a milestone, check the README links on the target branch, compare the arrows above with the crate manifests and run the [verification checklist](DEVELOPMENT.md). Keep measured timings and test counts in dated [review records](reviews/) so the landing page stays useful between releases.
+- `python3 scripts/blueprint_index.py` rewrites the table in the blueprint, and nothing else in it. A new decision names its phase in its title, such as `(Phase 1D)`.
+- `python3 scripts/traceability.py` rewrites [TRACEABILITY.md](TRACEABILITY.md).
+
+Update the blueprint's diagrams and explanations by hand when behaviour changes.
+
+When a feature lands, update its [status](IMPLEMENTATION-STATUS.md), relevant contract and regression tests together. Record architectural choices in [decisions](DECISIONS.md). For a milestone, compare the arrows above with the crate manifests and run the [checks](DEVELOPMENT.md). Progress is stated only in [Implementation status](IMPLEMENTATION-STATUS.md), and measured figures only in dated [review records](history/README.md) and the blueprint's current-phase cards.

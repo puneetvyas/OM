@@ -14,7 +14,7 @@ fn main() {
             if is_help_or_version {
                 std::process::exit(0);
             } else {
-                std::process::exit(i32::from(om_core::exit_codes::INVALID_INPUT));
+                std::process::exit(i32::from(om_ipc::exit_codes::INVALID_INPUT));
             }
         }
     };

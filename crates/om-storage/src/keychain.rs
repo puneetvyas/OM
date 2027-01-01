@@ -3,7 +3,7 @@ use std::fmt;
 use std::sync::RwLock;
 use thiserror::Error;
 
-pub const DEFAULT_KEYCHAIN_SERVICE: &str = "com.puneetvyas.om";
+pub const DEFAULT_KEYCHAIN_SERVICE: &str = "com.om.terminal";
 
 /// Redacted secret wrapper so API keys & access tokens can NEVER appear in logs or CLI output (SEC-1, CLI-7).
 #[derive(Clone, PartialEq, Eq)]
@@ -74,6 +74,11 @@ impl Default for MacOsKeychainStore {
     }
 }
 
+/// Calls to Apple's Security framework.
+///
+/// Every object returned by a `Create` or `Copy` function is owned by a [`CfGuard`], which
+/// releases it once. Dictionaries retain what is put into them (`kCFType…CallBacks`), and the
+/// guards of keys and values outlive each call that uses them.
 #[cfg(target_os = "macos")]
 mod macos_ffi {
     use super::{KeychainError, SecretString};
@@ -146,12 +151,14 @@ mod macos_ffi {
     impl Drop for CfGuard {
         fn drop(&mut self) {
             if !self.0.is_null() {
+                // SAFETY: the pointer is a non-null object this guard owns and releases only here.
                 unsafe { CFRelease(self.0) };
             }
         }
     }
 
     fn cf_str(s: &str) -> Result<CfGuard, KeychainError> {
+        // SAFETY: the pointer and length describe `s`, which is valid UTF-8 and is copied.
         let ptr = unsafe {
             CFStringCreateWithBytes(
                 ptr::null(),
@@ -170,6 +177,7 @@ mod macos_ffi {
     }
 
     fn cf_data(bytes: &[u8]) -> Result<CfGuard, KeychainError> {
+        // SAFETY: the pointer and length describe `bytes`, which is copied.
         let ptr = unsafe { CFDataCreate(ptr::null(), bytes.as_ptr(), bytes.len() as isize) };
         if ptr.is_null() {
             return Err(KeychainError::Backend("CFDataCreate returned null".into()));
@@ -178,6 +186,7 @@ mod macos_ffi {
     }
 
     fn new_dict(cap: isize) -> Result<(CFMutableDictionaryRef, CfGuard), KeychainError> {
+        // SAFETY: the callbacks are constants exported by CoreFoundation.
         let d = unsafe {
             CFDictionaryCreateMutable(
                 ptr::null(),
@@ -204,6 +213,7 @@ mod macos_ffi {
         let cf_val = cf_data(secret.expose_secret().as_bytes())?;
 
         let (add_dict, _add_guard) = new_dict(4)?;
+        // SAFETY: the dictionary and all keys and values are live objects held by guards or the system.
         unsafe {
             CFDictionarySetValue(add_dict, kSecClass, kSecClassGenericPassword);
             CFDictionarySetValue(add_dict, kSecAttrService, cf_svc.0);
@@ -211,6 +221,7 @@ mod macos_ffi {
             CFDictionarySetValue(add_dict, kSecValueData, cf_val.0);
         }
 
+        // SAFETY: `add_dict` is a live dictionary, and a null result pointer means "no result wanted".
         let status = unsafe { SecItemAdd(add_dict as CFDictionaryRef, ptr::null_mut()) };
         if status == ERR_SEC_SUCCESS {
             return Ok(());
@@ -218,12 +229,14 @@ mod macos_ffi {
         if status == ERR_SEC_DUPLICATE_ITEM {
             let (query, _q_guard) = new_dict(3)?;
             let (update, _u_guard) = new_dict(1)?;
+            // SAFETY: the dictionary and all keys and values are live objects held by guards or the system.
             unsafe {
                 CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
                 CFDictionarySetValue(query, kSecAttrService, cf_svc.0);
                 CFDictionarySetValue(query, kSecAttrAccount, cf_acc.0);
                 CFDictionarySetValue(update, kSecValueData, cf_val.0);
             }
+            // SAFETY: both dictionaries are live for the whole call.
             let upd_status =
                 unsafe { SecItemUpdate(query as CFDictionaryRef, update as CFDictionaryRef) };
             if upd_status == ERR_SEC_SUCCESS {
@@ -247,6 +260,7 @@ mod macos_ffi {
         let cf_svc = cf_str(service)?;
         let cf_acc = cf_str(account)?;
         let (query, _q_guard) = new_dict(5)?;
+        // SAFETY: the dictionary and all keys and values are live objects held by guards or the system.
         unsafe {
             CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
             CFDictionarySetValue(query, kSecAttrService, cf_svc.0);
@@ -256,6 +270,7 @@ mod macos_ffi {
         }
 
         let mut result: CFTypeRef = ptr::null();
+        // SAFETY: `query` is live and `result` is a valid place to write one pointer.
         let status = unsafe { SecItemCopyMatching(query as CFDictionaryRef, &mut result) };
         if status == ERR_SEC_ITEM_NOT_FOUND {
             return Err(KeychainError::NotFound(account.to_string()));
@@ -267,14 +282,17 @@ mod macos_ffi {
             });
         }
         let _res_guard = CfGuard(result);
+        // SAFETY: success with `kSecReturnData` means `result` is a live CFData, held by `_res_guard`.
         let len = unsafe { CFDataGetLength(result as CFDataRef) };
         if len < 0 {
             return Err(KeychainError::Backend("negative CFData length".into()));
         }
+        // SAFETY: as above.
         let ptr = unsafe { CFDataGetBytePtr(result as CFDataRef) };
         let slice = if len == 0 {
             &[]
         } else {
+            // SAFETY: CoreFoundation guarantees `len` readable bytes at `ptr` while `_res_guard` lives.
             unsafe { std::slice::from_raw_parts(ptr, len as usize) }
         };
         let utf8 = String::from_utf8(slice.to_vec())
@@ -286,11 +304,13 @@ mod macos_ffi {
         let cf_svc = cf_str(service)?;
         let cf_acc = cf_str(account)?;
         let (query, _q_guard) = new_dict(3)?;
+        // SAFETY: the dictionary and all keys and values are live objects held by guards or the system.
         unsafe {
             CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
             CFDictionarySetValue(query, kSecAttrService, cf_svc.0);
             CFDictionarySetValue(query, kSecAttrAccount, cf_acc.0);
         }
+        // SAFETY: `query` is a live dictionary.
         let status = unsafe { SecItemDelete(query as CFDictionaryRef) };
         if status == ERR_SEC_ITEM_NOT_FOUND {
             return Err(KeychainError::NotFound(account.to_string()));
@@ -413,7 +433,7 @@ mod tests {
     #[test]
     #[ignore = "requires unlocked macOS Login Keychain outside sandbox"]
     fn macos_native_keychain_round_trip_with_special_chars() {
-        let service = format!("com.puneetvyas.om.test.{}", uuid::Uuid::now_v7());
+        let service = format!("com.om.terminal.test.{}", uuid::Uuid::now_v7());
         let store = MacOsKeychainStore::new(service);
         let key = "kite_token_test";
         let tricky = SecretString::new("tok\"with\\slashes\nand-newlines");

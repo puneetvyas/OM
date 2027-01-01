@@ -1,6 +1,6 @@
 //! Permanent regressions for `docs/EXECUTION-INVARIANTS.md` and `docs/RECOVERY-MATRIX.md`.
 //!
-//! Each test names the review finding it reproduces (`p` for Round 3, `r4` for Round 4). Restart tests build a new executor over the
+//! Restart tests build a new executor over the
 //! same ledger, so nothing can depend on memory that a real restart would lose.
 
 mod common;
@@ -13,7 +13,7 @@ use om_broker::{
     PlaceOrderAck, PlaceOrderRequest, PositionEntry, PositionsFetchResult, SessionInfo,
 };
 use om_domain::{
-    BrokerOrderSnapshot, ClientTag, Exchange, KiteBrokerStatus, MarketProtection, OmConfig, Order,
+    BrokerOrderSnapshot, BrokerOrderStatus, ClientTag, Exchange, MarketProtection, OmConfig, Order,
     OrderEvent, OrderRole, OrderSource, OrderState, OrderType, Product, Side, TradingMode,
     Validity,
 };
@@ -149,11 +149,11 @@ impl BrokerAdapter for SlowBroker {
 }
 
 // ---------------------------------------------------------------------------------------------
-// P0-1: what was approved is what is sent
+// What was approved is what is sent
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn p0_1_order_changed_in_the_ledger_after_approval_is_never_sent() {
+fn order_changed_in_the_ledger_after_approval_is_never_sent() {
     let (cfg, mono) = (default_config(), Instant::now());
     let mut ledger = open_test_ledger_with_account("ACC1");
     let paper = new_paper();
@@ -191,11 +191,11 @@ fn p0_1_order_changed_in_the_ledger_after_approval_is_never_sent() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// P0-4: a later failure never hides an earlier result
+// A later failure never hides an earlier result
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn p0_4_storage_failure_keeps_earlier_events_and_the_unsent_order() {
+fn storage_failure_keeps_earlier_events_and_the_unsent_order() {
     let (cfg, mono) = (default_config(), Instant::now());
     let mut ledger = open_test_ledger_with_account("ACC1");
     let paper = new_paper();
@@ -225,11 +225,11 @@ fn p0_4_storage_failure_keeps_earlier_events_and_the_unsent_order() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// P0-6: limits and time are checked again for every order
+// Limits and time are checked again for every order
 // ---------------------------------------------------------------------------------------------
 
 #[test]
-fn p0_6_limit_tightened_after_approval_blocks_the_queued_order() {
+fn limit_tightened_after_approval_blocks_the_queued_order() {
     let (mut cfg, mono) = (default_config(), Instant::now());
     let mut ledger = open_test_ledger_with_account("ACC1");
     let paper = new_paper();
@@ -252,7 +252,7 @@ fn p0_6_limit_tightened_after_approval_blocks_the_queued_order() {
 }
 
 #[test]
-fn p0_6_confirmed_duplicate_does_not_block_the_order_it_duplicates() {
+fn confirmed_duplicate_does_not_block_the_order_it_duplicates() {
     let (cfg, mono) = (default_config(), Instant::now());
     let mut ledger = open_test_ledger_with_account("ACC1");
     let paper = new_paper();
@@ -309,7 +309,7 @@ fn p0_6_confirmed_duplicate_does_not_block_the_order_it_duplicates() {
 }
 
 #[test]
-fn p0_6_slow_broker_call_ages_the_orders_queued_behind_it() {
+fn slow_broker_call_ages_the_orders_queued_behind_it() {
     let (mut cfg, mono) = (default_config(), Instant::now());
     cfg.risk.queue_ttl_secs = 1;
     let mut ledger = open_test_ledger_with_account("ACC1");
@@ -340,7 +340,7 @@ fn p0_6_slow_broker_call_ages_the_orders_queued_behind_it() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// P0-5 and P1-1: modify and cancel
+// Modify and cancel
 // ---------------------------------------------------------------------------------------------
 
 struct LiveOrderFixture {
@@ -441,7 +441,7 @@ impl LiveOrderFixture {
 }
 
 #[test]
-fn p0_5_lost_modify_reply_keeps_reservation_until_the_broker_shows_the_new_terms() {
+fn lost_modify_reply_keeps_reservation_until_the_broker_shows_the_new_terms() {
     let mut fx = LiveOrderFixture::new();
     let id = fx.live_order();
     fx.paper
@@ -462,7 +462,7 @@ fn p0_5_lost_modify_reply_keeps_reservation_until_the_broker_shows_the_new_terms
 }
 
 #[test]
-fn p0_5_modify_that_never_arrived_is_released_only_after_the_settle_window() {
+fn modify_that_never_arrived_is_released_only_after_the_settle_window() {
     let mut fx = LiveOrderFixture::new();
     let id = fx.live_order();
     fx.paper
@@ -478,14 +478,14 @@ fn p0_5_modify_that_never_arrived_is_released_only_after_the_settle_window() {
 }
 
 #[test]
-fn p0_5_modify_in_transit_at_the_broker_stays_pending() {
+fn modify_in_transit_at_the_broker_stays_pending() {
     let mut fx = LiveOrderFixture::new();
     let id = fx.live_order();
     fx.paper
         .inject_modify_fault(PaperFault::AmbiguousLostInTransit("timeout".into()));
     fx.replace(id);
     let mut snapshot = broker_book(&fx.paper).remove(0);
-    snapshot.status = KiteBrokerStatus::ModifyPending;
+    snapshot.status = BrokerOrderStatus::ModifyPending;
     let mut exec = new_executor(&fx.paper, &fx.cfg);
     recover_on_start(&mut exec, &mut fx.ledger, &fx.cfg);
     let result = exec
@@ -500,7 +500,7 @@ fn p0_5_modify_in_transit_at_the_broker_stays_pending() {
 }
 
 #[test]
-fn p0_5_clear_rejection_restores_the_old_terms_at_once() {
+fn clear_rejection_restores_the_old_terms_at_once() {
     let mut fx = LiveOrderFixture::new();
     let id = fx.live_order();
     fx.paper.inject_modify_fault(PaperFault::Reject {
@@ -513,7 +513,7 @@ fn p0_5_clear_rejection_restores_the_old_terms_at_once() {
 }
 
 #[test]
-fn p0_5_accepted_modify_that_cannot_be_saved_is_reported_and_recoverable() {
+fn accepted_modify_that_cannot_be_saved_is_reported_and_recoverable() {
     let mut fx = LiveOrderFixture::new();
     let id = fx.live_order();
     fx.ledger
@@ -538,7 +538,7 @@ fn p0_5_accepted_modify_that_cannot_be_saved_is_reported_and_recoverable() {
 }
 
 #[test]
-fn p1_1_modify_waits_for_capacity_but_cancel_does_not() {
+fn modify_waits_for_capacity_but_cancel_does_not() {
     let mut fx = LiveOrderFixture::new();
     fx.cfg.risk.internal_max_orders_per_sec = 1;
     let id = fx.live_order();
@@ -620,7 +620,7 @@ fn cancelling_an_unsent_order_withdraws_it() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// P0-2: restart recovery
+// Restart recovery
 // ---------------------------------------------------------------------------------------------
 
 struct FlattenFixture {
@@ -739,7 +739,7 @@ fn detach_paper(fx: &mut FlattenFixture) -> PaperBrokerAdapter {
 }
 
 #[test]
-fn p0_2_restart_within_the_deadline_resumes_every_queued_close_once() {
+fn restart_within_the_deadline_resumes_every_queued_close_once() {
     let mut fx = FlattenFixture::new();
     let mut ids = fx.queue_closes_then_crash(&MARKET);
     let paper = detach_paper(&mut fx);
@@ -784,7 +784,7 @@ fn p0_2_restart_within_the_deadline_resumes_every_queued_close_once() {
 }
 
 #[test]
-fn p0_2_restart_after_the_deadline_closes_old_orders_and_reopens_the_legs() {
+fn restart_after_the_deadline_closes_old_orders_and_reopens_the_legs() {
     for after_ms in [6_000, -1_000] {
         let mut fx = FlattenFixture::new();
         let ids = fx.queue_closes_then_crash(&MARKET);
@@ -808,7 +808,7 @@ fn p0_2_restart_after_the_deadline_closes_old_orders_and_reopens_the_legs() {
 }
 
 #[test]
-fn p0_2_session_used_without_recovery_sends_nothing_and_repairs_itself() {
+fn session_used_without_recovery_sends_nothing_and_repairs_itself() {
     let mut fx = FlattenFixture::new();
     let old = fx.queue_closes_then_crash(&MARKET);
     let paper = detach_paper(&mut fx);
@@ -851,7 +851,7 @@ fn p0_2_session_used_without_recovery_sends_nothing_and_repairs_itself() {
 }
 
 #[test]
-fn p0_2_crash_around_the_broker_call_is_reconciled_and_never_resent() {
+fn crash_around_the_broker_call_is_reconciled_and_never_resent() {
     let mut fx = FlattenFixture::new();
     let ids = fx.queue_closes_then_crash(&MARKET);
     let paper = detach_paper(&mut fx);
@@ -897,7 +897,7 @@ fn p0_2_crash_around_the_broker_call_is_reconciled_and_never_resent() {
 }
 
 #[test]
-fn p0_2_intent_saved_but_never_admitted_returns_to_ready() {
+fn intent_saved_but_never_admitted_returns_to_ready() {
     let mut fx = FlattenFixture::new();
     fx.queue_closes_then_crash(&MARKET);
     let paper = detach_paper(&mut fx);
@@ -918,7 +918,7 @@ fn p0_2_intent_saved_but_never_admitted_returns_to_ready() {
 }
 
 #[test]
-fn p0_2_recovery_applies_current_limits_and_reports_live_orders() {
+fn recovery_applies_current_limits_and_reports_live_orders() {
     let (mut cfg, mono) = (default_config(), Instant::now());
     let mut ledger = open_test_ledger_with_account("ACC1");
     let paper = new_paper();
@@ -954,7 +954,7 @@ fn p0_2_recovery_applies_current_limits_and_reports_live_orders() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// P0-3: Completed means nothing can still execute
+// Completed means nothing can still execute
 // ---------------------------------------------------------------------------------------------
 
 fn flatten_one(
@@ -999,7 +999,7 @@ fn resting_close() -> FlattenPricing {
 }
 
 #[test]
-fn p0_3_queued_close_is_withdrawn_before_a_flat_session_completes() {
+fn queued_close_is_withdrawn_before_a_flat_session_completes() {
     let mut fx = FlattenFixture::new();
     let paper = detach_paper(&mut fx);
     let mut exec = new_executor(&paper, &fx.cfg);
@@ -1027,7 +1027,7 @@ fn p0_3_queued_close_is_withdrawn_before_a_flat_session_completes() {
 }
 
 #[test]
-fn p0_3_live_close_is_cancelled_and_confirmed_before_completion() {
+fn live_close_is_cancelled_and_confirmed_before_completion() {
     let mut fx = FlattenFixture::new();
     let paper = detach_paper(&mut fx);
     let mut exec = new_executor(&paper, &fx.cfg);
@@ -1070,7 +1070,7 @@ fn p0_3_live_close_is_cancelled_and_confirmed_before_completion() {
 }
 
 #[test]
-fn p0_3_unknown_close_keeps_a_flat_session_active() {
+fn unknown_close_keeps_a_flat_session_active() {
     let mut fx = FlattenFixture::new();
     let paper = detach_paper(&mut fx);
     let mut exec = new_executor(&paper, &fx.cfg);
@@ -1099,7 +1099,7 @@ fn p0_3_unknown_close_keeps_a_flat_session_active() {
 }
 
 #[test]
-fn p0_3_another_open_order_on_the_leg_blocks_completion() {
+fn another_open_order_on_the_leg_blocks_completion() {
     let mut fx = FlattenFixture::new();
     let paper = detach_paper(&mut fx);
     let mut exec = new_executor(&paper, &fx.cfg);
@@ -1140,7 +1140,7 @@ fn p0_3_another_open_order_on_the_leg_blocks_completion() {
 }
 
 #[test]
-fn p0_3_part_filled_close_reopens_the_leg_only_when_positions_agree() {
+fn part_filled_close_reopens_the_leg_only_when_positions_agree() {
     let mut fx = FlattenFixture::new();
     let paper = detach_paper(&mut fx);
     let mut exec = new_executor(&paper, &fx.cfg);
@@ -1183,7 +1183,7 @@ fn p0_3_part_filled_close_reopens_the_leg_only_when_positions_agree() {
 }
 
 #[test]
-fn p0_3_session_refuses_an_executor_for_another_account() {
+fn session_refuses_an_executor_for_another_account() {
     let mut fx = FlattenFixture::new();
     let paper = detach_paper(&mut fx);
     let mut exec = new_executor(&paper, &fx.cfg);
@@ -1202,7 +1202,7 @@ fn p0_3_session_refuses_an_executor_for_another_account() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Round 4: original constraints, time spent checking, recovery gate, Halt order source
+// Original constraints, time spent checking, recovery gate, Halt order source
 // ---------------------------------------------------------------------------------------------
 
 /// Delays every portfolio read, as a slow position service would.
@@ -1273,7 +1273,7 @@ fn queue_mis_exit(
 }
 
 #[test]
-fn r4_exit_recovered_after_the_position_closed_never_becomes_an_entry() {
+fn exit_recovered_after_the_position_closed_never_becomes_an_entry() {
     let (cfg, mono) = (default_config(), Instant::now());
     let paper = new_paper();
     // The same restart with the position still open must requeue the exit.
@@ -1315,7 +1315,7 @@ fn r4_exit_recovered_after_the_position_closed_never_becomes_an_entry() {
 }
 
 #[test]
-fn r4_longer_ttl_never_revives_an_order_even_after_several_restarts() {
+fn longer_ttl_never_revives_an_order_even_after_several_restarts() {
     let (mut cfg, mono) = (default_config(), Instant::now());
     cfg.risk.queue_ttl_secs = 2;
     let mut ledger = open_test_ledger_with_account("ACC1");
@@ -1345,7 +1345,7 @@ fn r4_longer_ttl_never_revives_an_order_even_after_several_restarts() {
 }
 
 #[test]
-fn r4_time_spent_checking_counts_towards_every_deadline() {
+fn time_spent_checking_counts_towards_every_deadline() {
     let (mut cfg, mono) = (default_config(), Instant::now());
     cfg.risk.queue_ttl_secs = 1;
     // One order: its own check is too slow. Two: the first is refused and ages the second.
@@ -1378,7 +1378,7 @@ fn r4_time_spent_checking_counts_towards_every_deadline() {
 }
 
 #[test]
-fn r4_confirmed_draft_is_not_a_duplicate_of_itself() {
+fn confirmed_draft_is_not_a_duplicate_of_itself() {
     let (cfg, mono) = (default_config(), Instant::now());
     let mut ledger = open_test_ledger_with_account("ACC1");
     let paper = new_paper();
@@ -1409,7 +1409,7 @@ fn r4_confirmed_draft_is_not_a_duplicate_of_itself() {
 }
 
 #[test]
-fn r4_unrecovered_executor_takes_no_orders_but_can_still_cancel_and_halt() {
+fn unrecovered_executor_takes_no_orders_but_can_still_cancel_and_halt() {
     let mut fx = LiveOrderFixture::new();
     let (first, second) = (fx.live_order(), fx.live_order());
     let mut exec = new_executor(&fx.paper, &fx.cfg);
@@ -1445,7 +1445,7 @@ fn r4_unrecovered_executor_takes_no_orders_but_can_still_cancel_and_halt() {
 /// Startup recovery fails after orders are recovered: once while Flatten sessions are loaded, once
 /// while a changed session is saved.
 #[test]
-fn r5_failed_account_recovery_leaves_the_executor_unready_until_a_retry_succeeds() {
+fn failed_account_recovery_leaves_the_executor_unready_until_a_retry_succeeds() {
     let loading = (
         "ALTER TABLE flatten_sessions RENAME TO flatten_hidden;",
         "ALTER TABLE flatten_hidden RENAME TO flatten_sessions;",
@@ -1568,7 +1568,7 @@ fn halt(
 }
 
 #[test]
-fn r4_halt_finds_orders_the_caller_did_not_list_and_empties_the_queue() {
+fn halt_finds_orders_the_caller_did_not_list_and_empties_the_queue() {
     let mut fx = LiveOrderFixture::new();
     let live = fx.live_order();
     let mut exec = new_executor(&fx.paper, &fx.cfg);
@@ -1596,7 +1596,7 @@ fn r4_halt_finds_orders_the_caller_did_not_list_and_empties_the_queue() {
 }
 
 #[test]
-fn r4_halt_uses_last_known_orders_only_where_the_ledger_cannot_answer() {
+fn halt_uses_last_known_orders_only_where_the_ledger_cannot_answer() {
     // The broker accepted the order but the acknowledgement could not be saved.
     let mut fx = LiveOrderFixture::new();
     let mut exec = new_executor(&fx.paper, &fx.cfg);
@@ -1659,7 +1659,7 @@ fn r4_halt_uses_last_known_orders_only_where_the_ledger_cannot_answer() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// P1-2 and P1-3: Paper Engine persistence
+// Paper Engine persistence
 // ---------------------------------------------------------------------------------------------
 
 static DIR_COUNTER: Mutex<u32> = Mutex::new(0);
@@ -1692,7 +1692,7 @@ fn limit_buy(limit: &str) -> PlaceOrderRequest {
 }
 
 #[test]
-fn p1_2_failed_save_is_visible_and_pauses_new_orders_until_fixed() {
+fn failed_save_is_visible_and_pauses_new_orders_until_fixed() {
     let dir = temp_dir();
     let paper = new_paper()
         .with_auto_save_path(dir.join("paper.json"))
@@ -1728,13 +1728,13 @@ fn p1_2_failed_save_is_visible_and_pauses_new_orders_until_fixed() {
 }
 
 #[test]
-fn p1_2_unwritable_save_path_fails_at_startup() {
+fn unwritable_save_path_fails_at_startup() {
     let missing = temp_dir().join("missing").join("paper.json");
     assert!(new_paper().with_auto_save_path(missing).is_err());
 }
 
 #[test]
-fn p1_3_save_from_another_account_mode_schema_or_format_is_refused() {
+fn save_from_another_account_mode_schema_or_format_is_refused() {
     let dir = temp_dir();
     let path = dir.join("paper.json");
     new_paper().with_auto_save_path(&path).unwrap();
@@ -1783,7 +1783,7 @@ fn p1_3_save_from_another_account_mode_schema_or_format_is_refused() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Phase 1D Round 2 (`docs/reviews/phase-1d-review.md`)
+// Flatten closes across restarts and blocks
 // ---------------------------------------------------------------------------------------------
 
 /// Submits whatever is ready, `after_secs` into the fixture's day.
@@ -1816,7 +1816,7 @@ fn order_rows(ledger: &Ledger) -> i64 {
 }
 
 #[test]
-fn phase_1d_r2_2_a_close_refused_for_the_same_reason_is_recorded_once() {
+fn a_close_refused_for_the_same_reason_is_recorded_once() {
     let mut fx = FlattenFixture::new();
     let paper = detach_paper(&mut fx);
     let mut exec = new_executor(&paper, &fx.cfg);
@@ -1851,7 +1851,7 @@ fn phase_1d_r2_2_a_close_refused_for_the_same_reason_is_recorded_once() {
 }
 
 #[test]
-fn phase_1d_r2_2_a_restart_keeps_the_limit_price_the_operator_confirmed() {
+fn a_restart_keeps_the_limit_price_the_operator_confirmed() {
     let mut fx = FlattenFixture::new();
     let paper = detach_paper(&mut fx);
     let mut exec = new_executor(&paper, &fx.cfg);
@@ -1863,7 +1863,7 @@ fn phase_1d_r2_2_a_restart_keeps_the_limit_price_the_operator_confirmed() {
 }
 
 #[test]
-fn phase_1d_r2_2_flatten_never_buys_back_delivery_stock_that_was_sold() {
+fn flatten_never_buys_back_delivery_stock_that_was_sold() {
     let fx = FlattenFixture::new();
     let mut row = fx.positions[0].clone();
     assert!(FlattenTarget::AllPositions.would_close(&row));
@@ -1875,7 +1875,7 @@ fn phase_1d_r2_2_flatten_never_buys_back_delivery_stock_that_was_sold() {
 }
 
 #[test]
-fn phase_1d_r2_8_margin_is_estimated_by_the_broker_or_not_at_all() {
+fn margin_is_estimated_by_the_broker_or_not_at_all() {
     let paper = new_paper();
     paper.register_instrument(Exchange::NFO, "NIFTYCE", 1, true, Decimal::new(5, 2));
     let query = |exchange, tradingsymbol, product, side| {

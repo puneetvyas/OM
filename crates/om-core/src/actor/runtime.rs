@@ -197,8 +197,8 @@ impl AccountRuntime<'_> {
 
     pub(super) fn snapshot(&self, now: Now) -> Result<AccountSnapshot, StorageError> {
         AccountSnapshot::build(
-            &self.cfg.account_id,
-            self.cfg.mode,
+            &self.cfg,
+            &self.config_mgr.active().risk,
             &self.ledger,
             &self.view,
             &self.held_unknown_symbols,
@@ -291,7 +291,12 @@ impl AccountRuntime<'_> {
                 }
                 ExecutionEvent::Rejected { order, .. } => {
                     self.known_orders.record(order);
-                    halt = self.reject_tracker.record_rejection().or(halt);
+                    let limit = self
+                        .config_mgr
+                        .active()
+                        .risk
+                        .consecutive_reject_halt_threshold;
+                    halt = self.reject_tracker.record_rejection(limit).or(halt);
                 }
                 ExecutionEvent::RateLimitedNotAccepted { order, .. }
                 | ExecutionEvent::AmbiguousUnknown { order, .. }
@@ -502,7 +507,7 @@ fn build_runtime<'a>(
         flatten_sessions: Vec::new(),
         flatten_error: None,
         known_orders: KnownOrders::default(),
-        reject_tracker: ConsecutiveRejectTracker::new(cfg.consecutive_reject_halt_threshold),
+        reject_tracker: ConsecutiveRejectTracker::default(),
         held_unknown_symbols: Vec::new(),
         accepted_differences: BTreeMap::new(),
         last_reconciliation: ReconciliationReport::default(),

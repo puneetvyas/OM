@@ -8,7 +8,7 @@ use super::state::{PaperState, SymbolKey};
 use super::{PaperExecutionEvent, PaperFillEvent};
 use chrono::{DateTime, Utc};
 use om_broker::{market_hours_status_ist, BrokerTradeSnapshot, MarketHoursStatus};
-use om_domain::{KiteBrokerStatus, Money, OrderType, Price, Side, Validity};
+use om_domain::{BrokerOrderStatus, Money, OrderType, Price, Side, Validity};
 use rust_decimal::Decimal;
 
 pub(super) fn cancel_ioc_unfilled(
@@ -18,7 +18,7 @@ pub(super) fn cancel_ioc_unfilled(
     now_utc: DateTime<Utc>,
 ) {
     st.remove_from_active_indexes(idx);
-    st.orders[idx].status = KiteBrokerStatus::Cancelled;
+    st.orders[idx].status = BrokerOrderStatus::Cancelled;
     st.orders[idx].status_message = Some(reason.to_string());
     let (bid, ctag, fqty) = {
         let ord = &st.orders[idx];
@@ -74,7 +74,7 @@ pub(super) fn expire_due_orders(st: &mut PaperState, now_utc: DateTime<Utc>) -> 
                 } else {
                     format!("{kind} expired unfilled")
                 };
-                st.orders[idx].status = KiteBrokerStatus::Cancelled;
+                st.orders[idx].status = BrokerOrderStatus::Cancelled;
                 st.orders[idx].status_message = Some(reason.clone());
                 let (bid, ctag, fqty) = {
                     let ord = &st.orders[idx];
@@ -135,7 +135,7 @@ pub(super) fn try_match_order_against_book(
             return None;
         }
         st.orders[idx].triggered = true;
-        st.orders[idx].status = KiteBrokerStatus::Open;
+        st.orders[idx].status = BrokerOrderStatus::Open;
     }
 
     let remaining = st.orders[idx].remaining();
@@ -248,17 +248,17 @@ pub(super) fn try_match_order_against_book(
     st.orders[idx].brokerage_charged_so_far += charges.brokerage.as_decimal();
     st.orders[idx].filled_quantity += fill_qty;
     let became_terminal = if st.orders[idx].filled_quantity >= st.orders[idx].quantity {
-        st.orders[idx].status = KiteBrokerStatus::Complete;
+        st.orders[idx].status = BrokerOrderStatus::Complete;
         true
     } else if st.orders[idx].validity == Validity::Ioc {
-        st.orders[idx].status = KiteBrokerStatus::Cancelled;
+        st.orders[idx].status = BrokerOrderStatus::Cancelled;
         st.orders[idx].status_message = Some(format!(
             "IOC partially filled ({}/{}), remainder cancelled",
             st.orders[idx].filled_quantity, st.orders[idx].quantity
         ));
         true
     } else {
-        st.orders[idx].status = KiteBrokerStatus::Open;
+        st.orders[idx].status = BrokerOrderStatus::Open;
         false
     };
     if became_terminal {

@@ -2,7 +2,7 @@
 
 - **Branch:** `phase-1d` (branched cleanly off `main` @ `2e5581e`)
 - **Date:** 2027-01-01
-- **Status:** Implemented (1D-0, 1D-1, 1D-2, 1D-3). Rounds 1–3 fixes applied; not yet merged or tagged
+- **Status:** Implemented (1D-0, 1D-1, 1D-2, 1D-3). Rounds 1–3 fixes applied. Merged into `main` by pull request 1; not signed off or tagged
 - **Related Decisions:** [`ADR-08`](../DECISIONS.md), [`ADR-09`](../DECISIONS.md), [`ADR-10`](../DECISIONS.md), [`ADR-13`](../DECISIONS.md), [`ADR-20`](../DECISIONS.md), [`ADR-23`](../DECISIONS.md)
 - **Feasibility Spike:** [`phase-1d-duckdb-spike.md`](phase-1d-duckdb-spike.md)
 
@@ -147,7 +147,7 @@ Reviewed the Phase 1D working tree over `8b0e1ff`, including the pending Round 2
 
 ### Verification and limits
 
-The [identity regressions](../../crates/om-core/tests/regressions/identity.rs) run in the existing account test target. The history regression runs independently of the socket test. Formatting, strict Clippy, strict Rustdoc, the installed Kite CLI contract, the optional DuckDB feature build and both DuckDB adapter tests passed.
+The [identity regressions](../../crates/om-core/tests/account_behaviour/identity.rs) run in the existing account test target. The history regression runs independently of the socket test. Formatting, strict Clippy, strict Rustdoc, the installed Kite CLI contract, the optional DuckDB feature build and both DuckDB adapter tests passed.
 
 The default suite ran with `OM_REQUIRE_KITE_CLI=1 cargo test --locked --offline --no-fail-fast`. **182 passed, 3 failed, 3 ignored.** The following checks failed at bind with OS error 1 in this environment. Keep them enabled and rerun on a host that permits listeners before sign-off.
 

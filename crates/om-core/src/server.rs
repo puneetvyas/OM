@@ -1,21 +1,21 @@
 //! Async Unix domain socket IPC server (`~/.om/core.sock`, mode `0600`).
 //!
 //! Safety & hardening invariants:
-//! - Exclusive sibling lock + socket-type check + live-owner probe (`P0-3`): never deletes an
+//! - Exclusive sibling lock + socket-type check + live-owner probe: never deletes an
 //!   ordinary file at `OM_SOCKET` and never unlinks a socket owned by a live `om-core` daemon.
-//! - Bounded line reading (`P2`): enforces `MAX_IPC_LINE_BYTES` (1 MiB) *during* read via
+//! - Bounded line reading: enforces `MAX_IPC_LINE_BYTES` (1 MiB) *during* read via
 //!   `AsyncReadExt::take` so unbounded input without newlines can never OOM the daemon.
 //! - Analytical history queries (`HistoryTicks`, `HistoryCandles`) execute on `spawn_blocking`
-//!   so DuckDB queries never stall Tokio async workers (`P2`).
+//!   so DuckDB queries never stall Tokio async workers.
 
 use crate::actor::AccountActorHandle;
 use crate::history_sink::OffPathHistorySink;
-use crate::ipc::{exit_codes, IpcCommand, IpcRequest, IpcResponse, IPC_SCHEMA_VERSION};
 use crate::lock::ExclusiveFileLock;
 use crate::market_data::MarketHub;
 use chrono::{DateTime, Utc};
 use om_broker::{InstrumentSearchQuery, SubscriptionPriority};
 use om_domain::{Exchange, TradingMode};
+use om_ipc::{exit_codes, IpcCommand, IpcRequest, IpcResponse, IPC_SCHEMA_VERSION};
 use om_market_history::{CandleQuery, MarketHistoryError, TickQuery, TimeRange};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -246,7 +246,7 @@ fn time_range(from: DateTime<Utc>, to: DateTime<Utc>) -> Result<TimeRange, Share
 }
 
 /// Running local Unix domain socket IPC server (`0600` owner-only permissions) guarded by an
-/// exclusive sibling lock so two daemons can never steal or overwrite the same socket (`P0-3`).
+/// exclusive sibling lock so two daemons can never steal or overwrite the same socket.
 pub struct IpcServer {
     socket_path: PathBuf,
     _socket_lock: ExclusiveFileLock,
@@ -255,7 +255,7 @@ pub struct IpcServer {
 }
 
 impl IpcServer {
-    /// Binds `socket_path` safely (`P0-3`):
+    /// Binds `socket_path` safely:
     /// 1. Acquires an exclusive non-blocking lock on `<socket_path>.lock`.
     /// 2. Refuses to delete any existing path that is NOT a Unix domain socket (never destroys ordinary files!).
     /// 3. Probes an existing socket with `UnixStream::connect`; refuses if a live daemon responds.
@@ -360,7 +360,7 @@ impl IpcServer {
 }
 
 /// Reads at most `max_bytes + 1` bytes of a single line from `reader` so unbounded input without a
-/// newline can never allocate more than `max_bytes + 1` bytes (`P2`).
+/// newline can never allocate more than `max_bytes + 1` bytes.
 pub async fn read_bounded_line<R: AsyncBufReadExt + Unpin>(
     reader: &mut R,
     max_bytes: usize,

@@ -179,7 +179,7 @@ pub struct RiskEvaluationRequest {
     /// `true` for options (`CE`/`PE`) so `RSK-2` applies the 20% options band instead of 3% equity.
     pub is_option: bool,
     /// Unit multiplier per traded quantity (default `1`; e.g., `100` for MCX CRUDEOIL barrels/lot,
-    /// `1000` for CDS USDINR). Applied to `RSK-3` risk-to-stop and notional calculations (#14).
+    /// `1000` for CDS USDINR). Applied to `RSK-3` risk-to-stop and notional calculations.
     #[serde(
         default = "default_contract_multiplier",
         with = "rust_decimal::serde::str"

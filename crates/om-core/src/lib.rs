@@ -2,7 +2,7 @@
 //!
 //! | Module | Responsibility |
 //! | --- | --- |
-//! | `ipc` | Commands, replies and exit codes shared with `tt` |
+//! | `exit_code` | Which `tt` exit code each error becomes |
 //! | `server` | Local socket, and routing of each command |
 //! | `actor` | One thread per account: all trading decisions and ledger writes |
 //! | `reconciler` | Bringing the ledger into line with the broker |
@@ -12,27 +12,22 @@
 //! | `clock` | Reading both clocks together |
 //!
 //! `server` calls `actor`, `actor` calls `reconciler`, and all of them read `market_data`. Nothing
-//! calls back up. `src/main.rs` and `src/daemon/` only assemble these parts.
+//! calls back up. The messages themselves are in the `om-ipc` crate. `src/main.rs` and `src/daemon/` only assemble these parts.
 
 pub mod actor;
 mod clock;
+mod exit_code;
 pub mod history_sink;
-pub mod ipc;
 pub mod lock;
 pub mod market_data;
 pub mod reconciler;
 pub mod server;
 
-pub use actor::{
-    parse_bounded_limit_entries, spawn_account_actor, AccountActorConfig, AccountActorGuard,
-    AccountActorHandle,
+pub use actor::{spawn_account_actor, AccountActorConfig, AccountActorGuard, AccountActorHandle};
+pub use exit_code::{
+    exit_code_for_broker_error, exit_code_for_execution_error, exit_code_for_stop_error,
 };
 pub use history_sink::{HistorySinkHealth, MarketHistoryBackendConfig, OffPathHistorySink};
-pub use ipc::{
-    exit_code_for_broker_error, exit_code_for_execution_error, exit_code_for_stop_error,
-    exit_codes, send_ipc_request, send_ipc_request_typed, IpcCommand, IpcError, IpcRequest,
-    IpcResponse, IpcTransportError, ModifyOrderParams, PlaceOrderParams, IPC_SCHEMA_VERSION,
-};
 pub use lock::ExclusiveFileLock;
 pub use market_data::{
     default_contract_multiplier, next_ws_backoff, BinaryIngestSummary, InstrumentMaster,

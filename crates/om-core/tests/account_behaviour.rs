@@ -1,18 +1,18 @@
-//! Regression tests for the Phase 1D Round 2 findings (`docs/reviews/phase-1d-review.md`).
-//! Each test names its finding.
+//! What an account does with positions, orders, Halt, Flatten and market data.
 
-#[path = "regressions/identity.rs"]
+#[path = "account_behaviour/identity.rs"]
 mod identity;
 mod support;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};
 use futures_util::{SinkExt, StreamExt};
 use om_broker::{BrokerAdapter, HoldingSnapshot, MarketCalendar, PlaceOrderRequest};
-use om_core::{IpcCommand, KiteWsDriver, MarketHub, OffPathHistorySink};
+use om_core::{KiteWsDriver, MarketHub, OffPathHistorySink};
 use om_domain::{
     ClientTag, Exchange, Money, Order, OrderEvent, OrderRole, OrderSource, OrderState, OrderType,
     Product, Side, Validity,
 };
+use om_ipc::IpcCommand;
 use om_market_history::{
     CandleInterval, CandleQuery, CandleRecord, InMemoryMarketHistoryStore, TickQuery, TimeRange,
 };
@@ -26,7 +26,7 @@ use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
 
-// --- Position check (R2-1) ---
+// --- Position check ---
 
 /// Records a filled buy of 10 INFY at `filled_utc`.
 fn record_buy(ledger: &mut Ledger, filled_utc: DateTime<Utc>) {
@@ -102,7 +102,7 @@ fn record_buy(ledger: &mut Ledger, filled_utc: DateTime<Utc>) {
 }
 
 #[tokio::test]
-async fn r2_1_a_position_held_overnight_is_not_a_mismatch() {
+async fn a_position_held_overnight_is_not_a_mismatch() {
     let mut ledger = ledger();
     record_buy(&mut ledger, Utc::now() - Duration::days(2));
     let rig = Rig::start_with(ledger, |broker| {
@@ -126,7 +126,7 @@ async fn r2_1_a_position_held_overnight_is_not_a_mismatch() {
 }
 
 #[tokio::test]
-async fn r2_1_selling_from_holdings_is_not_a_mismatch() {
+async fn selling_from_holdings_is_not_a_mismatch() {
     let rig = Rig::start_with(ledger(), |broker| {
         broker.paper.seed_holding(HoldingSnapshot {
             exchange: Exchange::NSE,
@@ -178,7 +178,7 @@ fn trade_outside_om(rig: &Rig, tag: &str) {
 }
 
 #[tokio::test]
-async fn r2_1_a_trade_that_lands_between_two_broker_reads_does_not_halt() {
+async fn a_trade_that_lands_between_two_broker_reads_does_not_halt() {
     let rig = Rig::start();
     trade_outside_om(&rig, "EXTERNAL1");
     // The first order and trade reads miss it; the position read already shows it.
@@ -190,7 +190,7 @@ async fn r2_1_a_trade_that_lands_between_two_broker_reads_does_not_halt() {
 }
 
 #[tokio::test]
-async fn r2_1_resume_accepts_a_known_difference_but_not_a_new_one() {
+async fn resume_accepts_a_known_difference_but_not_a_new_one() {
     let rig = Rig::start();
     trade_outside_om(&rig, "EXTERNAL1");
     rig.broker.lagging_reads.store(u64::MAX, Ordering::Relaxed);
@@ -206,10 +206,10 @@ async fn r2_1_resume_accepts_a_known_difference_but_not_a_new_one() {
     assert_eq!(rig.risk_status().await["is_halted"], true);
 }
 
-// --- Flatten (R2-2) ---
+// --- Flatten ---
 
 #[tokio::test]
-async fn r2_2_a_blocked_flatten_close_is_not_retried_as_new_orders() {
+async fn a_blocked_flatten_close_is_not_retried_as_new_orders() {
     let rig = Rig::start();
     assert!(rig.place(|_| {}).await.ok);
     // Let the price go stale, so a market close is refused.
@@ -240,10 +240,10 @@ async fn r2_2_a_blocked_flatten_close_is_not_retried_as_new_orders() {
     assert_eq!(status["active_flatten_sessions"], serde_json::json!([]));
 }
 
-// --- Halt (R2-3, R2-5) ---
+// --- Halt ---
 
 #[tokio::test]
-async fn r2_3_halt_keeps_a_protective_stop_after_a_failed_position_read() {
+async fn halt_keeps_a_protective_stop_after_a_failed_position_read() {
     let rig = Rig::start();
     assert!(rig.place(|_| {}).await.ok);
     let stop = rig
@@ -273,7 +273,7 @@ async fn r2_3_halt_keeps_a_protective_stop_after_a_failed_position_read() {
 }
 
 #[tokio::test]
-async fn r2_5_halt_overtakes_an_order_that_is_still_reading_the_broker() {
+async fn halt_overtakes_an_order_that_is_still_reading_the_broker() {
     let rig = Arc::new(Rig::start());
     rig.broker.read_delay_ms.store(700, Ordering::Relaxed);
     let ordering = Arc::clone(&rig);
@@ -295,7 +295,7 @@ async fn r2_5_halt_overtakes_an_order_that_is_still_reading_the_broker() {
 }
 
 #[tokio::test]
-async fn r2_5_an_order_that_waited_too_long_is_not_sent() {
+async fn an_order_that_waited_too_long_is_not_sent() {
     let rig = Arc::new(Rig::start());
     rig.broker.read_delay_ms.store(1_800, Ordering::Relaxed);
     let first = Arc::clone(&rig);
@@ -308,10 +308,10 @@ async fn r2_5_an_order_that_waited_too_long_is_not_sent() {
     assert!(sent.iter().all(|o| o.quantity != 7));
 }
 
-// --- Reconciliation retries (R2-4) ---
+// --- Reconciliation retries ---
 
 #[tokio::test]
-async fn r2_4_a_failed_reconciliation_after_a_reconnect_backs_off() {
+async fn a_failed_reconciliation_after_a_reconnect_backs_off() {
     let rig = Rig::start();
     rig.broker.fail_orders.store(true, Ordering::Relaxed);
     let before = rig.broker.reads.load(Ordering::Relaxed);
@@ -322,12 +322,12 @@ async fn r2_4_a_failed_reconciliation_after_a_reconnect_backs_off() {
     assert!((2..=3).contains(&attempts), "{attempts} attempts");
 }
 
-// --- Repeated request IDs and drafts (R2-6) ---
+// --- Repeated request IDs and drafts ---
 
 #[tokio::test]
-async fn r2_6_a_repeated_request_reports_what_became_of_the_first() {
+async fn a_repeated_request_reports_what_became_of_the_first() {
     let rig = Rig::start();
-    let draft = |p: &mut om_core::PlaceOrderParams| {
+    let draft = |p: &mut om_ipc::PlaceOrderParams| {
         p.request_id = Some("same".into());
         p.price = Some(price("1600.00"));
         p.confirm_warnings = false;
@@ -347,7 +347,7 @@ async fn r2_6_a_repeated_request_reports_what_became_of_the_first() {
     assert_eq!(other.exit_code, 2);
     assert_eq!(other.error.unwrap().code, "REQUEST_ID_REUSED");
 
-    let sent = |p: &mut om_core::PlaceOrderParams| p.request_id = Some("sent".into());
+    let sent = |p: &mut om_ipc::PlaceOrderParams| p.request_id = Some("sent".into());
     let first = rig.place(sent).await.data.unwrap();
     let again = rig.place(sent).await.data.expect("accepted by the broker");
     assert_eq!(again["idempotent_replay"], true);
@@ -355,7 +355,7 @@ async fn r2_6_a_repeated_request_reports_what_became_of_the_first() {
 }
 
 #[tokio::test]
-async fn r2_6_confirming_a_draft_does_not_accept_warnings_nobody_has_seen() {
+async fn confirming_a_draft_does_not_accept_warnings_nobody_has_seen() {
     let rig = Rig::start();
     let draft = rig
         .place(|p| {
@@ -385,10 +385,10 @@ async fn r2_6_confirming_a_draft_does_not_accept_warnings_nobody_has_seen() {
     assert!(accepted.ok, "{accepted:?}");
 }
 
-// --- Honest refusals (R2-8, R2-10) ---
+// --- Honest refusals ---
 
 #[tokio::test]
-async fn r2_8_contracts_om_cannot_value_are_refused() {
+async fn contracts_om_cannot_value_are_refused() {
     let rig = Rig::start();
     let unknown = rig.place(|p| p.tradingsymbol = "NOSUCH".into()).await;
     assert_eq!(unknown.error.unwrap().code, "UNKNOWN_INSTRUMENT");
@@ -407,7 +407,7 @@ async fn r2_8_contracts_om_cannot_value_are_refused() {
 }
 
 #[tokio::test]
-async fn r2_10_logout_does_not_claim_to_have_worked() {
+async fn logout_does_not_claim_to_have_worked() {
     let reply = Rig::start()
         .send(IpcCommand::SessionLogout {
             account_id: ACCOUNT.into(),
@@ -417,24 +417,31 @@ async fn r2_10_logout_does_not_claim_to_have_worked() {
     assert_eq!(reply.error.unwrap().code, "LOGOUT_NOT_AVAILABLE");
 }
 
-// --- Market data (R2-7, R2-9) ---
+// --- Market data ---
+
+/// Fails instead of hanging where the system blocks or stalls a local connection.
+#[track_caller]
+fn soon<F: std::future::Future>(step: F) -> impl std::future::Future<Output = F::Output> {
+    let line = std::panic::Location::caller().line();
+    async move {
+        tokio::time::timeout(StdDuration::from_secs(5), step)
+            .await
+            .unwrap_or_else(|_| panic!("nothing happened within 5 s at line {line}"))
+    }
+}
 
 #[tokio::test]
-async fn r2_7_the_feed_subscribes_to_what_is_traded_and_reports_every_connection() {
+async fn the_feed_subscribes_to_what_is_traded_and_reports_every_connection() {
     let rig = Rig::start();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
     let (stop, stopped) = watch::channel(false);
     let driver = tokio::spawn(KiteWsDriver::new(url, Arc::clone(&rig.hub)).run(stopped));
-    let (socket, _) = listener.accept().await.unwrap();
-    let mut kite = tokio_tungstenite::accept_async(socket).await.unwrap();
+    let (socket, _) = soon(listener.accept()).await.unwrap();
+    let mut kite = soon(tokio_tungstenite::accept_async(socket)).await.unwrap();
 
     assert!(rig.place(|_| {}).await.ok);
-    let request = tokio::time::timeout(StdDuration::from_secs(2), kite.next())
-        .await
-        .expect("a subscription")
-        .unwrap()
-        .unwrap();
+    let request = soon(kite.next()).await.unwrap().unwrap();
     let request: serde_json::Value = serde_json::from_str(request.to_text().unwrap()).unwrap();
     assert_eq!(
         request,
@@ -444,21 +451,18 @@ async fn r2_7_the_feed_subscribes_to_what_is_traded_and_reports_every_connection
 
     kite.send(Message::Close(None)).await.unwrap();
     drop(kite);
-    let (socket, _) = tokio::time::timeout(StdDuration::from_secs(5), listener.accept())
-        .await
-        .expect("a reconnection")
-        .unwrap();
-    let mut kite = tokio_tungstenite::accept_async(socket).await.unwrap();
-    let request = kite.next().await.unwrap().unwrap();
+    let (socket, _) = soon(listener.accept()).await.unwrap();
+    let mut kite = soon(tokio_tungstenite::accept_async(socket)).await.unwrap();
+    let request = soon(kite.next()).await.unwrap().unwrap();
     assert!(request.to_text().unwrap().contains("subscribe"));
     assert_eq!(rig.hub.connection_epoch(), 2);
 
     stop.send(true).unwrap();
-    driver.await.unwrap();
+    soon(driver).await.unwrap();
 }
 
 #[test]
-fn r2_7_raising_a_priority_never_drops_a_subscription() {
+fn raising_a_priority_never_drops_a_subscription() {
     let hub = MarketHub::new(5, MarketCalendar::default(), None);
     hub.load_instruments(vec![instrument(Exchange::NSE, "INFY", INFY)], None);
     let wanted = hub.watch_subscriptions();
@@ -527,7 +531,7 @@ impl History {
 }
 
 #[test]
-fn r2_9_candles_count_traded_volume_and_admit_gaps() {
+fn candles_count_traded_volume_and_admit_gaps() {
     let history = History::new();
     history.tick(10, "1500.00", 1_000);
     history.tick(61, "1501.00", 1_400);
@@ -552,7 +556,7 @@ fn r2_9_candles_count_traded_volume_and_admit_gaps() {
 }
 
 #[test]
-fn r2_9_ticks_are_never_lost_or_invented_in_history() {
+fn ticks_are_never_lost_or_invented_in_history() {
     let history = History::new();
     // Exchange time goes back and forth between two seconds.
     for second in [10, 11, 10, 11] {
@@ -566,10 +570,10 @@ fn r2_9_ticks_are_never_lost_or_invented_in_history() {
     assert_eq!(history.tick_count(), 4, "simulated prices are not history");
 }
 
-// --- Lost answers (R2-10) ---
+// --- Lost answers ---
 
 #[test]
-fn r2_10_every_command_that_can_change_orders_is_known_as_one() {
+fn every_command_that_can_change_orders_is_known_as_one() {
     assert!(place(|_| {}).may_change_orders());
     assert!(!place(|p| p.confirm = false).may_change_orders());
     let (account_id, mode) = (ACCOUNT.to_string(), PAPER);

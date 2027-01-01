@@ -12,8 +12,8 @@ fn test_key() -> SecretString {
 
 fn sample_account(halted: bool) -> AccountRecord {
     AccountRecord {
-        account_id: "puneet-main".into(),
-        label: "Puneet Primary".into(),
+        account_id: "test-account".into(),
+        label: "Test account".into(),
         color_hex: "#38bdf8".into(),
         mode_default: TradingMode::Paper,
         bod_capital: Money::from_str_exact("500000.00").unwrap(),
@@ -104,7 +104,7 @@ fn admission_snapshot_is_the_first_approval_whatever_is_decided_later() {
 
 fn make_live_order(ledger: &mut Ledger, broker_id: &str, qty: u64, now: DateTime<Utc>) -> Order {
     let mut order = Order::new_draft(
-        "puneet-main",
+        "test-account",
         TradingMode::Paper,
         OrderSource::Cli,
         OrderRole::Entry,
@@ -186,7 +186,7 @@ impl AuditAnchorStore for FlakyAnchor {
 }
 
 #[test]
-fn blocker_8_and_9_halt_unknown_account_fails_and_upsert_preserves_halt() {
+fn halt_unknown_account_fails_and_upsert_preserves_halt() {
     let mut ledger =
         Ledger::open_in_memory(test_key(), Some(Box::new(InMemoryAuditAnchor::default()))).unwrap();
     let now = Utc::now();
@@ -203,18 +203,18 @@ fn blocker_8_and_9_halt_unknown_account_fails_and_upsert_preserves_halt() {
 
     ledger.upsert_account(&sample_account(false)).unwrap();
     ledger
-        .set_account_halted("puneet-main", true, Some("daily loss"), now)
+        .set_account_halted("test-account", true, Some("daily loss"), now)
         .unwrap();
-    assert!(ledger.is_account_halted("puneet-main").unwrap());
+    assert!(ledger.is_account_halted("test-account").unwrap());
 
     let mut refreshed = sample_account(false);
     refreshed.bod_capital = Money::from_str_exact("600000.00").unwrap();
     ledger.upsert_account(&refreshed).unwrap();
-    assert!(ledger.is_account_halted("puneet-main").unwrap());
+    assert!(ledger.is_account_halted("test-account").unwrap());
 }
 
 #[test]
-fn round3_multi_trade_fills_for_full_and_ioc_partial_cancel_and_overfill_guard() {
+fn multi_trade_fills_for_full_and_ioc_partial_cancel_and_overfill_guard() {
     let mut ledger =
         Ledger::open_in_memory(test_key(), Some(Box::new(InMemoryAuditAnchor::default()))).unwrap();
     ledger.upsert_account(&sample_account(false)).unwrap();
@@ -290,7 +290,7 @@ fn round3_multi_trade_fills_for_full_and_ioc_partial_cancel_and_overfill_guard()
     assert_eq!(shortfalls[0].recorded_fills_qty, 40);
     assert_eq!(shortfalls[0].missing_qty, 60);
 
-    // R4-1 (Round 5): Same price with different trailing-zero formatting ("1499.50" vs "1499.5")
+    // Same price with different trailing-zero formatting ("1499.50" vs "1499.5")
     // MUST be treated as DuplicateIgnored, NOT ConflictingDuplicateFill.
     let mut t1_reformatted = t1.clone();
     t1_reformatted.price = Price::from_str_exact("1499.5").unwrap();
@@ -345,7 +345,7 @@ fn round3_multi_trade_fills_for_full_and_ioc_partial_cancel_and_overfill_guard()
         FillWriteOutcome::DuplicateIgnored
     );
 
-    // R4-1: Conflicting duplicate trade_id (different price or qty) MUST return ConflictingDuplicateFill!
+    // Conflicting duplicate trade_id (different price or qty) MUST return ConflictingDuplicateFill!
     let mut t2_bad_price = t2.clone();
     t2_bad_price.price = Price::from_str_exact("1505.00").unwrap();
     assert!(matches!(
@@ -491,7 +491,7 @@ fn round3_multi_trade_fills_for_full_and_ioc_partial_cancel_and_overfill_guard()
 }
 
 #[test]
-fn round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor() {
+fn audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor() {
     let dir = std::env::temp_dir().join(format!("om_trunc_test_{}", Uuid::now_v7()));
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("ledger.db");
@@ -508,13 +508,13 @@ fn round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor()
         .unwrap();
         ledger.upsert_account(&sample_account(false)).unwrap();
         ledger
-            .set_account_halted("puneet-main", true, Some("drill"), now)
+            .set_account_halted("test-account", true, Some("drill"), now)
             .unwrap();
         ledger
-            .set_account_halted("puneet-main", false, Some("clear"), now)
+            .set_account_halted("test-account", false, Some("clear"), now)
             .unwrap();
 
-        // Mid-session truncation: delete rows 2..=3 -> ordinary write MUST fail closed (R4-3),
+        // Mid-session truncation: delete rows 2..=3 -> ordinary write MUST fail closed,
         // latch integrity_failed, make is_account_halted return true, and NOT overwrite the anchor!
         ledger
             .connection()
@@ -522,11 +522,11 @@ fn round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor()
             .unwrap();
         assert!(!ledger.is_integrity_failed());
         assert!(matches!(
-            ledger.set_account_halted("puneet-main", true, Some("after trunc"), now),
+            ledger.set_account_halted("test-account", true, Some("after trunc"), now),
             Err(StorageError::AuditIntegrity(_))
         ));
         assert!(ledger.is_integrity_failed());
-        assert!(ledger.is_account_halted("puneet-main").unwrap());
+        assert!(ledger.is_account_halted("test-account").unwrap());
         assert!(matches!(
             ledger.verify_audit_chain(),
             Err(StorageError::AuditIntegrity(_))
@@ -557,7 +557,7 @@ fn round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor()
         let mut l2 =
             Ledger::open(&db2, test_key(), Box::new(FileAuditAnchor::new(&anchor2))).unwrap();
         l2.upsert_account(&sample_account(false)).unwrap();
-        l2.set_account_halted("puneet-main", true, Some("h"), now)
+        l2.set_account_halted("test-account", true, Some("h"), now)
             .unwrap();
     }
     let wrong_key = Ledger::open(
@@ -576,7 +576,7 @@ fn round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor()
             Ledger::open(&db3, test_key(), Box::new(FileAuditAnchor::new(&anchor3))).unwrap();
         l3.upsert_account(&sample_account(false)).unwrap();
         let saved_anchor_seq1 = std::fs::read_to_string(&anchor3).unwrap();
-        l3.set_account_halted("puneet-main", true, Some("halt"), now)
+        l3.set_account_halted("test-account", true, Some("halt"), now)
             .unwrap();
         // Simulate crash before anchor update by restoring valid signed anchor at seq=1
         std::fs::write(&anchor3, saved_anchor_seq1).unwrap();
@@ -651,7 +651,7 @@ fn round3_audit_truncation_reopen_wrong_key_sync_guard_and_crash_behind_anchor()
 }
 
 #[test]
-fn round5_sync_anchor_rejects_tail_deletion_when_anchor_is_behind_expected_head() {
+fn sync_anchor_rejects_tail_deletion_when_anchor_is_behind_expected_head() {
     let now = Utc::now();
     let make_behind_truncated = || {
         let fail = Arc::new(AtomicBool::new(false));
@@ -671,17 +671,17 @@ fn round5_sync_anchor_rejects_tail_deletion_when_anchor_is_behind_expected_head(
         fail.store(true, Ordering::SeqCst);
         assert!(matches!(
             ledger
-                .set_account_halted("puneet-main", true, Some("h1"), now)
+                .set_account_halted("test-account", true, Some("h1"), now)
                 .unwrap(),
             WriteOutcome::CommittedAnchorPending { .. }
         ));
         assert!(matches!(
             ledger
-                .set_account_halted("puneet-main", false, Some("r1"), now)
+                .set_account_halted("test-account", false, Some("r1"), now)
                 .unwrap(),
             WriteOutcome::CommittedAnchorPending { .. }
         ));
-        assert!(!ledger.is_account_halted("puneet-main").unwrap());
+        assert!(!ledger.is_account_halted("test-account").unwrap());
         // Attacker deletes row 3 of 3 while anchor is still at seq=1, then disk recovers.
         ledger
             .connection()
@@ -691,27 +691,27 @@ fn round5_sync_anchor_rejects_tail_deletion_when_anchor_is_behind_expected_head(
         ledger
     };
 
-    // Path A (R6-2 + R7-2): verify_audit_chain() independently rejects the deleted tail and latches halt!
+    // Path A: verify_audit_chain independently rejects the deleted tail and latches halt!
     let mut l_verify = make_behind_truncated();
     assert!(matches!(
         l_verify.verify_audit_chain(),
         Err(StorageError::AuditIntegrity(_))
     ));
     assert!(l_verify.is_integrity_failed());
-    assert!(l_verify.is_account_halted("puneet-main").unwrap());
+    assert!(l_verify.is_account_halted("test-account").unwrap());
 
-    // Path B (R5-4): sync_anchor() independently rejects the deleted tail and latches halt!
+    // Path B: sync_anchor independently rejects the deleted tail and latches halt!
     let mut l_sync = make_behind_truncated();
     assert!(matches!(
         l_sync.sync_anchor(),
         Err(StorageError::AuditIntegrity(_))
     ));
     assert!(l_sync.is_integrity_failed());
-    assert!(l_sync.is_account_halted("puneet-main").unwrap());
+    assert!(l_sync.is_account_halted("test-account").unwrap());
 }
 
 #[test]
-fn round6_corrupted_anchor_latches_integrity_failure_and_blocks_overwrite() {
+fn corrupted_anchor_latches_integrity_failure_and_blocks_overwrite() {
     let dir = std::env::temp_dir().join(format!("om_corrupt_anchor_{}", Uuid::now_v7()));
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("ledger.db");
@@ -727,7 +727,7 @@ fn round6_corrupted_anchor_latches_integrity_failure_and_blocks_overwrite() {
         )
         .unwrap();
         ledger.upsert_account(&sample_account(false)).unwrap();
-        assert!(!ledger.is_account_halted("puneet-main").unwrap());
+        assert!(!ledger.is_account_halted("test-account").unwrap());
 
         let corrupt_payload = "{corrupted anchor json";
         std::fs::write(&anchor_path, corrupt_payload).unwrap();
@@ -737,11 +737,11 @@ fn round6_corrupted_anchor_latches_integrity_failure_and_blocks_overwrite() {
             Err(StorageError::AuditIntegrity(_))
         ));
         assert!(ledger.is_integrity_failed());
-        assert!(ledger.is_account_halted("puneet-main").unwrap());
+        assert!(ledger.is_account_halted("test-account").unwrap());
 
         // Subsequent ordinary write MUST be blocked and MUST NOT overwrite the corrupted anchor!
         assert!(matches!(
-            ledger.set_account_halted("puneet-main", true, Some("after corrupt"), now),
+            ledger.set_account_halted("test-account", true, Some("after corrupt"), now),
             Err(StorageError::AuditIntegrity(_))
         ));
         assert_eq!(
@@ -772,11 +772,11 @@ fn round6_corrupted_anchor_latches_integrity_failure_and_blocks_overwrite() {
         std::fs::write(&anchor2, corrupt_payload).unwrap();
 
         assert!(matches!(
-            l2.set_account_halted("puneet-main", true, Some("direct write"), now),
+            l2.set_account_halted("test-account", true, Some("direct write"), now),
             Err(StorageError::AuditIntegrity(_))
         ));
         assert!(l2.is_integrity_failed());
-        assert!(l2.is_account_halted("puneet-main").unwrap());
+        assert!(l2.is_account_halted("test-account").unwrap());
         assert_eq!(std::fs::read_to_string(&anchor2).unwrap(), corrupt_payload);
     }
 
@@ -805,7 +805,7 @@ fn round6_corrupted_anchor_latches_integrity_failure_and_blocks_overwrite() {
 }
 
 #[test]
-fn round7_1_transient_sqlite_error_does_not_latch_integrity_failure() {
+fn transient_sqlite_error_does_not_latch_integrity_failure() {
     let mut ledger =
         Ledger::open_in_memory(test_key(), Some(Box::new(InMemoryAuditAnchor::default()))).unwrap();
     let now = Utc::now();
@@ -823,11 +823,11 @@ fn round7_1_transient_sqlite_error_does_not_latch_integrity_failure() {
         .unwrap();
 
     assert!(matches!(
-        ledger.set_account_halted("puneet-main", true, Some("during fault"), now),
+        ledger.set_account_halted("test-account", true, Some("during fault"), now),
         Err(StorageError::Sqlite(_))
     ));
     assert!(!ledger.is_integrity_failed());
-    assert!(!ledger.is_account_halted("puneet-main").unwrap());
+    assert!(!ledger.is_account_halted("test-account").unwrap());
 
     order
         .apply(
@@ -887,18 +887,18 @@ fn round7_1_transient_sqlite_error_does_not_latch_integrity_failure() {
 }
 
 #[test]
-fn round7_2_verify_audit_chain_tampering_latches_halt_and_blocks_writes() {
+fn verify_audit_chain_tampering_latches_halt_and_blocks_writes() {
     let mut ledger =
         Ledger::open_in_memory(test_key(), Some(Box::new(InMemoryAuditAnchor::default()))).unwrap();
     let now = Utc::now();
     ledger.upsert_account(&sample_account(false)).unwrap();
     ledger
-        .set_account_halted("puneet-main", true, Some("h"), now)
+        .set_account_halted("test-account", true, Some("h"), now)
         .unwrap();
     ledger
-        .set_account_halted("puneet-main", false, Some("r"), now)
+        .set_account_halted("test-account", false, Some("r"), now)
         .unwrap();
-    assert!(!ledger.is_account_halted("puneet-main").unwrap());
+    assert!(!ledger.is_account_halted("test-account").unwrap());
 
     // Tamper with audit row 1 mid-session (expected_head at seq=3 is unchanged!).
     ledger
@@ -915,16 +915,16 @@ fn round7_2_verify_audit_chain_tampering_latches_halt_and_blocks_writes() {
         Err(StorageError::AuditIntegrity(_))
     ));
     assert!(ledger.is_integrity_failed());
-    assert!(ledger.is_account_halted("puneet-main").unwrap());
+    assert!(ledger.is_account_halted("test-account").unwrap());
     assert!(matches!(
-        ledger.set_account_halted("puneet-main", false, Some("should block"), now),
+        ledger.set_account_halted("test-account", false, Some("should block"), now),
         Err(StorageError::AuditIntegrity(_))
     ));
 }
 
 #[cfg(unix)]
 #[test]
-fn round7_3_unreadable_anchor_dir_is_transient_io_not_deleted_anchor() {
+fn unreadable_anchor_dir_is_transient_io_not_deleted_anchor() {
     use std::os::unix::fs::PermissionsExt;
 
     struct RestoreMode(std::path::PathBuf);
@@ -948,7 +948,7 @@ fn round7_3_unreadable_anchor_dir_is_transient_io_not_deleted_anchor() {
     )
     .unwrap();
     ledger.upsert_account(&sample_account(false)).unwrap();
-    assert!(!ledger.is_account_halted("puneet-main").unwrap());
+    assert!(!ledger.is_account_halted("test-account").unwrap());
 
     // Make anchor folder unreadable -> MUST be reported as transient Anchor I/O error, NOT MissingAnchor!
     std::fs::set_permissions(&anchor_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
@@ -960,7 +960,7 @@ fn round7_3_unreadable_anchor_dir_is_transient_io_not_deleted_anchor() {
         Err(StorageError::Anchor(_))
     ));
     assert!(!ledger.is_integrity_failed());
-    assert!(!ledger.is_account_halted("puneet-main").unwrap());
+    assert!(!ledger.is_account_halted("test-account").unwrap());
 
     // Restore permissions -> verification and sync recover cleanly!
     std::fs::set_permissions(&anchor_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -971,7 +971,7 @@ fn round7_3_unreadable_anchor_dir_is_transient_io_not_deleted_anchor() {
 }
 
 #[test]
-fn round7_4_zero_byte_anchor_recovery_quarantines_evidence_and_audits() {
+fn zero_byte_anchor_recovery_quarantines_evidence_and_audits() {
     let dir = std::env::temp_dir().join(format!("om_zero_anchor_{}", Uuid::now_v7()));
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("ledger.db");
@@ -987,7 +987,7 @@ fn round7_4_zero_byte_anchor_recovery_quarantines_evidence_and_audits() {
         .unwrap();
         ledger.upsert_account(&sample_account(false)).unwrap();
         ledger
-            .set_account_halted("puneet-main", true, Some("h"), now)
+            .set_account_halted("test-account", true, Some("h"), now)
             .unwrap();
     }
 
@@ -1072,7 +1072,7 @@ fn round7_4_zero_byte_anchor_recovery_quarantines_evidence_and_audits() {
 }
 
 #[test]
-fn round8_1_binary_non_utf8_anchor_latches_blocks_and_recovers_with_evidence() {
+fn binary_non_utf8_anchor_latches_blocks_and_recovers_with_evidence() {
     let dir = std::env::temp_dir().join(format!("om_bin_anchor_{}", Uuid::now_v7()));
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("ledger.db");
@@ -1088,18 +1088,18 @@ fn round8_1_binary_non_utf8_anchor_latches_blocks_and_recovers_with_evidence() {
         )
         .unwrap();
         ledger.upsert_account(&sample_account(false)).unwrap();
-        assert!(!ledger.is_account_halted("puneet-main").unwrap());
+        assert!(!ledger.is_account_halted("test-account").unwrap());
 
         // Replace anchor with invalid UTF-8 binary bytes.
         std::fs::write(&anchor_path, binary_corrupt).unwrap();
 
         // Ordinary write MUST fail with AuditIntegrity, latch halt, and preserve binary evidence!
         assert!(matches!(
-            ledger.set_account_halted("puneet-main", true, Some("after bin corrupt"), now),
+            ledger.set_account_halted("test-account", true, Some("after bin corrupt"), now),
             Err(StorageError::AuditIntegrity(_))
         ));
         assert!(ledger.is_integrity_failed());
-        assert!(ledger.is_account_halted("puneet-main").unwrap());
+        assert!(ledger.is_account_halted("test-account").unwrap());
         assert_eq!(std::fs::read(&anchor_path).unwrap(), binary_corrupt);
     }
 
@@ -1140,7 +1140,7 @@ fn round8_1_binary_non_utf8_anchor_latches_blocks_and_recovers_with_evidence() {
 }
 
 #[test]
-fn round8_2_invalid_sqlite_column_type_in_audit_log_latches_halt_and_blocks_writes() {
+fn invalid_sqlite_column_type_in_audit_log_latches_halt_and_blocks_writes() {
     let now = Utc::now();
 
     // Case A: BLOB placed in row 1's TEXT `payload_json` -> verify_audit_chain MUST return
@@ -1148,11 +1148,11 @@ fn round8_2_invalid_sqlite_column_type_in_audit_log_latches_halt_and_blocks_writ
     let mut l1 =
         Ledger::open_in_memory(test_key(), Some(Box::new(InMemoryAuditAnchor::default()))).unwrap();
     l1.upsert_account(&sample_account(false)).unwrap();
-    l1.set_account_halted("puneet-main", true, Some("h"), now)
+    l1.set_account_halted("test-account", true, Some("h"), now)
         .unwrap();
-    l1.set_account_halted("puneet-main", false, Some("r"), now)
+    l1.set_account_halted("test-account", false, Some("r"), now)
         .unwrap();
-    assert!(!l1.is_account_halted("puneet-main").unwrap());
+    assert!(!l1.is_account_halted("test-account").unwrap());
 
     l1.connection()
         .execute(
@@ -1166,9 +1166,9 @@ fn round8_2_invalid_sqlite_column_type_in_audit_log_latches_halt_and_blocks_writ
         Err(StorageError::AuditIntegrity(_))
     ));
     assert!(l1.is_integrity_failed());
-    assert!(l1.is_account_halted("puneet-main").unwrap());
+    assert!(l1.is_account_halted("test-account").unwrap());
     assert!(matches!(
-        l1.set_account_halted("puneet-main", false, Some("must block"), now),
+        l1.set_account_halted("test-account", false, Some("must block"), now),
         Err(StorageError::AuditIntegrity(_))
     ));
 
@@ -1184,15 +1184,15 @@ fn round8_2_invalid_sqlite_column_type_in_audit_log_latches_halt_and_blocks_writ
         )
         .unwrap();
     assert!(matches!(
-        l2.set_account_halted("puneet-main", true, Some("head blob"), now),
+        l2.set_account_halted("test-account", true, Some("head blob"), now),
         Err(StorageError::AuditIntegrity(_))
     ));
     assert!(l2.is_integrity_failed());
-    assert!(l2.is_account_halted("puneet-main").unwrap());
+    assert!(l2.is_account_halted("test-account").unwrap());
 }
 
 #[test]
-fn round8_3_anchor_read_io_failure_defers_replacement_without_overwriting_anchor() {
+fn anchor_read_io_failure_defers_replacement_without_overwriting_anchor() {
     let fail_save = Arc::new(AtomicBool::new(false));
     let fail_load = Arc::new(AtomicBool::new(false));
     let shared_inner = Arc::new(InMemoryAuditAnchor::default());
@@ -1244,7 +1244,7 @@ fn round8_3_anchor_read_io_failure_defers_replacement_without_overwriting_anchor
     // Anchor read fails transiently while anchor write remains operational!
     fail_load.store(true, Ordering::SeqCst);
     let outcome = ledger
-        .set_account_halted("puneet-main", true, Some("during read fault"), now)
+        .set_account_halted("test-account", true, Some("during read fault"), now)
         .unwrap();
     // SQLite commits cleanly, does NOT latch integrity_failed, returns CommittedAnchorPending,
     // AND does NOT overwrite the unverified seq=1 anchor!
@@ -1253,7 +1253,7 @@ fn round8_3_anchor_read_io_failure_defers_replacement_without_overwriting_anchor
         WriteOutcome::CommittedAnchorPending { .. }
     ));
     assert!(!ledger.is_integrity_failed());
-    assert!(ledger.is_account_halted("puneet-main").unwrap());
+    assert!(ledger.is_account_halted("test-account").unwrap());
     assert_eq!(shared_inner.load_anchor().unwrap().unwrap().seq, 1);
 
     // Once anchor reads recover, sync_anchor verifies seq=1 anchor + chain + expected_head (seq=2)
@@ -1265,11 +1265,11 @@ fn round8_3_anchor_read_io_failure_defers_replacement_without_overwriting_anchor
 }
 
 #[test]
-fn round8_4_dropped_audit_table_latches_halt() {
+fn dropped_audit_table_latches_halt() {
     let mut ledger =
         Ledger::open_in_memory(test_key(), Some(Box::new(InMemoryAuditAnchor::default()))).unwrap();
     ledger.upsert_account(&sample_account(false)).unwrap();
-    assert!(!ledger.is_account_halted("puneet-main").unwrap());
+    assert!(!ledger.is_account_halted("test-account").unwrap());
 
     // Drop audit_log table mid-session -> verify_audit_chain MUST classify SQLITE_ERROR as
     // AuditIntegrity and latch integrity_failed so trading halts immediately!
@@ -1282,11 +1282,11 @@ fn round8_4_dropped_audit_table_latches_halt() {
         Err(StorageError::AuditIntegrity(_))
     ));
     assert!(ledger.is_integrity_failed());
-    assert!(ledger.is_account_halted("puneet-main").unwrap());
+    assert!(ledger.is_account_halted("test-account").unwrap());
 }
 
 #[test]
-fn round2_4_edited_anchor_file_signature_invalid() {
+fn edited_anchor_file_signature_invalid() {
     let dir = std::env::temp_dir().join(format!("om_anchor_sig_{}", Uuid::now_v7()));
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("ledger.db");
@@ -1301,7 +1301,7 @@ fn round2_4_edited_anchor_file_signature_invalid() {
     .unwrap();
     ledger.upsert_account(&sample_account(false)).unwrap();
     ledger
-        .set_account_halted("puneet-main", true, Some("drill"), now)
+        .set_account_halted("test-account", true, Some("drill"), now)
         .unwrap();
 
     let first_hash: String = ledger
@@ -1328,7 +1328,7 @@ fn round2_4_edited_anchor_file_signature_invalid() {
 }
 
 #[test]
-fn round2_6_anchor_write_failure_reports_committed_anchor_pending_and_recovers() {
+fn anchor_write_failure_reports_committed_anchor_pending_and_recovers() {
     let fail = Arc::new(AtomicBool::new(true));
     let anchor = Box::new(FlakyAnchor {
         fail: Arc::clone(&fail),
@@ -1341,10 +1341,10 @@ fn round2_6_anchor_write_failure_reports_committed_anchor_pending_and_recovers()
     let out = ledger.upsert_account(&sample_account(false)).unwrap();
     assert!(matches!(out, WriteOutcome::CommittedAnchorPending { .. }));
     let out2 = ledger
-        .set_account_halted("puneet-main", true, Some("halt"), now)
+        .set_account_halted("test-account", true, Some("halt"), now)
         .unwrap();
     assert!(matches!(out2, WriteOutcome::CommittedAnchorPending { .. }));
-    assert!(ledger.is_account_halted("puneet-main").unwrap());
+    assert!(ledger.is_account_halted("test-account").unwrap());
 
     fail.store(false, Ordering::SeqCst);
     ledger.sync_anchor().unwrap();
@@ -1369,7 +1369,7 @@ fn on_disk_reopen_preserves_halt_version_submitted_utc_and_anchor() {
         .unwrap();
         ledger.upsert_account(&sample_account(false)).unwrap();
         let mut order = Order::new_draft(
-            "puneet-main",
+            "test-account",
             TradingMode::Paper,
             OrderSource::Cli,
             OrderRole::Entry,
@@ -1405,7 +1405,7 @@ fn on_disk_reopen_preserves_halt_version_submitted_utc_and_anchor() {
             )
             .unwrap();
         ledger
-            .set_account_halted("puneet-main", true, Some("persisted halt"), now)
+            .set_account_halted("test-account", true, Some("persisted halt"), now)
             .unwrap();
     }
 
@@ -1416,7 +1416,7 @@ fn on_disk_reopen_preserves_halt_version_submitted_utc_and_anchor() {
             Box::new(FileAuditAnchor::new(&anchor_path)),
         )
         .unwrap();
-        assert!(reopened.is_account_halted("puneet-main").unwrap());
+        assert!(reopened.is_account_halted("test-account").unwrap());
         let (promoted, outcome) = reopened.promote_submitting_to_unknown_on_boot(now).unwrap();
         assert_eq!(promoted, 1);
         assert_eq!(outcome, WriteOutcome::Committed);
@@ -1428,4 +1428,133 @@ fn on_disk_reopen_preserves_halt_version_submitted_utc_and_anchor() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn only_orders_that_left_count_as_submissions() {
+    let mut ledger = Ledger::open_in_memory(
+        test_key(),
+        Some(Box::new(crate::audit::InMemoryAuditAnchor::default())),
+    )
+    .unwrap();
+    ledger.upsert_account(&sample_account(false)).unwrap();
+    let account = sample_account(false).account_id;
+    let now = Utc::now();
+    let written = now - chrono::Duration::hours(3);
+    let mut save = |mode, sent_utc, events: &[OrderEvent]| {
+        let mut order = Order::new_draft(
+            &account,
+            mode,
+            OrderSource::Cli,
+            OrderRole::Entry,
+            Exchange::NSE,
+            "INFY",
+            408065,
+            Side::Buy,
+            Product::MIS,
+            OrderType::Limit,
+            Validity::Day,
+            10,
+            Some(Price::from_str_exact("1500").unwrap()),
+            None,
+            None,
+            None,
+            None,
+            written,
+        )
+        .unwrap();
+        let mut from = None;
+        for event in std::iter::once(None).chain(events.iter().cloned().map(Some)) {
+            if let Some(event) = event {
+                order.apply(event, sent_utc).unwrap();
+            }
+            ledger
+                .save_order_transition(&mut order, from, "fixture", "{}", sent_utc)
+                .unwrap();
+            from = Some(order.state);
+        }
+        order.internal_id
+    };
+    use OrderEvent::{BeginRiskCheck, RiskBlocked, RiskPassedAndDequeued};
+    let blocked = RiskBlocked { reason: "x".into() };
+    let paper = TradingMode::Paper;
+    let sent = save(paper, now, &[BeginRiskCheck, RiskPassedAndDequeued]);
+    let queued = save(paper, now, &[BeginRiskCheck]);
+    save(paper, now, &[]);
+    save(paper, now, &[BeginRiskCheck, blocked]);
+    save(paper, written, &[BeginRiskCheck, RiskPassedAndDequeued]);
+    save(
+        TradingMode::Live,
+        now,
+        &[BeginRiskCheck, RiskPassedAndDequeued],
+    );
+
+    let since = now - chrono::Duration::seconds(10);
+    let found = ledger.submissions_since(&account, paper, since).unwrap();
+    let mut ids: Vec<_> = found.iter().map(|o| o.internal_id).collect();
+    ids.sort();
+    let mut expected = [sent, queued];
+    expected.sort();
+    assert_eq!(ids, expected);
+    assert!(found.iter().all(|o| o.submitted_utc == now));
+}
+
+/// 200,000 orders is several years of heavy use.
+#[test]
+fn reads_made_for_every_order_stay_fast_in_a_large_ledger() {
+    use super::orders::{COUNT_ORDERS_SINCE, SUBMISSIONS_SINCE};
+    let mut ledger = Ledger::open_in_memory(
+        test_key(),
+        Some(Box::new(crate::audit::InMemoryAuditAnchor::default())),
+    )
+    .unwrap();
+    ledger.upsert_account(&sample_account(false)).unwrap();
+    let account = sample_account(false).account_id;
+    let now = Utc::now();
+    ledger
+        .connection()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200000)
+             INSERT INTO orders (internal_id, client_tag, account_id, mode, source_json, role,
+                 exchange, tradingsymbol, instrument_token, side, product, order_type,
+                 validity_json, quantity, state, pending_op_json, submitted_utc, created_utc,
+                 updated_utc)
+             SELECT printf('%032x', i), 'T' || i, ?1, 'paper', '\"Cli\"', 'E', 'NSE', 'INFY', 1,
+                 'Buy', 'MIS', 'Limit', '\"Day\"', 1, 'Filled', '{}', ?2, ?2, ?2 FROM n",
+            params![account, (now - chrono::Duration::days(30)).to_rfc3339()],
+        )
+        .unwrap();
+
+    for sql in [SUBMISSIONS_SINCE, COUNT_ORDERS_SINCE] {
+        let plan: Vec<String> = ledger
+            .connection()
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap()
+            .query_map(params![account, "paper", now.to_rfc3339()], |r| r.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let reads: Vec<_> = plan.iter().filter(|step| step.contains("orders")).collect();
+        assert!(!reads.is_empty());
+        for step in reads {
+            assert!(
+                step.contains("_utc>?") || step.contains("state=?"),
+                "reads the whole account: {step}"
+            );
+        }
+    }
+
+    let started = std::time::Instant::now();
+    for _ in 0..20 {
+        let paper = TradingMode::Paper;
+        assert!(ledger
+            .submissions_since(&account, paper, now)
+            .unwrap()
+            .is_empty());
+        assert_eq!(ledger.count_orders_since(&account, paper, now).unwrap(), 0);
+    }
+    let each = started.elapsed() / 20;
+    println!("both reads with 200,000 orders: {each:?}");
+    // Far above the fraction of a millisecond it takes, and far below a full read.
+    assert!(each < std::time::Duration::from_millis(5), "{each:?}");
 }

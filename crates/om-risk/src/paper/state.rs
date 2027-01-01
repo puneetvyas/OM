@@ -6,7 +6,7 @@ use super::{PaperEngineConfig, PaperExecutionEvent, PaperFault, PaperFillEvent};
 use chrono::{DateTime, Utc};
 use om_broker::{BrokerTradeSnapshot, HoldingSnapshot, MarketCalendar, PositionEntry};
 use om_domain::{
-    BrokerOrderSnapshot, Exchange, KiteBrokerStatus, MarketProtection, Money, OrderType, Price,
+    BrokerOrderSnapshot, BrokerOrderStatus, Exchange, MarketProtection, Money, OrderType, Price,
     Product, Side, Validity,
 };
 use rust_decimal::Decimal;
@@ -35,7 +35,7 @@ pub(super) struct PaperOrder {
     pub(super) trigger_price: Option<Price>,
     pub(super) market_protection: Option<MarketProtection>,
     pub(super) triggered: bool,
-    pub(super) status: KiteBrokerStatus,
+    pub(super) status: BrokerOrderStatus,
     pub(super) status_message: Option<String>,
     pub(super) mod_count: u8,
     #[serde(with = "rust_decimal::serde::str")]
@@ -52,7 +52,9 @@ impl PaperOrder {
     pub(super) fn is_terminal(&self) -> bool {
         matches!(
             self.status,
-            KiteBrokerStatus::Complete | KiteBrokerStatus::Cancelled | KiteBrokerStatus::Rejected
+            BrokerOrderStatus::Complete
+                | BrokerOrderStatus::Cancelled
+                | BrokerOrderStatus::Rejected
         )
     }
 

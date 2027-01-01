@@ -1,0 +1,17 @@
+# Review history
+
+This folder is an archive. **It describes the code as it was at each review, not as it is now.** File names, test names and figures in it may no longer match. For the present, read [what is built](../IMPLEMENTATION-STATUS.md) and the [architecture](../ARCHITECTURE.md).
+
+It is kept so that anyone can see which defects were found, how each was fixed and why.
+
+**AI models made some of these reviews.** In Phase 1C, "Review G" is a Google model and "Review C" is a ChatGPT model. Anthropic's Claude also reviewed and changed the code. None of this replaces the independent security review (`SEC-9`) required before live trading.
+
+| Record | Covers |
+| --- | --- |
+| [Phase 1A](phase-1a-review.md) | Money, order lifecycle, ledger |
+| [Phase 1B](phase-1b-review.md) | Broker adapters, feed, pre-market checks |
+| [Phase 1C](phase-1c-review.md) | Risk Gate, execution, Halt, Flatten, Paper |
+| [Phase 1D](phase-1d-review.md) | Service, command line, history. Includes the open items |
+| [DuckDB trial](phase-1d-duckdb-spike.md) | Build time and size of the optional history store |
+| [Test names](test-names.md) | Old and new names of tests and test files |
+| [Readiness review](2027-01-readiness.md) | The January 2027 audit of documents, auditability and readiness to open the code |

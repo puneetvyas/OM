@@ -1,13 +1,14 @@
-# OM — Default Configuration
-# All broker/regulatory limits are stored here because Zerodha/SEBI rules evolve.
+# OM default configuration
+#
+# This file is compiled into `om-core`. Rebuild and restart after changing it; there is no
+# runtime override file yet. An unknown or unused key is an error, so every value here has an effect.
+#
+# Broker and regulatory limits are kept here because Zerodha and SEBI rules change.
 # Tightening any risk limit applies immediately; loosening queues for next trading day.
 
 [general]
-default_mode = "paper"              # CLI-2: Paper mode is default on new installs
-display_timezone = "Asia/Kolkata"   # UTC persisted internally, IST displayed
-ledger_retention_years = 8          # OD-5: Approved 8-year ledger/audit retention (confirm with accountant before R2 live)
 tick_retention_days = 30            # Default rolling retention for raw ticks
-# Security best practice (R3-M2): pin your Zerodha user_id (e.g. "AB1234") via
+# Security: pin your Zerodha user_id (e.g. "AB1234") via
 # `KiteSessionManager::with_expected_user_id` / account config BEFORE your very first OAuth login.
 
 [broker.zerodha_limits]
@@ -16,13 +17,7 @@ max_orders_per_min = 400
 max_orders_per_day = 5000           # Verify Z-3 before R2 live
 max_modifications_per_order = 25    # Hard cap per order
 modification_warn_at = 20           # Warn trader before hitting cap
-max_quote_requests_per_sec = 1
-max_historical_requests_per_sec = 3
-max_other_requests_per_sec = 10
 max_ws_instruments_per_conn = 3000
-max_ws_connections_per_key = 3
-token_expiry_ist = "06:00"
-default_market_protection_pct = "auto" # Never zero
 
 [risk]
 max_order_size_pct_capital = "10.0"          # RSK-1: equity notional / F&O margin
@@ -48,4 +43,3 @@ restricted_hours = []                        # RSK-11: [{ start_ist = "09:15", e
 clock_warn_drift_ms = 500                    # NFR-8
 clock_halt_automation_drift_ms = 2000        # NFR-8
 reconcile_open_orders_interval_secs = 60     # INT-4
-idle_lock_minutes = 15                       # SEC-2
