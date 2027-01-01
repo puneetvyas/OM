@@ -103,7 +103,7 @@ Open the live blueprint directly in your browser (or download [docs/design-visua
 | [om-core](crates/om-core/) | Running service: one thread per account, reconciliation with the broker, live prices, demo mode, local socket | ✅ Phase 1D |
 | [tt](crates/tt/) | Thin command line with previews, JSON output and fixed exit codes (`0`, `2`–`7`) | ✅ Phase 1D |
 | [om-market-history](crates/om-market-history/) · [DuckDB adapter](crates/om-market-history-duckdb/) | Ticks and candles, kept apart from the order ledger (`ADR-23`) | ✅ Phase 1D |
-| Desktop terminal | Multi-monitor trading workspace (Tauri v2 + React/TypeScript) | Planned, Phase 1E (after 1F) |
+| [Desktop terminal](desktop/) | Multi-monitor trading workspace (Tauri v2 + React/TypeScript). Chart indicators and alerts are still planned | ✅ Phase 1E-1, awaiting sign-off |
 
 See [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) for the capability matrix and [docs/history/phase-1d-signoff.md](docs/history/phase-1d-signoff.md) for the latest measured timings, test counts, and release verification results.
 
@@ -115,7 +115,7 @@ Solid boxes are built. Dashed boxes are planned.
 
 ```mermaid
 flowchart TB
-    UI["Desktop terminal<br/>Tauri + React<br/>Phase 1E"]
+    UI["Desktop terminal<br/>Tauri + React<br/>Phase 1E-1"]
     CLI["tt command line"]
     STRAT["Strategies<br/>Python, R3"]
     IPC["om-ipc<br/>IPC messages &amp;<br/>socket location"]
@@ -141,7 +141,7 @@ flowchart TB
     STORE --> DOM
 
     classDef planned stroke-dasharray: 5 5
-    class UI,STRAT planned
+    class STRAT planned
 ```
 
 Clients hold no broker credentials and depend only on `om-ipc`, never on `om-core` (`ADR-28`). Zerodha-specific behaviour stays inside `om-broker`, and the Paper Engine implements the same `BrokerAdapter` trait as the live adapters, so the order path is identical in both modes.
@@ -234,7 +234,7 @@ Before a commit or pull request, run all [standard verification commands](docs/D
 | **1C · `v0.4`–`v0.4.1`** | ✅ Done | [om-risk](crates/om-risk/) (fail-closed Risk Gate `RSK-1..11`, account-owned `AccountExecutor`, exit-first `8/s` + `400/min` queue, `recover_account`, batched Halt & durable per-leg Flatten, offline Paper Engine with checked saves & April 2026 `charges.toml`) | [Phase 1C review](docs/history/phase-1c-review.md) |
 | **1D · `v0.5`** | ✅ Done | [om-ipc](crates/om-ipc/), [om-core](crates/om-core/) service (one thread per account, Halt first, reconciliation, live Kite feed, `OM_DEMO=1`, local socket), [tt](crates/tt/) CLI (`--json`, exit codes `0`, `2`–`7`), and market history with optional DuckDB/Parquet store | [Phase 1D review](docs/history/phase-1d-review.md) · [Phase 1D sign-off](docs/history/phase-1d-signoff.md) |
 | **1F · `v0.6`** | ✅ Done | Operational hardening (`SEC-2` device-authenticated trading lock, `SEC-3` encrypted backup & recoverable `--restore`, non-blocking OAuth & feed supervision, Paper delta journal, safe EOD order resolution, durable `ist_date` accepted diffs, exact-decimal margin estimate, `tt` CLI polish), `ACT-1..5` & `ACT-7..12` drills (`ACT-6` deferred to R2), 10-day clock-advancing soak, full-session `NFR-3` RSS check, and confirmed 2027 MCX/CDS calendars | [Phase 1F review](docs/history/phase-1f-review.md) · [Phase 1F sign-off](docs/history/phase-1f-signoff.md) |
-| **1E (Next)** | Planned | Keyboard-first multi-monitor desktop terminal (Tauri v2 + React/TypeScript): watchlists, charts, depth ladder, order tickets, system health | [DESIGN.md](docs/DESIGN.md#8-release-1-paper--monitoring-implementation-roadmap) |
+| **1E-1** | ✅ Built, awaiting sign-off | Desktop terminal core: backwards-compatible IPC, Tauri v2 shell with no credentials, layouts, link groups, command palette, watchlists, 5-level depth, preview-first Paper ticket, blotter, health, and a fail-closed order latch. Chart indicators and alerts remain planned | [Phase 1E-1 review](docs/history/phase-1e-1-review.md) |
 | **R2** | Planned | Manual live execution via Kite Connect after R1 exit (10 real trading days) and [R2 pre-live checks (`L-1`–`L-4`)](docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live) & [`Z-7`–`Z-8`](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live) *(verified: `L-5`, `Z-1`–`Z-6`; `L-3` round-trip passed, rebuild check open)* | [DECISIONS.md](docs/DECISIONS.md) |
 | **R3–R4** | Planned | Isolated Python strategy runtime & backtesting (`R3`); market replay, scanner, option stress testing & Console imports (`R4`) | [IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) |
 

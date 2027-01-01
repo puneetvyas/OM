@@ -419,15 +419,16 @@ impl MarketHub {
         else {
             return;
         };
-        if self
-            .live()
+        // Check and raise priority under ONE write lock so a low-priority Watchlist batch
+        // can never race and downgrade an OpenPositionOrOrder subscription (`X1-13`).
+        let mut live = self.live_mut();
+        if live
             .subscriptions
             .get(&token)
             .is_some_and(|p| *p >= priority)
         {
             return;
         }
-        let mut live = self.live_mut();
         live.subscriptions.insert(token, priority);
         let requested: Vec<_> = live.subscriptions.iter().map(|(&t, &p)| (t, p)).collect();
         let plan = SubscriptionAllocator::new(self.max_subscriptions, 1).allocate(&requested);

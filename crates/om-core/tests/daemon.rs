@@ -607,3 +607,257 @@ fn history_flush_reports_prior_append_failure_once_and_writer_recovers() {
     assert_eq!(sink.health().write_errors, 1);
     assert_eq!(sink.health().store.total_ticks, 1);
 }
+
+#[tokio::test]
+async fn ipc_extensions_are_backwards_compatible_and_support_batch_quotes_and_gap_candles() {
+    use chrono::NaiveDate;
+    use om_market_history::{CandleInterval, CandleRecord};
+
+    // 1. Legacy JSON payloads omitting new optional fields deserialize cleanly.
+    let legacy_search: IpcCommand = serde_json::from_value(serde_json::json!({
+        "op": "instruments_search",
+        "query": "NIFTY",
+        "exchange": "NFO",
+        "instrument_type": "CE",
+        "limit": 10
+    }))
+    .expect("legacy InstrumentsSearch JSON must deserialize");
+    match legacy_search {
+        IpcCommand::InstrumentsSearch { expiry, strike, .. } => {
+            assert_eq!(expiry, None);
+            assert_eq!(strike, None);
+        }
+        _ => unreachable!(),
+    }
+
+    let t0 = Utc.with_ymd_and_hms(2026, 7, 15, 4, 0, 0).unwrap();
+    let legacy_candles: IpcCommand = serde_json::from_value(serde_json::json!({
+        "op": "history_candles",
+        "instrument_token": 408065,
+        "interval": "Minute1",
+        "from_utc": t0.to_rfc3339(),
+        "to_utc": (t0 + Duration::minutes(10)).to_rfc3339(),
+        "limit": 20
+    }))
+    .expect("legacy HistoryCandles JSON must deserialize");
+    match legacy_candles {
+        IpcCommand::HistoryCandles {
+            include_incomplete, ..
+        } => {
+            assert!(!include_incomplete);
+        }
+        _ => unreachable!(),
+    }
+
+    // 2. Seed instruments (EQ + NFO CE + NFO PE) and incomplete/complete candles.
+    let mem_store = Arc::new(InMemoryMarketHistoryStore::new());
+    let sink = Arc::new(OffPathHistorySink::spawn(
+        Arc::clone(&mem_store) as Arc<dyn MarketHistoryStore>,
+        32,
+    ));
+    let hub = Arc::new(MarketHub::new(
+        5,
+        MarketCalendar::default(),
+        Some(Arc::clone(&sink)),
+    ));
+    let exp = NaiveDate::from_ymd_opt(2027, 1, 28).unwrap();
+    let opt_ce = Instrument {
+        instrument_token: 555001,
+        exchange: Exchange::NFO,
+        tradingsymbol: "NIFTY27JAN25000CE".into(),
+        name: Some("NIFTY".into()),
+        instrument_type: "CE".into(),
+        segment: "NFO-OPT".into(),
+        expiry: Some(exp),
+        strike: Some(Decimal::from(25000)),
+        lot_size: 65,
+        tick_size: Decimal::new(5, 2),
+        valid_date: Utc::now().date_naive(),
+    };
+    let opt_pe = Instrument {
+        instrument_token: 555002,
+        exchange: Exchange::NFO,
+        tradingsymbol: "NIFTY27JAN25000PE".into(),
+        name: Some("NIFTY".into()),
+        instrument_type: "PE".into(),
+        segment: "NFO-OPT".into(),
+        expiry: Some(exp),
+        strike: Some(Decimal::from(25000)),
+        lot_size: 65,
+        tick_size: Decimal::new(5, 2),
+        valid_date: Utc::now().date_naive(),
+    };
+    hub.load_instruments(
+        vec![test_infy_instrument(), opt_ce, opt_pe],
+        Some(Utc::now().date_naive()),
+    );
+    hub.ingest_binary_frame(
+        &encode_kite_44b_quote_frame(408065, 150_000, 100),
+        Utc::now(),
+        Instant::now(),
+    )
+    .unwrap();
+
+    mem_store
+        .upsert_candles(&[
+            CandleRecord {
+                instrument_token: 408065,
+                exchange: Exchange::NSE,
+                tradingsymbol: "INFY".into(),
+                interval: CandleInterval::Minute1,
+                interval_start_utc: t0,
+                open: Price::from_str_exact("1500.00").unwrap(),
+                high: Price::from_str_exact("1505.00").unwrap(),
+                low: Price::from_str_exact("1498.00").unwrap(),
+                close: Price::from_str_exact("1502.00").unwrap(),
+                volume: 100,
+                oi: None,
+                is_complete: true,
+                revision: 0,
+            },
+            CandleRecord {
+                instrument_token: 408065,
+                exchange: Exchange::NSE,
+                tradingsymbol: "INFY".into(),
+                interval: CandleInterval::Minute1,
+                interval_start_utc: t0 + Duration::minutes(1),
+                open: Price::from_str_exact("1502.00").unwrap(),
+                high: Price::from_str_exact("1504.00").unwrap(),
+                low: Price::from_str_exact("1501.00").unwrap(),
+                close: Price::from_str_exact("1503.00").unwrap(),
+                volume: 50,
+                oi: None,
+                is_complete: false,
+                revision: 0,
+            },
+        ])
+        .unwrap();
+
+    let router = CoreRouter::new(hub, Some(sink));
+
+    // 3. InstrumentsSearch filters by expiry + strike + instrument_type.
+    let search = router
+        .dispatch(IpcRequest::new(IpcCommand::InstrumentsSearch {
+            query: "NIFTY".into(),
+            exchange: Some(Exchange::NFO),
+            instrument_type: Some("CE".into()),
+            expiry: Some(exp),
+            strike: Some(Decimal::from(25000)),
+            limit: 10,
+        }))
+        .await;
+    assert!(search.ok);
+    assert_eq!(search.data.as_ref().unwrap()["count"], 1);
+    assert_eq!(
+        search.data.as_ref().unwrap()["instruments"][0]["tradingsymbol"],
+        "NIFTY27JAN25000CE"
+    );
+
+    // 4. QuotesBatch returns mixed quotes + missing, and rejects empty / > 200.
+    let batch = router
+        .dispatch(IpcRequest::new(IpcCommand::QuotesBatch {
+            instruments: vec![
+                (Exchange::NSE, "INFY".into()),
+                (Exchange::NSE, "MISSING".into()),
+            ],
+            include_depth: false,
+        }))
+        .await;
+    assert!(batch.ok);
+    assert_eq!(
+        batch.data.as_ref().unwrap()["quotes"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(batch.data.as_ref().unwrap()["missing"][0], "NSE:MISSING");
+
+    let too_big = router
+        .dispatch(IpcRequest::new(IpcCommand::QuotesBatch {
+            instruments: (0..201).map(|i| (Exchange::NSE, format!("S{i}"))).collect(),
+            include_depth: false,
+        }))
+        .await;
+    assert!(!too_big.ok);
+    assert_eq!(too_big.exit_code, om_ipc::exit_codes::INVALID_INPUT);
+
+    let empty = router
+        .dispatch(IpcRequest::new(IpcCommand::QuotesBatch {
+            instruments: vec![],
+            include_depth: false,
+        }))
+        .await;
+    assert!(!empty.ok);
+    assert_eq!(empty.exit_code, om_ipc::exit_codes::INVALID_INPUT);
+
+    // 5. HistoryCandles respects include_incomplete.
+    let complete_only = router
+        .dispatch(IpcRequest::new(IpcCommand::HistoryCandles {
+            instrument_token: 408065,
+            interval: CandleInterval::Minute1,
+            from_utc: t0 - Duration::minutes(1),
+            to_utc: t0 + Duration::minutes(5),
+            limit: None,
+            include_incomplete: false,
+        }))
+        .await;
+    assert!(complete_only.ok);
+    assert_eq!(complete_only.data.as_ref().unwrap()["count"], 1);
+
+    let with_gaps = router
+        .dispatch(IpcRequest::new(IpcCommand::HistoryCandles {
+            instrument_token: 408065,
+            interval: CandleInterval::Minute1,
+            from_utc: t0 - Duration::minutes(1),
+            to_utc: t0 + Duration::minutes(5),
+            limit: None,
+            include_incomplete: true,
+        }))
+        .await;
+    assert!(with_gaps.ok);
+    assert_eq!(with_gaps.data.as_ref().unwrap()["count"], 2);
+}
+
+#[test]
+fn low_priority_watchlist_subscription_cannot_downgrade_or_evict_open_order_symbol() {
+    use om_broker::SubscriptionPriority;
+
+    let hub = MarketHub::new(5, MarketCalendar::default(), None).with_max_subscriptions(1);
+    let second = Instrument {
+        instrument_token: 738561,
+        exchange: Exchange::NSE,
+        tradingsymbol: "RELIANCE".into(),
+        name: Some("RELIANCE".into()),
+        instrument_type: "EQ".into(),
+        segment: "NSE".into(),
+        expiry: None,
+        strike: None,
+        lot_size: 1,
+        tick_size: Decimal::new(5, 2),
+        valid_date: Utc::now().date_naive(),
+    };
+    hub.load_instruments(
+        vec![test_infy_instrument(), second],
+        Some(Utc::now().date_naive()),
+    );
+
+    hub.subscribe(
+        Exchange::NSE,
+        "INFY",
+        SubscriptionPriority::OpenPositionOrOrder,
+    );
+    // Repeated lower-priority Watchlist subscribe on INFY + another symbol at cap=1 must keep INFY.
+    hub.subscribe(Exchange::NSE, "INFY", SubscriptionPriority::Watchlist);
+    hub.subscribe(Exchange::NSE, "RELIANCE", SubscriptionPriority::Watchlist);
+
+    let tokens = hub.watch_subscriptions().borrow().clone();
+    assert!(
+        tokens.contains(&408065),
+        "open-order symbol INFY must not be evicted"
+    );
+    assert!(
+        !tokens.contains(&738561),
+        "lower-priority RELIANCE must stay dropped at cap=1"
+    );
+}

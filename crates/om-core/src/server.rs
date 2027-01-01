@@ -97,13 +97,15 @@ impl CoreRouter {
                 query,
                 exchange,
                 instrument_type,
+                expiry,
+                strike,
                 limit,
             } => {
                 let matches = self.hub.instruments().search(&InstrumentSearchQuery {
                     text: (!query.trim().is_empty()).then_some(query),
                     exchange,
-                    expiry: None,
-                    strike: None,
+                    expiry,
+                    strike,
                     option_type: instrument_type,
                     limit: limit.clamp(1, 200),
                 });
@@ -114,6 +116,10 @@ impl CoreRouter {
                 tradingsymbol,
                 include_depth,
             } => self.quote(exchange, &tradingsymbol, include_depth),
+            IpcCommand::QuotesBatch {
+                instruments,
+                include_depth,
+            } => self.quotes_batch(&instruments, include_depth),
             IpcCommand::HistoryHealth => {
                 let health = self.with_history(|sink| Ok(sink.health())).await?;
                 Ok(json!(health))
@@ -140,12 +146,13 @@ impl CoreRouter {
                 from_utc,
                 to_utc,
                 limit,
+                include_incomplete,
             } => {
                 let query = CandleQuery {
                     instrument_token,
                     interval,
                     range: time_range(from_utc, to_utc)?,
-                    include_incomplete: false,
+                    include_incomplete,
                     limit,
                 };
                 let candles = self
@@ -196,6 +203,50 @@ impl CoreRouter {
                 };
                 SharedError::new(exit_codes::INVALID_INPUT, "QUOTE_NOT_FOUND", message)
             })
+    }
+
+    /// Batch quote read & subscription (`MKT-3`, `MKT-4`). Rejects empty or oversized (`> 200`)
+    /// batches; missing/un-ticked symbols are returned in `missing` rather than failing the batch.
+    fn quotes_batch(
+        &self,
+        instruments: &[(Exchange, String)],
+        include_depth: bool,
+    ) -> Result<Value, SharedError> {
+        if instruments.is_empty() || instruments.len() > 200 {
+            return Err(SharedError::new(
+                exit_codes::INVALID_INPUT,
+                "INVALID_BATCH_SIZE",
+                format!(
+                    "quotes_batch expects 1..=200 instruments (got {})",
+                    instruments.len()
+                ),
+            ));
+        }
+        let priority = if include_depth {
+            SubscriptionPriority::ActivePanel
+        } else {
+            SubscriptionPriority::Watchlist
+        };
+        let now_utc = Utc::now();
+        let now_mono = Instant::now();
+        let mut quotes = Vec::new();
+        let mut missing = Vec::new();
+        for (exchange, tradingsymbol) in instruments {
+            if self.hub.find_instrument(*exchange, tradingsymbol).is_some() {
+                self.hub.subscribe(*exchange, tradingsymbol, priority);
+            }
+            match self.hub.quote_snapshot(
+                *exchange,
+                tradingsymbol,
+                include_depth,
+                now_utc,
+                now_mono,
+            ) {
+                Some(quote) => quotes.push(quote),
+                None => missing.push(format!("{exchange:?}:{tradingsymbol}")),
+            }
+        }
+        Ok(json!({ "quotes": quotes, "missing": missing }))
     }
 
     /// Runs a history query on a blocking thread, so a slow disk never delays other connections.

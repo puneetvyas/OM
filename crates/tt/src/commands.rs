@@ -67,6 +67,8 @@ pub fn build_ipc_command(cli: &Cli) -> Result<Option<IpcCommand>, String> {
                 query: query.clone(),
                 exchange: exchange.as_deref().map(parse_exchange).transpose()?,
                 instrument_type: instrument_type.clone(),
+                expiry: None,
+                strike: None,
                 limit: *limit,
             },
         },
@@ -239,6 +241,7 @@ pub fn build_ipc_command(cli: &Cli) -> Result<Option<IpcCommand>, String> {
                 from_utc: *from,
                 to_utc: *to,
                 limit: *limit,
+                include_incomplete: false,
             },
         },
     };

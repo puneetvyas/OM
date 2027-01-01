@@ -205,11 +205,22 @@ pub enum IpcCommand {
         query: String,
         exchange: Option<Exchange>,
         instrument_type: Option<String>,
+        #[serde(default)]
+        expiry: Option<chrono::NaiveDate>,
+        #[serde(default)]
+        strike: Option<rust_decimal::Decimal>,
         limit: usize,
     },
     QuoteGet {
         exchange: Exchange,
         tradingsymbol: String,
+        include_depth: bool,
+    },
+    /// Batch quote lookup & watchlist subscription (`MKT-3`, `MKT-4`).
+    /// Never fails the whole batch when individual symbols lack a tick yet.
+    QuotesBatch {
+        instruments: Vec<(Exchange, String)>,
+        #[serde(default)]
         include_depth: bool,
     },
     HistoryTicks {
@@ -224,6 +235,10 @@ pub enum IpcCommand {
         from_utc: DateTime<Utc>,
         to_utc: DateTime<Utc>,
         limit: Option<usize>,
+        /// Defaults to `false` (preserving `tt` CLI behavior); desktop charts can pass `true`
+        /// to render gap bars marked `is_complete = false` per `ADR-27`.
+        #[serde(default)]
+        include_incomplete: bool,
     },
     HistoryHealth,
     OrderPlace(Box<PlaceOrderParams>),
@@ -414,6 +429,7 @@ impl IpcCommand {
             Self::Ping
             | Self::InstrumentsSearch { .. }
             | Self::QuoteGet { .. }
+            | Self::QuotesBatch { .. }
             | Self::HistoryTicks { .. }
             | Self::HistoryCandles { .. }
             | Self::HistoryHealth => None,
