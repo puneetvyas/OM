@@ -1,6 +1,6 @@
 # OM · Order management for Zerodha
 
-[![CI](https://github.com/puneetvyas/OM/actions/workflows/ci.yml/badge.svg)](https://github.com/puneetvyas/OM/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 [Try it](#try-it-in-five-minutes) · [How it fits together](#how-it-fits-together) · [Where to go next](#where-to-go-next) · [Visual blueprint](#visual-blueprint) · [Status](#status-at-a-glance) · [Architecture & state machine](#architecture-and-order-lifecycle) · [Safety & limits](#safety-foundations-and-known-limits) · [Run the tests](#run-the-tests) · [Roadmap](#phasing-and-roadmap) · [NSE & Kite resources](#nse-and-kite-resources)
 
@@ -207,11 +207,11 @@ stateDiagram-v2
 - Commodity and currency contracts whose size OM does not know are refused.
 - Broker adapters are public Rust types. Sending orders only through `AccountExecutor` is a rule, not something the compiler enforces.
 - Several Zerodha API questions ([`Z-1`–`Z-8`](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live)) are still open.
-- macOS is the only supported platform (Keychain); CI runs Linux tests for information.
+- macOS is the only supported platform (Keychain).
 
 ### Run the tests
 
-You need Rust `1.100` or newer (`rust-toolchain.toml` pins the CI version). Fetch locked dependencies once, then run offline:
+You need Rust `1.100` or newer (`rust-toolchain.toml` pins the toolchain version). Fetch locked dependencies once, then run offline:
 
 ```sh
 cargo fetch --locked

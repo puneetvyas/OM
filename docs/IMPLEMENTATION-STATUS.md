@@ -6,7 +6,7 @@ This page is the one place that states progress. Other documents link here.
 
 - **Now:** Phase 1D is built and merged into `main`. It is not signed off or tagged. The last signed-off milestone is `v0.4` (Phase 1C)
 - **Trading:** paper only. Live trading needs the checks `L-1`–`L-5` in [DECISIONS.md](DECISIONS.md)
-- **Evidence:** each [CI run](https://github.com/puneetvyas/OM/actions/workflows/ci.yml) reports its test counts. [TRACEABILITY.md](TRACEABILITY.md) lists the files that name each requirement
+- **Evidence:** run the [standard verification commands](DEVELOPMENT.md#2-standard-verification-commands) locally. [TRACEABILITY.md](TRACEABILITY.md) lists the files that name each requirement
 - **Workspace Crates (`Cargo.toml` version `0.1.0`):** `crates/om-domain`, `crates/om-storage`, `crates/om-market-history`, `crates/om-broker`, `crates/om-risk`, `crates/om-ipc`, `crates/om-core`, `crates/tt` *(plus optional `crates/om-market-history-duckdb`, excluded from `default-members` per `ADR-23`)*
 - **Last Updated:** 2027-01-01
 
