@@ -32,6 +32,10 @@ Only the newest commit on `main` receives fixes.
 
 An independent security review (`SEC-9`) is required before live trading.
 
+## Disclaimer
+
+OM is provided **"AS IS"** under the [Apache License, Version 2.0](LICENSE), without warranty of any kind. The author and contributors accept no responsibility or liability for how you choose to use, configure, or operate this software, or for any resulting financial, operational, or regulatory outcomes.
+
 ## Dependencies
 
 CI checks advisories, licences and sources with `cargo deny`. Accepted advisories, each with a reason, are in [deny.toml](deny.toml).

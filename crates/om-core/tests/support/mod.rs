@@ -1,11 +1,11 @@
 //! A running account with a Paper broker whose faults and delays the test controls.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, NaiveTime, Utc};
 use om_broker::{
-    BrokerAdapter, BrokerAdapterKind, BrokerError, BrokerExecutionUpdate, BrokerTradeSnapshot,
-    CancelOrderRequest, FetchBatch, HoldingSnapshot, MarginQuery, MarginsSnapshot, MarketCalendar,
-    MarketTick, ModifyOrderRequest, OrderMutationAck, PlaceOrderAck, PlaceOrderRequest,
-    PositionEntry, PositionsFetchResult, SessionInfo, TickMode,
+    ist_offset, BrokerAdapter, BrokerAdapterKind, BrokerError, BrokerExecutionUpdate,
+    BrokerTradeSnapshot, CancelOrderRequest, FetchBatch, HoldingSnapshot, MarginQuery,
+    MarginsSnapshot, MarketCalendar, MarketTick, ModifyOrderRequest, OrderMutationAck,
+    PlaceOrderAck, PlaceOrderRequest, PositionEntry, PositionsFetchResult, SessionInfo, TickMode,
 };
 use om_core::{
     spawn_account_actor, AccountActorConfig, AccountActorGuard, AccountActorHandle, MarketHub,
@@ -204,6 +204,21 @@ pub struct Rig {
     _guard: AccountActorGuard,
 }
 
+/// Calendar with NSE and MCX open all day today and tomorrow IST so tests pass after 15:30 IST
+/// and on weekends/holidays.
+pub fn open_test_calendar(now_utc: DateTime<Utc>) -> MarketCalendar {
+    let mut cal = MarketCalendar::default();
+    let today = now_utc.with_timezone(&ist_offset()).date_naive();
+    let last = NaiveTime::from_hms_nano_opt(23, 59, 59, 999_999_999).unwrap();
+    for date in today.iter_days().take(2) {
+        for exchange in [Exchange::NSE, Exchange::MCX] {
+            cal.holidays.remove(&(exchange, date));
+            cal.add_special_session(exchange, date, NaiveTime::MIN, last);
+        }
+    }
+    cal
+}
+
 impl Rig {
     pub fn start() -> Self {
         Self::start_with(ledger(), |_| {})
@@ -219,7 +234,8 @@ impl Rig {
         prepare: impl FnOnce(&FaultyBroker),
     ) -> Self {
         let now = Utc::now();
-        let hub = Arc::new(MarketHub::new(5, MarketCalendar::default(), None));
+        let calendar = open_test_calendar(now);
+        let hub = Arc::new(MarketHub::new(5, calendar.clone(), None));
         hub.load_instruments(
             vec![
                 instrument(Exchange::NSE, "INFY", INFY),
@@ -227,8 +243,9 @@ impl Rig {
             ],
             Some(now.date_naive()),
         );
-        let paper = PaperBrokerAdapter::new(
+        let paper = PaperBrokerAdapter::with_calendar(
             PaperEngineConfig::with_capital(ACCOUNT, Money::from_str_exact("1000000.00").unwrap()),
+            calendar.clone(),
             now,
         );
         paper.register_instrument(Exchange::NSE, "INFY", INFY, false, Decimal::new(5, 2));
@@ -252,7 +269,10 @@ impl Rig {
             OmConfig::from_toml_str(include_str!("../../../../config/defaults.toml")).unwrap();
         configure(&mut config);
         let (guard, _) = spawn_account_actor(
-            AccountActorConfig::paper_default(ACCOUNT, config),
+            AccountActorConfig {
+                calendar,
+                ..AccountActorConfig::paper_default(ACCOUNT, config)
+            },
             ledger,
             Arc::clone(&broker) as Arc<dyn BrokerAdapter>,
             Arc::clone(&hub),
