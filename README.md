@@ -1,7 +1,5 @@
 # OM · Order management for Zerodha
 
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
-
 [Try it](#try-it-in-five-minutes) · [How it fits together](#how-it-fits-together) · [Where to go next](#where-to-go-next) · [Visual blueprint](#visual-blueprint) · [Status](#status-at-a-glance) · [Architecture & state machine](#architecture-and-order-lifecycle) · [Safety & limits](#safety-foundations-and-known-limits) · [Run the tests](#run-the-tests) · [Roadmap](#phasing-and-roadmap) · [NSE & Kite resources](#nse-and-kite-resources)
 
 OM is a Rust service and command line for placing and tracking orders at Zerodha. It checks every order against your risk limits, records it before sending it, and never sends an order twice when a reply is lost.
@@ -255,17 +253,8 @@ Git tags track project milestones (`v0.01`, `v0.02`, `v0.3`, `v0.3.1`, `v0.4`, `
 
 ## Scope and use
 
-### Licence
+OM is a private project for personal and immediate family use ([`ADR-05`](docs/DECISIONS.md)). **All rights reserved**—this code is not open-source software, and no licence is granted for copying, modifying, distributing, or other use.
 
-OM is open-source software licensed under the **[Apache License, Version 2.0](LICENSE)**. You are free to use, study, modify, and distribute this codebase for any purpose—personal, research, or commercial—in accordance with the terms of the [Apache License, Version 2.0](LICENSE).
-
-### No Responsibility, No Warranty & Limitation of Liability
-
-> **Open-source licence & disclaimer:** You are free to use, modify, and distribute this code under the [Apache License, Version 2.0](LICENSE). The author accepts **no responsibility or liability** for how you choose to use this software, including any trading losses or regulatory obligations—see [Scope, Licence & Disclaimer](#scope-and-use).
-
-- **Use strictly at your own risk.** This software is provided **"AS IS"**, without warranty of any kind, express or implied, as set out in Sections 7 and 8 of the [Apache License, Version 2.0](LICENSE).
-- **No author responsibility.** The author and contributors have **no responsibility and accept no liability whatsoever** for however you choose to use, modify, configure, deploy, or rely on this software—including any direct or indirect financial or trading losses, unintended/duplicate/missed orders, system failures, broker API changes, account restrictions, tax consequences, or regulatory/exchange/SEBI compliance obligations.
-- **No affiliation or advice.** OM is an independent project. It is not affiliated with, endorsed by, or supported by Zerodha or any exchange, and nothing in this repository constitutes investment, trading, legal, or tax advice.
-- **v1 design scope ([`ADR-05`](docs/DECISIONS.md)).** The v1 architecture was designed for self-hosted personal and immediate-family trading rather than a hosted commercial service; anyone choosing to adapt or operate it for any other purpose does so entirely on their own responsibility and under their own compliance obligations.
+OM is provided **"AS IS"**, without warranty of any kind, and the author accepts no responsibility or liability for any trading losses, system failures, or regulatory outcomes. It is not affiliated with, endorsed by, or supported by Zerodha or any exchange, and nothing in this repository constitutes investment, trading, legal, or tax advice.
 
 
