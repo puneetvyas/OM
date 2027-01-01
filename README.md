@@ -1,6 +1,6 @@
 # OM · Order management for Zerodha
 
-[![CI](https://github.com/puneetvyas/OM/actions/workflows/ci.yml/badge.svg)](https://github.com/puneetvyas/OM/actions/workflows/ci.yml)
+[![CI](https://github.com/puneetvyas/OM/actions/workflows/ci.yml/badge.svg)](https://github.com/puneetvyas/OM/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 [Try it](#try-it-in-five-minutes) · [How it fits together](#how-it-fits-together) · [Where to go next](#where-to-go-next) · [Visual blueprint](#visual-blueprint) · [Status](#status-at-a-glance) · [Architecture & state machine](#architecture-and-order-lifecycle) · [Safety & limits](#safety-foundations-and-known-limits) · [Run the tests](#run-the-tests) · [Roadmap](#phasing-and-roadmap) · [NSE & Kite resources](#nse-and-kite-resources)
 
@@ -250,4 +250,4 @@ Git tags track project milestones (`v0.01`, `v0.02`, `v0.3`, `v0.3.1`, `v0.4`, `
 
 ## Scope and use
 
-OM is a private project for personal and immediate family use ([`ADR-05`](docs/DECISIONS.md)). It is not affiliated with Zerodha, it is not investment advice, and no licence is granted for other use.
+OM is open-source software licensed under the [Apache License, Version 2.0](LICENSE). The v1 design targets self-hosted personal and immediate-family trading ([`ADR-05`](docs/DECISIONS.md)) rather than a hosted commercial or advisory service. It is not affiliated with Zerodha, it is not investment advice, and it is provided **"AS IS"** without warranty of any kind—you are solely responsible for your own broker credentials, risk limits, regulatory compliance, and trading outcomes.

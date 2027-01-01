@@ -2,7 +2,7 @@
 
 Thank you for looking at OM. It will send orders for real money one day, so a small, well-tested change is worth more here than a large one.
 
-**Before you write code:** OM has [no licence yet](README.md#scope-and-use), so the terms for outside contributions are not settled. Please open an issue first. Questions, bug reports and reviews are welcome now.
+**Licence:** OM is licensed under the [Apache License, Version 2.0](LICENSE). Under Section 5 of the Apache-2.0 licence, any contribution you intentionally submit for inclusion in OM is licensed under the same terms. Questions, bug reports, reviews, and pull requests are welcome.
 
 ## Read in this order
 
