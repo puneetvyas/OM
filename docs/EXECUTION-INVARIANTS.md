@@ -96,8 +96,8 @@ each conversion names every field and stops compiling if one is missed.
 Cancels never wait because they remove risk. The cost is that a large Halt can use the budget and
 delay later placements, including Flatten closes, by up to one second per 8 cancels and by more if
 the per-minute cap is reached. A cancel burst can also exceed the broker's own limit; a refused
-cancel is reported and retried by the next Halt. Whether Zerodha counts modifies and cancels
-towards its limit is still open (`Z-2`).
+cancel is reported and retried by the next Halt. Zerodha shares the `10 req/s` and `400/min` rate
+limits across placements, modifies, and cancels (`Z-2`), while keeping OM's cancel-priority policy.
 
 ## Account service identity checks
 

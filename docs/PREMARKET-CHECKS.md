@@ -46,13 +46,13 @@ Authoritative specification of the 7-point pre-market readiness evaluator implem
 
 ## 4. Interaction with `market_hours::market_hours_status_ist` & `StalenessTracker`
 
-> **Scope distinction:** The `holiday_calendar` pre-market check is evaluated **globally** across all loaded exchanges for the current IST year, whereas `market_hours_status_ist` and `StalenessTracker` are **exchange-specific**. For example, on a regular `NSE` weekday in 2027 (such as `2027-01-04`), `NSE` evaluates as `Open` while the global `holiday_calendar` check returns `Warn` because `MCX` and `CDS` 2027 calendars remain marked provisional.
+> **Scope distinction:** The `holiday_calendar` pre-market check is evaluated **globally** across all loaded exchanges for the current IST year, whereas `market_hours_status_ist` and `StalenessTracker` are **exchange-specific**. Both `MCX` and `CDS` 2027 calendars are confirmed (`MCX/TRD/719/2026`, `NSE/CD/78114`), so `2027-01-04` returns `Pass`. When an exchange-year is marked provisional (tested with a synthetic 2028 calendar), `NSE` evaluates as `Open` on a regular weekday while the global `holiday_calendar` check returns `Warn`.
 
 | Calendar Scenario | `holiday_calendar` Check | `market_hours_status_ist` | `StalenessTracker::freshness` |
 | --- | --- | --- | --- |
 | Confirmed trading weekday (in hours) | `Pass` | `Open` | `Fresh` / `Stale` / `NoTickReceived` by dual-clock tick age |
 | Confirmed holiday or outside hours | `Pass` | `Closed` | `MarketClosed` (`is_stale = false`) |
-| Provisional exchange-year (`MCX`/`CDS` 2027), regular weekday in hours | `Warn` | `Open` | Dual-clock tick age decides (unlisted holidays naturally stall as `NoTickReceived`) |
+| Provisional exchange-year (e.g., synthetic 2028 fixture), regular weekday in hours | `Warn` | `Open` | Dual-clock tick age decides (unlisted holidays naturally stall as `NoTickReceived`) |
 | Provisional exchange-year, regular weekday outside hours | `Warn` | `Closed` | `MarketClosed` |
 | Provisional exchange-year, date listed as holiday or special session | `Warn` | `UncertainProvisional` | `UncertainMarketHours` (`is_stale = true`) |
 | Unconfirmed special session (`confirmed = false`, e.g., Diwali Muhurat) **today** | Paper: `Warn` · Live: `Fail` + **`HaltAutomation`** | `UncertainProvisional` | `UncertainMarketHours` (`is_stale = true`) |

@@ -799,9 +799,10 @@ async fn oauth_login_is_non_blocking_updates_status_supervises_feed_and_surfaces
             expiry_changed: None,
         }],
     };
+    let ist = chrono::FixedOffset::east_opt(5 * 3600 + 30 * 60).unwrap();
     hub.load_instruments_with_report(
         vec![instrument(Exchange::NSE, "INFY", INFY)],
-        Some(now.date_naive()),
+        Some(now.with_timezone(&ist).date_naive()),
         Some(diff),
         vec![888888],
     );

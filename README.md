@@ -201,10 +201,10 @@ stateDiagram-v2
 **Known limits:**
 
 - The service trades on paper only. Live login, live margin estimates and live latency are [open items](docs/history/phase-1d-review.md#5-open-items).
-- A day order that expires while OM is not running stays open in the ledger, with a warning, until an end-of-day step is built.
+- Prior-day `Day` orders absent from today's broker book are flagged unverified until explicit audited `tt order resolve-eod` resolution.
 - Commodity and currency contracts whose size OM does not know are refused.
 - Broker adapters are public Rust types. Sending orders only through `AccountExecutor` is a rule, not something the compiler enforces.
-- Several Zerodha API questions ([`Z-1`–`Z-8`](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live)) are still open.
+- Zerodha API facts `Z-1`–`Z-6` ([`Z-1`–`Z-8`](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live)) are verified. **R1 exit** still needs 10 real trading days of live monitoring and paper trading; **R2 live enablement** separately needs `L-1`–`L-4` (`L-3` round-trip passed, rebuild check open), `Z-7`–`Z-8`, and Oct 2027 Diwali Muhurat circulars.
 - macOS is the only supported platform (Keychain).
 
 ### Run the tests
@@ -233,9 +233,9 @@ Before a commit or pull request, run all [standard verification commands](docs/D
 | **1B · `v0.3`–`v0.3.1`** | ✅ Done | [om-broker](crates/om-broker/) (Kite Connect REST & state-bound OAuth, hardened `/usr/bin/curl`, SNTP, instrument guards, binary WS codecs, dual-clock staleness, 2026–2027 calendar, account-verified `kite` CLI, 7-point pre-market checks) | [Phase 1B review](docs/history/phase-1b-review.md) |
 | **1C · `v0.4`–`v0.4.1`** | ✅ Done | [om-risk](crates/om-risk/) (fail-closed Risk Gate `RSK-1..11`, account-owned `AccountExecutor`, exit-first `8/s` + `400/min` queue, `recover_account`, batched Halt & durable per-leg Flatten, offline Paper Engine with checked saves & April 2026 `charges.toml`) | [Phase 1C review](docs/history/phase-1c-review.md) |
 | **1D · `v0.5`** | ✅ Done | [om-ipc](crates/om-ipc/), [om-core](crates/om-core/) service (one thread per account, Halt first, reconciliation, live Kite feed, `OM_DEMO=1`, local socket), [tt](crates/tt/) CLI (`--json`, exit codes `0`, `2`–`7`), and market history with optional DuckDB/Parquet store | [Phase 1D review](docs/history/phase-1d-review.md) · [Phase 1D sign-off](docs/history/phase-1d-signoff.md) |
-| **1F (Next · CLI-first)** | Planned | Failure drills (`ACT-1`–`5`, `ACT-8`–`12`), **10 trading days of live monitoring and paper trading** soak harness with zero unexplained account differences, and CLI polish | [Functional spec](docs/spec/functional-specification.md) |
-| **1E (After 1F)** | Planned | Keyboard-first multi-monitor desktop terminal (Tauri v2 + React/TypeScript): watchlists, charts, depth ladder, order tickets, system health | [DESIGN.md](docs/DESIGN.md#8-release-1-paper--monitoring-implementation-roadmap) |
-| **R2** | Planned | Manual live execution via Kite Connect after completing [pre-live checks (`L-1`–`L-5`)](docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live) & [Zerodha API checks (`Z-1`–`Z-8`)](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live) | [DECISIONS.md](docs/DECISIONS.md) |
+| **1F · `v0.6`** | ✅ Done | Operational hardening (`SEC-2` device-authenticated trading lock, `SEC-3` encrypted backup & recoverable `--restore`, non-blocking OAuth & feed supervision, Paper delta journal, safe EOD order resolution, durable `ist_date` accepted diffs, exact-decimal margin estimate, `tt` CLI polish), `ACT-1..5` & `ACT-7..12` drills (`ACT-6` deferred to R2), 10-day clock-advancing soak, full-session `NFR-3` RSS check, and confirmed 2027 MCX/CDS calendars | [Phase 1F review](docs/history/phase-1f-review.md) · [Phase 1F sign-off](docs/history/phase-1f-signoff.md) |
+| **1E (Next)** | Planned | Keyboard-first multi-monitor desktop terminal (Tauri v2 + React/TypeScript): watchlists, charts, depth ladder, order tickets, system health | [DESIGN.md](docs/DESIGN.md#8-release-1-paper--monitoring-implementation-roadmap) |
+| **R2** | Planned | Manual live execution via Kite Connect after R1 exit (10 real trading days) and [R2 pre-live checks (`L-1`–`L-4`)](docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live) & [`Z-7`–`Z-8`](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live) *(verified: `L-5`, `Z-1`–`Z-6`; `L-3` round-trip passed, rebuild check open)* | [DECISIONS.md](docs/DECISIONS.md) |
 | **R3–R4** | Planned | Isolated Python strategy runtime & backtesting (`R3`); market replay, scanner, option stress testing & Console imports (`R4`) | [IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) |
 
 Git tags track project milestones (`v0.01`, `v0.02`, `v0.3`, `v0.3.1`, `v0.4`, `v0.4.1`, `v0.5`, ...); internal Rust crate versions in [Cargo.toml](Cargo.toml) remain `0.1.0` until R1 (`v1.0.0`).

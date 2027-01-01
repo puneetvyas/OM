@@ -884,7 +884,7 @@
         <div class="kpi-card">
           <div class="kpi-label">Execution Mode</div>
           <div class="kpi-value">Paper Live</div>
-          <div class="kpi-note">End-to-end paper trading active; Live gated on <code>L-1..5</code> &amp; <code>Z-1..8</code></div>
+          <div class="kpi-note">End-to-end paper trading active; R1 exit: 10 real trading days · R2 Live: <code>L-1..4</code> &amp; <code>Z-7..8</code></div>
         </div>
       </div>
 
@@ -957,13 +957,24 @@
                   </div>
                 </td>
               </tr>
+              <tr>
+                <td><a href="#phase-1f"><strong>+ Phase 1F</strong></a><br><code>v0.6</code> / <code>phase1F</code></td>
+                <td><span class="tag tag-green">Done · 6 rounds</span></td>
+                <td><code>om-core</code>, <code>om-storage</code>, <code>om-broker</code>, <code>om-risk</code>, <code>tt</code>, <code>holidays.toml</code></td>
+                <td><code>SEC-2</code> OS device-authenticated trading lock, <code>SEC-3</code> off-actor AES-256-GCM backups &amp; recoverable <code>--restore</code>, non-blocking OAuth &amp; feed supervision, durable <code>ist_date</code> accepted diffs, safe EOD order resolution, Paper O(1) delta journal, exact-decimal margin estimate, <code>ACT-1..5</code> &amp; <code>ACT-7..12</code> drills, 10-day clock-advancing soak, full-session <code>NFR-3</code> RSS check, and confirmed 2027 MCX/CDS calendars.</td>
+                <td>
+                  <div class="dec-pill-row">
+                    <a href="#ref-SEC-2">SEC-2</a><a href="#ref-SEC-3">SEC-3</a><a href="#ref-ACT-1">ACT-1..5</a><a href="#ref-ACT-7">ACT-7..12</a>
+                  </div>
+                </td>
+              </tr>
             </tbody>
             <tfoot>
               <tr>
                 <td><strong>= Current Phase</strong></td>
                 <td><span class="tag tag-blue">Combined System</span></td>
                 <td><strong>Every crate above</strong></td>
-                <td><strong>Complete runnable paper-trading core &amp; CLI:</strong> write-before-send SQLite ledger, HMAC audit chain, fail-closed Risk Gate, exit-first rate limiter, crash recovery, Halt/Flatten, reconciliation, live/seeded quotes, off-path history, and deterministic <code>tt</code> CLI.</td>
+                <td><strong>Hardened runnable paper-trading core &amp; CLI:</strong> write-before-send SQLite ledger, HMAC audit chain, fail-closed Risk Gate, exit-first rate limiter, crash recovery, Halt/Flatten, reconciliation, <code>SEC-2</code>/<code>SEC-3</code>, non-blocking OAuth, Paper delta journal, <code>tt</code> CLI, 10-day soak &amp; <code>NFR-3</code> RSS endurance.</td>
                 <td><strong>OD-1..6 + ADR-01..29 (all active)</strong></td>
               </tr>
             </tfoot>
@@ -975,8 +986,8 @@
             <p>Start <code>om-core</code> locally and place, modify, cancel, reconcile, halt, and flatten paper orders via <code>tt</code> with full risk checks, durable SQLite ledger, tamper-evident audit chain, and off-path market history.</p>
           </div>
           <div class="stop-box flatten" style="border-top-color:var(--purple)">
-            <h4><span>Next &amp; Gated Ahead</span><span class="tag tag-purple">1F · 1E · R2+</span></h4>
-            <p><a href="#phase-1f">Phase 1F</a> (next, CLI-first) runs failure drills, the 10-day soak &amp; CLI polish; <a href="#phase-1e">Phase 1E</a> (deferred after 1F) adds the Tauri + TypeScript desktop terminal; Live trading remains locked until pre-live checks <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live"><code>L-1..5</code> ↗</a> and <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live"><code>Z-1..8</code> ↗</a> pass.</p>
+            <h4><span>Next &amp; Gated Ahead</span><span class="tag tag-purple">1E · R2+</span></h4>
+            <p><a href="#phase-1e">Phase 1E</a> (next) adds the Tauri v2 + TypeScript desktop terminal. <strong>R1 exit</strong> needs 10 real trading days of live monitoring and paper trading; <strong>R2 Live</strong> separately needs <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live"><code>L-1..4</code> ↗</a>, <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live"><code>Z-7..8</code> ↗</a> (+ Oct 2027 Diwali Muhurat circular), and the live 6-hour Kite feed soak (<code>L-5</code> and <code>Z-1..6</code> verified).</p>
           </div>
         </div>
       </div>
@@ -1941,8 +1952,8 @@
         <a href="#phase-1b">Phase 1B</a>
         <a href="#phase-1c">Phase 1C</a>
         <a href="#phase-1d">Phase 1D</a>
-        <a href="#phase-1f">Phase 1F (Next)</a>
-        <a href="#phase-1e">Phase 1E</a>
+        <a href="#phase-1f">Phase 1F</a>
+        <a href="#phase-1e">Phase 1E (Next)</a>
         <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md">DECISIONS.md ↗</a>
         <a href="https://github.com/puneetvyas/OM/blob/main/docs/IMPLEMENTATION-STATUS.md">Published status ↗</a>
       </nav>
@@ -2052,7 +2063,7 @@
           </div>
         </div>
 
-        <div class="phase-card active-phase" id="phase-1d">
+        <div class="phase-card" id="phase-1d">
           <div class="phase-head"><span class="phase-code">PHASE 1D · ✅ v0.5 / phase1D</span><span class="chip">Daemon + CLI · 3 Reviews</span></div>
           <div class="phase-title"><code>om-core</code> Service, Reconciliation, History &amp; <code>tt</code> CLI</div>
           <div class="phase-desc">Runnable daemon with one owner thread per account, Halt-first mailbox, startup/reconnect/periodic reconciliation, live Kite WS driver, <code>0600</code> Unix socket IPC, preview-first <code>tt</code> CLI, and decoupled off-path market history (in-memory + optional DuckDB/Parquet).</div>
@@ -2073,22 +2084,22 @@
           </div>
         </div>
 
-        <div class="phase-card" id="phase-1f">
-          <div class="phase-head"><span class="phase-code">PHASE 1F · NEXT (CLI-FIRST)</span><span class="chip">R1 Exit &amp; Pre-Live Gate</span></div>
-          <div class="phase-title">Failure Drills, 10-Day Soak &amp; CLI Polish</div>
-          <div class="phase-desc">Prioritized ahead of Phase 1E (CLI-first): automated simulation of lost replies, crashes, stale feeds, rate bursts, and Kite CLI strategy blocks, CLI ergonomics polish, and a 10-day live-monitoring paper soak before unlocking R2 Live manual trading.</div>
-          <div class="chip-row"><span class="chip">ACT-1..12</span><span class="chip">NFR-1..9</span></div>
+        <div class="phase-card active-phase" id="phase-1f">
+          <div class="phase-head"><span class="phase-code">PHASE 1F · ✅ v0.6 / phase1F</span><span class="chip">6 Reviews · Signed Off</span></div>
+          <div class="phase-title">Failure Drills, Hardening, 10-Day Soak &amp; CLI Polish</div>
+          <div class="phase-desc">Completed CLI-first operational hardening: <code>SEC-2</code> device-authenticated trading lock, <code>SEC-3</code> AES-256-GCM backups &amp; recoverable <code>--restore</code>, non-blocking OAuth &amp; feed supervision, durable <code>ist_date</code> accepted diffs, safe EOD order resolution, Paper delta journal, exact-decimal margin estimate, <code>ACT-1..5</code> &amp; <code>ACT-7..12</code> drills (<code>ACT-6</code> deferred to R2), 10-day clock-advancing soak, and full-session <code>NFR-3</code> RSS check.</div>
+          <div class="chip-row"><span class="chip">SEC-2</span><span class="chip">SEC-3</span><span class="chip">ACT-1..5</span><span class="chip">ACT-7..12</span><span class="chip">NFR-1..9</span></div>
           <div class="phase-decisions">
             <div class="phase-dec-label">Pre-Live Verification Gates (Before R2 Live)</div>
             <ul class="phase-dec-list">
-              <li><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live"><code>L-1..L-5</code> ↗</a> — Live OAuth + instruments, signed-in <code>kite</code> CLI, unlocked Keychain, real macOS sleep/wake, verified 2027 MCX/CDS circulars.</li>
-              <li><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live"><code>Z-1..Z-8</code> ↗</a> — Manual verification of Zerodha API rate limits, daily caps, MCX/MTF rules, and static IP scope.</li>
+              <li><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live"><code>L-1..L-4</code> ↗</a> — Still open (live OAuth + instruments + order-book read, signed-in <code>kite</code> CLI read check, Keychain signing/rebuild check, physical macOS sleep/wake soak). <code>L-5</code> (2027 MCX/CDS circulars) verified.</li>
+              <li><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live"><code>Z-1..Z-8</code> ↗</a> — <code>Z-1..6</code> verified; <code>Z-7</code> (demo sandbox access) &amp; <code>Z-8</code> (GTT/position-conversion static IP) remain open.</li>
             </ul>
           </div>
         </div>
 
         <div class="phase-card" id="phase-1e">
-          <div class="phase-head"><span class="phase-code">PHASE 1E · DEFERRED AFTER 1F</span><span class="chip">Desktop UI</span></div>
+          <div class="phase-head"><span class="phase-code">PHASE 1E · NEXT</span><span class="chip">Desktop UI</span></div>
           <div class="phase-title">Tauri v2 + TypeScript Multi-Monitor Terminal</div>
           <div class="phase-desc">Dockable layouts, colour-linked panels, command palette, watchlists, 5-level depth, charts with 40+ indicators, alerts, and system health view talking exclusively to <code>om-core</code> IPC with zero credentials in the UI.</div>
           <div class="chip-row"><span class="chip">WSP-1..6</span><span class="chip">CHT-1..3</span><span class="chip">POS-5</span><span class="chip">ALT-1..2</span></div>

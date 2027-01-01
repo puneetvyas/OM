@@ -4,22 +4,23 @@
 #   - NSE/BSE Equity & F&O 2026: Circular NSE/CMTR/71775 (15 weekday closures + Diwali Muhurat 2026-11-08)
 #   - NSE Currency Derivatives (CDS) 2026: Circular CD71962 / NCL/CD/71921 (19 weekday closures)
 #   - MCX 2026: Official MCX circular (4 full-day closures, Jan 1 morning-only, 11 evening-only sessions)
-#   - NSE/BSE Equity & F&O 2027: Official circulars CMTR78111 & FAOP78112 (10 weekday closures + Diwali Muhurat 2027-10-29)
-#   - MCX & CDS 2027: Provisional dates below — verify against official MCX/NSE-CD 2027 circulars before Live trading!
-# Note: Muhurat sessions carry `confirmed = false` until exact timings are announced by circular, triggering pre-market warnings as the date approaches.
+#   - NSE/BSE Equity & F&O 2027: Official circulars CMTR78111 & FAOP78112 — 10 total weekday closures including 2027-10-29 Muhurat (9 [[holidays]] rows per segment)
+#   - NSE Currency Derivatives (CDS) 2027: Official circulars NSE/CD/78114 (Ref 53/2026) & NCL/CD/78137 (Ref 55/2026), Dec 22, 2026 — 14 total weekday closures including 2027-10-29 Muhurat (13 [[holidays]] rows, incl. CDS-only Feb 19, Apr 01, Apr 07, May 20)
+#   - MCX 2027: Official circular MCX/TRD/719/2026, Dec 22, 2026 (full-day closures Jan 26, Mar 26, Oct 29 Muhurat; Jan 01 morning-only; 7 evening-only sessions)
+#   - Diwali Muhurat 2026 (2026-11-08): Official per-exchange circulars dated Oct 19, 2026:
+#       NSE Equity: NSE/CMTR/76941 (Ref 149/2026; common continuous 14:20–15:15 IST before CAS close; non-CAS ran to 15:30)
+#       NSE F&O: NSE/FAOP/76940 (14:20–15:40 IST)
+#       BSE Equity: Notice 20261019-9 (common continuous 14:20–15:15 IST; non-CAS ran to 15:30)
+#       BSE F&O: Notice 20261019-10 (14:20–15:40 IST)
+#       MCX: MCX/TRD/590/2026 (14:20–15:30 IST)
+#       CDS: Aligned with equity/exchange 2026-11-08 schedule (14:20–15:30 IST; require per-exchange circular before confirming 2027-10-29)
+# Note: 2027-10-29 Diwali Muhurat carries `confirmed = false` until per-exchange Oct 2027 circulars publish exact timings, triggering pre-market warnings as the date approaches.
 
 [meta]
 covered_years = [2026, 2027]
 
 # Exchanges whose holiday dates for a given year are still pending official circular confirmation.
-# Pre-market checks warn whenever trading in a year with provisional exchange calendars.
-[[provisional_calendars]]
-exchange = "MCX"
-year = 2027
-
-[[provisional_calendars]]
-exchange = "CDS"
-year = 2027
+# Both MCX 2027 and CDS 2027 are confirmed as of Dec 22, 2026 circulars above (no active provisional calendars).
 
 # ============================================================================
 # 2026 — Full-Day Weekday Holidays: NSE, NFO, BSE, BFO (15 closures)
@@ -402,47 +403,52 @@ date = "2026-11-24"
 open_ist = "17:00"
 close_ist = "23:55"
 
-# 2026-11-08: Diwali Laxmi Pujan — Sunday Special Muhurat Trading Session
-# Provisional 18:00–19:00 IST window (`confirmed = false`); update & set `confirmed = true` once exchange circular publishes exact hours.
+# 2026-11-08: Diwali Laxmi Pujan — Sunday Special Muhurat Trading Session (Samvat 2083)
+# Confirmed per Oct 19, 2026 per-exchange circulars:
+#   - NSE Equity (NSE/CMTR/76941): common confirmed continuous window 14:20–15:15 IST (CAS stopped at 15:15; non-CAS ran to 15:30)
+#   - BSE Equity (Notice 20261019-9): common confirmed continuous window 14:20–15:15 IST (non-CAS ran to 15:30)
+#   - NFO (NSE/FAOP/76940) & BFO (Notice 20261019-10): 14:20–15:40 IST
+#   - MCX (MCX/TRD/590/2026): 14:20–15:30 IST
+#   - CDS: 14:20–15:30 IST (require explicit per-exchange circular before confirming 2027-10-29)
 [[special_sessions]]
 exchange = "NSE"
 date = "2026-11-08"
-open_ist = "18:00"
-close_ist = "19:00"
-confirmed = false
+open_ist = "14:20"
+close_ist = "15:15"
+confirmed = true
 [[special_sessions]]
 exchange = "NFO"
 date = "2026-11-08"
-open_ist = "18:00"
-close_ist = "19:00"
-confirmed = false
+open_ist = "14:20"
+close_ist = "15:40"
+confirmed = true
 [[special_sessions]]
 exchange = "BSE"
 date = "2026-11-08"
-open_ist = "18:00"
-close_ist = "19:00"
-confirmed = false
+open_ist = "14:20"
+close_ist = "15:15"
+confirmed = true
 [[special_sessions]]
 exchange = "BFO"
 date = "2026-11-08"
-open_ist = "18:00"
-close_ist = "19:00"
-confirmed = false
+open_ist = "14:20"
+close_ist = "15:40"
+confirmed = true
 [[special_sessions]]
 exchange = "CDS"
 date = "2026-11-08"
-open_ist = "18:00"
-close_ist = "19:00"
-confirmed = false
+open_ist = "14:20"
+close_ist = "15:30"
+confirmed = true
 [[special_sessions]]
 exchange = "MCX"
 date = "2026-11-08"
-open_ist = "18:00"
-close_ist = "19:00"
-confirmed = false
+open_ist = "14:20"
+close_ist = "15:30"
+confirmed = true
 
 # ============================================================================
-# 2027 — Full-Day Weekday Holidays: NSE, NFO, BSE, BFO, CDS, MCX (10 closures)
+# 2027 — Full-Day Weekday Holidays (9 NSE/BSE/NFO/BFO rows, 13 CDS rows; +1 on 2027-10-29 Muhurat below)
 # ============================================================================
 
 # 2027-01-26: Republic Day (All exchanges closed)
@@ -464,6 +470,11 @@ date = "2027-01-26"
 [[holidays]]
 exchange = "MCX"
 date = "2027-01-26"
+
+# 2027-02-19: Chhatrapati Shivaji Maharaj Jayanti (CDS only; NSE/CD/78114)
+[[holidays]]
+exchange = "CDS"
+date = "2027-02-19"
 
 # 2027-03-10: Id-Ul-Fitr (MCX evening-only below)
 [[holidays]]
@@ -523,6 +534,11 @@ date = "2027-03-26"
 [[holidays]]
 exchange = "CDS"
 date = "2027-04-01"
+
+# 2027-04-07: Gudi Padwa (CDS only; NSE/CD/78114)
+[[holidays]]
+exchange = "CDS"
+date = "2027-04-07"
 
 # 2027-04-14: Dr. Baba Saheb Ambedkar Jayanti (MCX evening-only below)
 [[holidays]]
@@ -591,6 +607,11 @@ date = "2027-05-17"
 [[holidays]]
 exchange = "CDS"
 date = "2027-05-17"
+
+# 2027-05-20: Buddha Pournima (CDS only; NSE/CD/78114)
+[[holidays]]
+exchange = "CDS"
+date = "2027-05-20"
 
 # 2027-06-16: Muharram (MCX evening-only below)
 [[holidays]]

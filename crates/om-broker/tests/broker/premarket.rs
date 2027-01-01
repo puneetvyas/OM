@@ -199,11 +199,18 @@ fn holidays_2026_2027_first_download_guards_and_quarantined_duplicates() {
     assert!(cal.has_coverage_for_year(2027));
     assert!(!cal.has_coverage_for_year(2028));
 
-    // 2027-01-26 Republic Day: confirmed closed for NSE/NFO/BSE/BFO; provisional uncertain for CDS/MCX!
+    // 2027-01-26 Republic Day: confirmed closed across all 6 exchanges (NSE/BSE/NFO/BFO/CDS/MCX)
     let rep_2027 = DateTime::parse_from_rfc3339("2027-01-26T11:00:00+05:30")
         .unwrap()
         .with_timezone(&Utc);
-    for ex in [Exchange::NSE, Exchange::NFO, Exchange::BSE, Exchange::BFO] {
+    for ex in [
+        Exchange::NSE,
+        Exchange::NFO,
+        Exchange::BSE,
+        Exchange::BFO,
+        Exchange::CDS,
+        Exchange::MCX,
+    ] {
         assert_eq!(
             market_hours_status_ist(ex, rep_2027, &cal),
             MarketHoursStatus::Closed,
@@ -211,29 +218,166 @@ fn holidays_2026_2027_first_download_guards_and_quarantined_duplicates() {
         );
         assert!(!is_within_market_hours_ist(ex, rep_2027, &cal));
     }
-    for ex in [Exchange::CDS, Exchange::MCX] {
+
+    // 2027 full CDS & MCX circular coverage (table-driven: NSE/CD/78114 & MCX/TRD/719/2026).
+    let cds_2027_holidays = [
+        "2027-01-26",
+        "2027-02-19",
+        "2027-03-10",
+        "2027-03-22",
+        "2027-03-26",
+        "2027-04-01",
+        "2027-04-07",
+        "2027-04-14",
+        "2027-04-15",
+        "2027-04-19",
+        "2027-05-17",
+        "2027-05-20",
+        "2027-06-16",
+    ];
+    for date in cds_2027_holidays {
+        let ts = DateTime::parse_from_rfc3339(&format!("{date}T11:00:00+05:30"))
+            .unwrap()
+            .with_timezone(&Utc);
         assert_eq!(
-            market_hours_status_ist(ex, rep_2027, &cal),
-            MarketHoursStatus::UncertainProvisional {
-                in_provisional_window: false
-            }
+            market_hours_status_ist(Exchange::CDS, ts, &cal),
+            MarketHoursStatus::Closed,
+            "CDS must be closed on {date}"
         );
-        assert!(!is_within_market_hours_ist(ex, rep_2027, &cal));
+    }
+    for cds_only in ["2027-02-19", "2027-04-01", "2027-04-07", "2027-05-20"] {
+        let ts = DateTime::parse_from_rfc3339(&format!("{cds_only}T11:00:00+05:30"))
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(
+            market_hours_status_ist(Exchange::NSE, ts, &cal),
+            MarketHoursStatus::Open,
+            "NSE must be open on CDS-only holiday {cds_only}"
+        );
+    }
+    // MCX full-day closures (Jan 26, Mar 26)
+    for mcx_closed in ["2027-01-26", "2027-03-26"] {
+        for hour in ["11:00", "19:00"] {
+            let ts = DateTime::parse_from_rfc3339(&format!("{mcx_closed}T{hour}:00+05:30"))
+                .unwrap()
+                .with_timezone(&Utc);
+            assert_eq!(
+                market_hours_status_ist(Exchange::MCX, ts, &cal),
+                MarketHoursStatus::Closed,
+                "MCX must be closed on {mcx_closed} {hour} IST"
+            );
+        }
+    }
+    // MCX 2027-01-01 New Year Day: morning Open (11:00), evening Closed (19:00)
+    assert_eq!(
+        market_hours_status_ist(
+            Exchange::MCX,
+            DateTime::parse_from_rfc3339("2027-01-01T11:00:00+05:30")
+                .unwrap()
+                .with_timezone(&Utc),
+            &cal
+        ),
+        MarketHoursStatus::Open
+    );
+    assert_eq!(
+        market_hours_status_ist(
+            Exchange::MCX,
+            DateTime::parse_from_rfc3339("2027-01-01T19:00:00+05:30")
+                .unwrap()
+                .with_timezone(&Utc),
+            &cal
+        ),
+        MarketHoursStatus::Closed
+    );
+    // MCX 2027 evening-only sessions: morning Closed (11:00), evening Open (19:00)
+    for mcx_evening in [
+        "2027-03-10",
+        "2027-03-22",
+        "2027-04-14",
+        "2027-04-15",
+        "2027-04-19",
+        "2027-05-17",
+        "2027-06-16",
+    ] {
+        let am = DateTime::parse_from_rfc3339(&format!("{mcx_evening}T11:00:00+05:30"))
+            .unwrap()
+            .with_timezone(&Utc);
+        let pm = DateTime::parse_from_rfc3339(&format!("{mcx_evening}T19:00:00+05:30"))
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(
+            market_hours_status_ist(Exchange::MCX, am, &cal),
+            MarketHoursStatus::Closed,
+            "MCX morning must be closed on {mcx_evening}"
+        );
+        assert_eq!(
+            market_hours_status_ist(Exchange::MCX, pm, &cal),
+            MarketHoursStatus::Open,
+            "MCX evening must be open on {mcx_evening}"
+        );
     }
 
-    // 2026-11-08 Sunday Diwali Muhurat Trading is provisional (`confirmed = false`), so
+    // 2026-11-08 Sunday Diwali Muhurat Trading: common confirmed continuous window ends 15:15
+    // for NSE/BSE (before CAS closing auction), 15:30 for MCX/CDS, and 15:40 for NFO/BFO.
+    let muhurat_2026 = DateTime::parse_from_rfc3339("2026-11-08T14:30:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    for ex in [
+        Exchange::NSE,
+        Exchange::BSE,
+        Exchange::NFO,
+        Exchange::MCX,
+        Exchange::BFO,
+    ] {
+        assert_eq!(
+            market_hours_status_ist(ex, muhurat_2026, &cal),
+            MarketHoursStatus::Open,
+            "{ex} must be confirmed Open during 2026-11-08 Diwali Muhurat"
+        );
+        assert!(is_within_market_hours_ist(ex, muhurat_2026, &cal));
+    }
+    let muhurat_1520 = DateTime::parse_from_rfc3339("2026-11-08T15:20:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert_eq!(
+        market_hours_status_ist(Exchange::NSE, muhurat_1520, &cal),
+        MarketHoursStatus::Closed,
+        "NSE must be Closed at 15:20 IST (common continuous window ends 15:15 for CAS)"
+    );
+    assert_eq!(
+        market_hours_status_ist(Exchange::BSE, muhurat_1520, &cal),
+        MarketHoursStatus::Closed,
+        "BSE must be Closed at 15:20 IST (common continuous window ends 15:15 for CAS)"
+    );
+    assert_eq!(
+        market_hours_status_ist(Exchange::NFO, muhurat_1520, &cal),
+        MarketHoursStatus::Open
+    );
+    let muhurat_1535 = DateTime::parse_from_rfc3339("2026-11-08T15:35:00+05:30")
+        .unwrap()
+        .with_timezone(&Utc);
+    assert_eq!(
+        market_hours_status_ist(Exchange::MCX, muhurat_1535, &cal),
+        MarketHoursStatus::Closed
+    );
+    assert_eq!(
+        market_hours_status_ist(Exchange::NFO, muhurat_1535, &cal),
+        MarketHoursStatus::Open
+    );
+
+    // 2027-10-29 Diwali Muhurat Trading remains provisional (`confirmed = false`), so
     // `market_hours_status_ist` reports `UncertainProvisional` (never blindly `Open`)!
-    let muhurat_2026 = DateTime::parse_from_rfc3339("2026-11-08T18:30:00+05:30")
+    let muhurat_2027 = DateTime::parse_from_rfc3339("2027-10-29T18:30:00+05:30")
         .unwrap()
         .with_timezone(&Utc);
     for ex in [Exchange::NSE, Exchange::MCX, Exchange::BFO] {
         assert_eq!(
-            market_hours_status_ist(ex, muhurat_2026, &cal),
+            market_hours_status_ist(ex, muhurat_2027, &cal),
             MarketHoursStatus::UncertainProvisional {
                 in_provisional_window: true
             }
         );
-        assert!(!is_within_market_hours_ist(ex, muhurat_2026, &cal));
+        assert!(!is_within_market_hours_ist(ex, muhurat_2027, &cal));
     }
 
     // 2026-03-03 Holi: NSE closed, MCX morning closed (11:00 IST), MCX evening open (19:00 IST)
@@ -435,46 +579,43 @@ fn stale_clock_missing_calendar_and_unconfirmed_muhurat_warnings() {
         CheckStatus::Warn
     );
 
-    // 3) Approaching unconfirmed Diwali Muhurat session (2026-11-08 & 2027-10-29) warns!
-    for (check_ts, check_date, expected_muhurat) in [
-        ("2026-11-01T09:00:00+05:30", (2026, 11, 1), "2026-11-08"),
-        ("2027-10-20T09:00:00+05:30", (2027, 10, 20), "2027-10-29"),
-    ] {
-        let ts = DateTime::parse_from_rfc3339(check_ts)
-            .unwrap()
-            .with_timezone(&Utc);
-        let d = NaiveDate::from_ymd_opt(check_date.0, check_date.1, check_date.2).unwrap();
-        let mut s = live_session.clone();
-        s.login_utc = Some(ts);
-        s.expires_utc = Some(ts + Duration::hours(20));
-        let mut m = fresh_margins.clone();
-        m.fetched_utc = ts - Duration::seconds(5);
-        let rep = run_premarket_checks(&PreMarketInputs {
-            now_utc: ts,
-            mode: TradingMode::Live,
-            config: &cfg,
-            session: &s,
-            observed_egress_ip: Some("198.51.100.10"),
-            registered_static_ips: &["198.51.100.10".into()],
-            clock_measurement: Some(SntpMeasurement::from_offset_ms(0, 15, ts)),
-            instrument_master_valid_date: Some(d),
-            instrument_diff: None,
-            instrument_conflicting_duplicates: &[],
-            calendar: Some(&cal),
-            feed_healthy: true,
-            margins: Ok(&m),
-        });
-        assert_eq!(rep.verdict, PreMarketVerdict::ReadyWithWarnings);
-        let cal_item = rep
-            .checks
-            .iter()
-            .find(|c| c.id == "holiday_calendar")
-            .unwrap();
-        assert_eq!(cal_item.status, CheckStatus::Warn);
-        assert!(
-            cal_item.detail.contains(expected_muhurat),
-            "expected warning to mention {expected_muhurat}, got: {}",
-            cal_item.detail
-        );
-    }
+    // 3) Approaching unconfirmed Diwali Muhurat session (2027-10-29) warns!
+    let (check_ts, check_date, expected_muhurat) =
+        ("2027-10-20T09:00:00+05:30", (2027, 10, 20), "2027-10-29");
+    let ts = DateTime::parse_from_rfc3339(check_ts)
+        .unwrap()
+        .with_timezone(&Utc);
+    let d = NaiveDate::from_ymd_opt(check_date.0, check_date.1, check_date.2).unwrap();
+    let mut s = live_session.clone();
+    s.login_utc = Some(ts);
+    s.expires_utc = Some(ts + Duration::hours(20));
+    let mut m = fresh_margins.clone();
+    m.fetched_utc = ts - Duration::seconds(5);
+    let rep = run_premarket_checks(&PreMarketInputs {
+        now_utc: ts,
+        mode: TradingMode::Live,
+        config: &cfg,
+        session: &s,
+        observed_egress_ip: Some("198.51.100.10"),
+        registered_static_ips: &["198.51.100.10".into()],
+        clock_measurement: Some(SntpMeasurement::from_offset_ms(0, 15, ts)),
+        instrument_master_valid_date: Some(d),
+        instrument_diff: None,
+        instrument_conflicting_duplicates: &[],
+        calendar: Some(&cal),
+        feed_healthy: true,
+        margins: Ok(&m),
+    });
+    assert_eq!(rep.verdict, PreMarketVerdict::ReadyWithWarnings);
+    let cal_item = rep
+        .checks
+        .iter()
+        .find(|c| c.id == "holiday_calendar")
+        .unwrap();
+    assert_eq!(cal_item.status, CheckStatus::Warn);
+    assert!(
+        cal_item.detail.contains(expected_muhurat),
+        "expected warning to mention {expected_muhurat}, got: {}",
+        cal_item.detail
+    );
 }

@@ -37,7 +37,6 @@ Each is small and does not touch the order path.
 | Name the requirement in tests that already cover it. [TRACEABILITY.md](docs/TRACEABILITY.md) shows the gaps | `crates/*/tests` |
 | Add more shares to the demo | `config/demo-instruments.csv` |
 | Report what fails on Linux | `crates/om-storage/src/keychain.rs` |
-| Confirm the 2027 MCX and currency holidays once the exchanges publish them (`L-5`) | `config/holidays.toml` |
 | Add contract sizes for more commodities, with a source for each | `crates/om-core/src/market_data/contracts.rs` |
 | Pass real instrument differences to the pre-market check, which now receives none | `crates/om-core/src/actor/commands/account.rs` |
 

@@ -14,7 +14,7 @@ tick_retention_days = 30            # Default rolling retention for raw ticks
 [broker.zerodha_limits]
 max_orders_per_sec = 10             # SEBI retail algo / Zerodha hard ceiling
 max_orders_per_min = 400
-max_orders_per_day = 5000           # Verify Z-3 before R2 live
+max_orders_per_day = 5000           # Confirmed Zerodha cap (Z-3)
 max_modifications_per_order = 25    # Hard cap per order
 modification_warn_at = 20           # Warn trader before hitting cap
 max_ws_instruments_per_conn = 3000
