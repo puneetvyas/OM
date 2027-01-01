@@ -463,6 +463,78 @@ impl Ledger {
         Ok(order_count == 0 && audit_count == 0)
     }
 
+    /// Loads an account record by `account_id` (Phase 1D core daemon / risk snapshot).
+    pub fn get_account(&self, account_id: &str) -> Result<Option<AccountRecord>, StorageError> {
+        use rusqlite::OptionalExtension;
+        type RawAccountRow = (
+            String,
+            String,
+            String,
+            String,
+            String,
+            i32,
+            Option<String>,
+            String,
+        );
+        let row: Option<RawAccountRow> = self
+            .conn
+            .query_row(
+                "SELECT account_id, label, color_hex, mode_default, bod_capital_dec, is_halted, halt_reason, updated_utc
+                 FROM accounts WHERE account_id = ?1",
+                [account_id],
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                        r.get(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((
+            account_id,
+            label,
+            color_hex,
+            mode_str,
+            bod_str,
+            is_halted,
+            halt_reason,
+            updated_str,
+        )) = row
+        else {
+            return Ok(None);
+        };
+        let mode_default = match mode_str.trim().to_ascii_uppercase().as_str() {
+            "PAPER" => TradingMode::Paper,
+            "LIVE" => TradingMode::Live,
+            other => {
+                return Err(StorageError::Domain(format!(
+                    "invalid mode_default '{other}'"
+                )));
+            }
+        };
+        let bod_capital = Money::from_str_exact(&bod_str)
+            .map_err(|e| StorageError::Domain(format!("invalid bod_capital '{bod_str}': {e}")))?;
+        let updated_utc = DateTime::parse_from_rfc3339(&updated_str)
+            .map_err(|e| StorageError::Domain(format!("invalid updated_utc '{updated_str}': {e}")))?
+            .with_timezone(&Utc);
+        Ok(Some(AccountRecord {
+            account_id,
+            label,
+            color_hex,
+            mode_default,
+            bod_capital,
+            is_halted: is_halted != 0 || self.integrity_failed,
+            halt_reason,
+            updated_utc,
+        }))
+    }
+
     /// Inserts a new account or refreshes metadata/capital on conflict.
     ///
     /// **STP-5 (Blocker #9):** Never overwrites `is_halted` or `halt_reason` on an existing account.

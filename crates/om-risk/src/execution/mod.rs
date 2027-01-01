@@ -245,6 +245,10 @@ impl<'a> AccountExecutor<'a> {
         self.ctx.mode()
     }
 
+    pub fn is_recovered(&self) -> bool {
+        self.recovered
+    }
+
     pub(crate) fn context(&self) -> &AccountExecutionContext<'a> {
         &self.ctx
     }

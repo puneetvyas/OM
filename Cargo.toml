@@ -6,6 +6,17 @@ members = [
     "crates/om-broker",
     "crates/om-risk",
     "crates/om-market-history",
+    "crates/om-core",
+    "crates/tt",
+]
+default-members = [
+    "crates/om-domain",
+    "crates/om-storage",
+    "crates/om-broker",
+    "crates/om-risk",
+    "crates/om-market-history",
+    "crates/om-core",
+    "crates/tt",
 ]
 
 [workspace.package]
@@ -15,11 +26,16 @@ authors = ["Puneet Vyas"]
 
 [workspace.dependencies]
 chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive"] }
+clap_complete = "4.5"
+futures-util = "0.3"
 rusqlite = { version = "0.32", features = ["bundled", "chrono"] }
 rust_decimal = { version = "1.36", features = ["serde", "serde-with-str"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 thiserror = "2.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 toml = "0.8"
 uuid = { version = "1.11", features = ["v4", "v7", "serde"] }

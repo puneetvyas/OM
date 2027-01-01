@@ -314,6 +314,13 @@ impl Default for RetentionPolicy {
     }
 }
 
+impl RetentionPolicy {
+    /// Returns the UTC timestamp strictly before which raw ticks should be pruned.
+    pub fn tick_cutoff(self, now_utc: DateTime<Utc>) -> DateTime<Utc> {
+        normalize_utc_micros(now_utc - chrono::Duration::days(i64::from(self.max_tick_days)))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarketHistoryHealth {
     pub backend: HistoryBackendKind,
@@ -353,6 +360,11 @@ pub trait MarketHistoryStore: Send + Sync {
         &self,
         cutoff_utc: DateTime<Utc>,
     ) -> Result<PruneResult, MarketHistoryError>;
+
+    /// Flushes any buffered analytical writes to durable storage (no-op for in-memory stores).
+    fn flush(&self) -> Result<(), MarketHistoryError> {
+        Ok(())
+    }
 
     /// Reports explicit backend identity, durability, counts, and health state.
     fn health(&self) -> MarketHistoryHealth;

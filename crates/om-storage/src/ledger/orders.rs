@@ -106,6 +106,77 @@ impl Ledger {
             .transpose()
     }
 
+    /// Lookup by broker-assigned `broker_order_id` scoped to `(account_id, mode)` (Phase 1D reconciliation).
+    pub fn find_by_broker_order_id(
+        &self,
+        account_id: &str,
+        mode: TradingMode,
+        broker_order_id: &str,
+    ) -> Result<Option<Order>, StorageError> {
+        self.conn
+            .query_row(
+                &format!(
+                    "{SELECT_ORDER_COLS} FROM orders
+                     WHERE account_id = ?1 AND mode = ?2 AND broker_order_id = ?3
+                     ORDER BY created_utc DESC, rowid DESC LIMIT 1"
+                ),
+                params![account_id, mode.as_db_str(), broker_order_id],
+                row_to_order,
+            )
+            .optional()?
+            .transpose()
+    }
+
+    /// Lists orders for one `(account_id, mode)` newest first (bounded by `limit`, Phase 1D CLI/reconcile).
+    pub fn list_orders_for_account(
+        &self,
+        account_id: &str,
+        mode: TradingMode,
+        limit: usize,
+    ) -> Result<Vec<Order>, StorageError> {
+        let cap = limit.clamp(1, 5_000) as i64;
+        let mut stmt = self.conn.prepare(&format!(
+            "{SELECT_ORDER_COLS} FROM orders
+             WHERE account_id = ?1 AND mode = ?2
+             ORDER BY created_utc DESC, rowid DESC
+             LIMIT ?3"
+        ))?;
+        let rows = stmt.query_map(params![account_id, mode.as_db_str(), cap], row_to_order)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// Total persisted orders for `(account_id, mode)` (used for `ADR-13` empty-DB cold-boot detection).
+    pub fn count_orders_for_account(
+        &self,
+        account_id: &str,
+        mode: TradingMode,
+    ) -> Result<usize, StorageError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM orders WHERE account_id = ?1 AND mode = ?2",
+            params![account_id, mode.as_db_str()],
+            |r| r.get(0),
+        )?;
+        Ok(count.max(0) as usize)
+    }
+
+    /// Count of non-blocked orders created at or after `since_utc` for `RSK-9` daily order count.
+    pub fn count_orders_since(
+        &self,
+        account_id: &str,
+        mode: TradingMode,
+        since_utc: DateTime<Utc>,
+    ) -> Result<u32, StorageError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM orders
+             WHERE account_id = ?1 AND mode = ?2
+               AND created_utc >= ?3
+               AND state != 'Draft' AND state != 'Blocked'",
+            params![account_id, mode.as_db_str(), since_utc.to_rfc3339()],
+            |r| r.get(0),
+        )?;
+        Ok(count.clamp(0, i64::from(u32::MAX)) as u32)
+    }
+
     /// Crash-boot safety step 1 (ADR-09): promotes every persisted `Submitting` row to `Unknown`.
     pub fn promote_submitting_to_unknown_on_boot(
         &mut self,
