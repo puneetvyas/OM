@@ -14,20 +14,25 @@ Operational reference for building, linting, testing, and verifying the OM Rust 
 
 ## 2. Standard Verification Commands
 
-Run all four commands before committing or tagging a release (no checked-in CI workflow exists yet, so these are the mandatory local release gates):
+Run all four commands before committing or tagging a release (no checked-in CI workflow exists yet, so these are the mandatory local release gates). By design (`ADR-23`), `[workspace] default-members` excludes `om-market-history-duckdb` so routine builds stay fast (~1–2s incremental):
 
 ```sh
 # 1. Formatting check
 cargo fmt --all -- --check
 
-# 2. Strict lint across all targets (lib, tests, future bins)
-cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+# 2. Strict lint across default workspace crates (lib, tests, bins)
+cargo clippy --all-targets --locked --offline -- -D warnings
 
-# 3. Full workspace test suite including mandatory installed `kite` CLI dry-run contract test
-OM_REQUIRE_KITE_CLI=1 cargo test --workspace --locked --offline
+# 3. Default workspace test suite including mandatory installed `kite` CLI dry-run contract test
+OM_REQUIRE_KITE_CLI=1 cargo test --locked --offline
 
 # 4. Rustdoc build with warnings denied
-RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline
+RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked --offline
+
+# 5. Optional DuckDB + Parquet adapter verification (Phase 1D-3; ~77s cold C++ compile, ~1s warm)
+cargo clippy -p om-market-history-duckdb --all-targets --locked --offline -- -D warnings
+cargo test -p om-market-history-duckdb --locked --offline
+cargo check -p om-core --features duckdb-history --locked --offline
 ```
 
 *(Omit `--offline` if dependencies are not yet cached in `~/.cargo`.)*
@@ -36,18 +41,22 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked --offline
 
 ## 3. Test Suite Breakdown
 
-As of Phase 1C (`v0.4`): **133 default tests pass, 0 fail, 2 ignored** (including 2 `compile_fail` doctests).
+As of Phase 1D (`phase-1d`): **140 default tests pass, 0 fail, 3 ignored** (including 2 `compile_fail` doctests), plus **2** optional `om-market-history-duckdb` contract & Parquet durability tests (**142 total**).
 
 | Crate / Target | Tests | Coverage |
 | --- | ---: | --- |
 | `om-domain` (unit) | 20 | Decimal money/ticks, 10-state FSM + exhaustive state×event matrix, `ClientTag`, risk config + `RSK-11` `restricted_hours` + mixed tightening split & baseline tightening merge, 3-tier reconciliation matcher |
-| `om-storage` (unit) | 20 (+1 ignored) | Atomic Migrations 001–003, chronological 1-tx admission, `find_by_internal_id`, batched Halt transitions, ledger transactions, fills, HMAC-SHA256 audit chain + external anchor failure matrix, Keychain redaction |
+| `om-storage` (unit) | 20 (+1 ignored) | Atomic Migrations 001–003, chronological 1-tx admission, `find_by_internal_id`, batched Halt transitions, ledger transactions (`ledger/` split), fills, HMAC-SHA256 audit chain + external anchor failure matrix, Keychain redaction |
+| `om-market-history` (unit) | 2 | Reusable `MarketHistoryStore` contract test suite (`InMemoryMarketHistoryStore`: UTC microsecond ordering, deduplication, late ticks, monotonic candle revision corrections, retention pruning, explicit durability & fault injection) |
 | `om-broker` (unit) | 4 | Mutation failure classes, HTTP secret redaction, IST `06:00` expiry boundaries, OAuth session persistence & pinning |
-| `om-broker` (`tests/phase_1b_review.rs`) | 29 (+1 ignored) | Paper-mode isolation, 3-op REST & CLI reply matrices, Zerodha sample fixtures, `market_protection`, instrument guards & quarantine, binary WS codecs, dual-clock staleness + macOS sleep simulation, 2026–2027 holiday calendar, 7-point pre-market checks, `curl` `globoff` + `broker_order_id`, account-verified CLI reads/mutations, and real installed `kite` CLI dry-run contract test |
+| `om-broker` (`tests/phase_1b_review.rs`) | 29 (+1 ignored) | Paper-mode isolation, 3-op REST & CLI reply matrices, Zerodha sample fixtures, `market_protection`, instrument guards & quarantine, binary WS codecs, dual-clock staleness + macOS sleep simulation, 2026–2027 holiday calendar, 7-point pre-market checks, `curl` `globoff` + `broker_order_id`, account-verified CLI reads/mutations/`session_info()` (`R8-1`), and real installed `kite` CLI dry-run contract test |
 | `om-risk` (unit + doctests) | 8 + 2 | Approval-to-order binding, exit-first queue, both rate caps, clock steps, deadlines; proof that other crates cannot reach the queue |
 | `om-risk` (`tests/execution_invariants.rs`) | 35 | One or more tests per Round 3, 4 and 5 review finding, including restarts with a new executor. See [EXECUTION-INVARIANTS.md](EXECUTION-INVARIANTS.md) |
-| `om-risk` (`tests/phase_1c_review.rs`) | 11 | Full `RSK-1..11` + `MarginFresh` + MCX multiplier + `P0-E` double-sell block, baseline-aware `defaults.toml` tightening merge + rollover persistence, `AccountExecutor` (`ExecutionCommand::{Place, ConfirmWarningDraft, Replace, Cancel}`, split `submit`/`dispatch_ready`, chronological `order_events`, authoritative SQLite dequeue checks, account isolation, budgeted cancels), batched Halt (429 retry, stale version, audit failure, CNC holdings, oversized stops, Flatten preservation), durable per-`(Exchange, Symbol, Product)` Flatten (post-broker DB error preservation, TTL drop recovery, `BoundedLimit` stale-feed close, affirmative barrier/position checks, zero double-cancels), modular `paper/` engine (`QuoteBook`, ₹1 option Auto floor, weekend/closed guard, Friday->Monday expiry, single-charge split CNC sale, 100% option buyer premium, auto-save persistence, April 2026 `charges.toml`), and `NFR-7` 5s feed warning |
+| `om-risk` (`tests/phase_1c_review.rs`) | 12 | Full `RSK-1..11` + `MarginFresh` + MCX multiplier + `G-5.3` `InstrumentMeta` in Flatten + `P0-E` double-sell block, baseline-aware `defaults.toml` tightening merge + rollover persistence, `AccountExecutor`, batched Halt, durable per-`(Exchange, Symbol, Product)` Flatten, modular `paper/` engine, and `NFR-7` 5s feed warning |
 | `om-risk` (`tests/perf_nfr.rs`) | 4 | `NFR-2` wall time from confirmation to broker entry (p99 limit 50 ms in release), 50-order Halt, paper trading with saves on every change, and `NFR-3` tick scaling |
+| `om-core` (`tests/phase_1d_core.rs`) | 3 (+1 ignored) | `0600` Unix socket permissions, IPC `schema_version` enforcement, zero secrets, off-path `MarketHistoryStore` fault isolation & production backend guard (`ADR-23`), 44B Kite binary frame decode, dual-clock macOS sleep staleness (`R7-1`), Empty-DB Cold Boot `HALTED` + external order import (`ADR-13`), Tier-1 `client_tag` match + `cancel_requested` latch auto-cancel (`ADR-08`), and WS-Buffer-First postback drain (`ADR-09`) |
+| `tt` (`tests/phase_1d_cli.rs`) | 1 | Full CLI end-to-end suite: `completions`, `quote`, `instruments search`, preview-first `order buy`, `--request-id` idempotency (`CLI-6`), `RSK-1` block (`exit 3`), `RSK-7` draft + `confirm-draft`, broker reject (`exit 4`), ambiguous reply (`exit 7`) + `reconcile`, immediate `risk halt`, confirmed `risk resume` & `risk flatten`, `doctor --json`, and transport unavailable (`exit 6`) |
+| `om-market-history-duckdb` (`tests/contract.rs`, optional) | 2 | Runs the full shared `run_market_history_contract_suite` against `DuckDbMarketHistoryStore`, plus reopen durability (`DECIMAL(18, 4)` + UTC micros) and atomic ZSTD Parquet partition export verified via `read_parquet` |
 
 ### Release Performance Regression Command (`NFR-2` & `NFR-3`)
 
@@ -66,6 +75,11 @@ cargo test --release --locked --offline -p om-risk --test perf_nfr -- --nocaptur
    ```sh
    cargo test --offline -p om-storage \
      macos_native_keychain_round_trip_with_special_chars -- --ignored
+   ```
+3. **Real Unix domain socket IPC round-trip test** (binds `0600` Unix socket and connects via `UnixStream` outside restricted sandboxes):
+   ```sh
+   cargo test --offline -p om-core --test phase_1d_core \
+     real_unix_domain_socket_round_trip_0600 -- --ignored
    ```
 
 ---

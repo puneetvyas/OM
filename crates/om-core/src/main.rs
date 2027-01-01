@@ -61,11 +61,21 @@ async fn run() -> Result<(), String> {
 
     let history_store: Arc<dyn om_market_history::MarketHistoryStore> = match history_backend {
         MarketHistoryBackendConfig::InMemory => Arc::new(InMemoryMarketHistoryStore::new()),
-        MarketHistoryBackendConfig::DuckDbParquet { .. } => {
-            return Err(
-                "DuckDB/Parquet backend requires building with the `om-market-history-duckdb` adapter (Phase 1D-3); set OM_DEV_IN_MEMORY_HISTORY=1 for local Paper dev runs"
-                    .into(),
-            );
+        MarketHistoryBackendConfig::DuckDbParquet { data_dir } => {
+            #[cfg(feature = "duckdb-history")]
+            {
+                let store = om_market_history_duckdb::DuckDbMarketHistoryStore::open(&data_dir)
+                    .map_err(|e| format!("failed to open DuckDB market history store: {e}"))?;
+                Arc::new(store)
+            }
+            #[cfg(not(feature = "duckdb-history"))]
+            {
+                let _ = data_dir;
+                return Err(
+                    "DuckDB/Parquet backend requires building om-core with `--features duckdb-history`; set OM_DEV_IN_MEMORY_HISTORY=1 for local Paper dev runs"
+                        .into(),
+                );
+            }
         }
     };
     let history_sink = Arc::new(OffPathHistorySink::spawn(history_store, 8192));

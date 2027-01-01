@@ -4,12 +4,17 @@ version.workspace = true
 edition.workspace = true
 authors.workspace = true
 
+[features]
+default = []
+duckdb-history = ["dep:om-market-history-duckdb"]
+
 [dependencies]
 chrono.workspace = true
 futures-util.workspace = true
 om-broker = { path = "../om-broker" }
 om-domain = { path = "../om-domain" }
 om-market-history = { path = "../om-market-history" }
+om-market-history-duckdb = { path = "../om-market-history-duckdb", optional = true }
 om-risk = { path = "../om-risk" }
 om-storage = { path = "../om-storage" }
 rust_decimal.workspace = true

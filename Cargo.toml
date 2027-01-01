@@ -6,9 +6,11 @@ members = [
     "crates/om-broker",
     "crates/om-risk",
     "crates/om-market-history",
+    "crates/om-market-history-duckdb",
     "crates/om-core",
     "crates/tt",
 ]
+# Keep DuckDB/Parquet out of default builds to preserve the ~2s Rust dev feedback loop (ADR-23).
 default-members = [
     "crates/om-domain",
     "crates/om-storage",
