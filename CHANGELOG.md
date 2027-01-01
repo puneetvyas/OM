@@ -2,6 +2,24 @@
 
 Milestones are Git tags. Crate versions stay at `0.1.0` until Release 1. Each phase has a [review record](docs/history/README.md).
 
+## v0.6 (Phase 1F) · 1 January 2027
+
+Phase 1F: CLI-first operational hardening, `SEC-2` OS device-authenticated trading lock, `SEC-3` encrypted backup & disaster-recovery restore, live non-blocking OAuth login/logout with feed supervision, Paper Engine O(1) delta journal, exact-decimal Kite margin estimation, `tt` CLI polish, `ACT-1..5` & `ACT-7..12` failure drills (`ACT-6` deferred to R2 with `ORD-9`/`ORD-10`), 10-day clock-advancing soak, and full-session `NFR-3` 3,000-instrument RSS endurance verification.
+
+### Added
+- `SEC-2` idle and manual trading lock (`tt risk lock` / `tt risk unlock`, durable `trading_lock_state` table via Migration 005, macOS `Security.framework` device auth via `MacOsDeviceAuthenticator`, queued-entry withdrawal while keeping Halt/Cancel/Flatten active)
+- `SEC-3` off-actor AES-256-GCM encrypted backups (`tt backup create` / `tt backup verify`) and offline verified disaster-recovery restore (`om-core --restore` with home lock, recoverable `.restore-in-progress.json` cutover, Paper bundle at shared quiescent checkpoint, disaster-recovery halt, `RiskCheck`/`Submitting` -> `Unknown` promotion, and Flatten abandonment)
+- Non-blocking OAuth login & logout (`tt session login` / `tt session logout`, configurable `OM_KITE_CALLBACK_PORT`, `om-core --store-kite-credentials`, unified `KiteSessionManager` Keychain bundle, and live feed supervision)
+- Exact-decimal `KiteConnectAdapter::estimate_margin` (`POST /margins/orders`, lossless `RawValue` parsing, zero floats)
+- Safe prior-day order handling: flags unverified absent prior-day `Day` orders and adds explicit audited `tt order resolve-eod`
+- Paper Engine O(1) checksummed delta journal (`paper-<account>.json.journal.ndjson`) with generation binding, torn-tail recovery, automatic compaction, and off-lock backup export
+- R1 acceptance failure drills (`ACT-1..5`, `ACT-7..12`), 10-day clock-advancing paper soak harness, and full-session `NFR-3` 3,000-instrument endurance/RSS test (`+0.5 MiB` across 6.75M ticks / 375 simulated minutes)
+
+### Changed
+- Durable `ist_date`-scoped accepted position differences (Migration 005) with atomic `resume`, immediate pruning on resolution, continuous-run date rollover, and fail-closed clean-shutdown sentinel
+- `tt` CLI ergonomics: human tables and warning banners, explicit incomplete coverage warning on `unsupported_count > 0`, `tt quote --depth` 5-level BID/ASK ladder, client-side relative backup path resolution, and daily instrument diffs / quarantined duplicate tokens in `tt doctor` & `tt session premarket`
+- Deferred `ACT-6` (multi-leg basket rejection) to Release 2 alongside `ORD-9`/`ORD-10`
+
 ## v0.5 · 1 January 2027
 
 Phase 1D: core service (`om-core`), companion CLI (`tt`), shared IPC (`om-ipc`), market history & optional DuckDB/Parquet store, demo mode (`OM_DEMO=1`), and January 2027 readiness & release verification (213/213 checks including Keychain, sockets, `kite` CLI contract, DuckDB, and release latency).

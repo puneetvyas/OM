@@ -1,7 +1,11 @@
 //! The two clocks, read together.
 
 use chrono::{DateTime, Utc};
+use std::sync::Arc;
 use std::time::Instant;
+
+/// Injectable UTC wall clock for deterministic multi-day soak and rollover tests.
+pub type WallClock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
 
 /// One moment on the wall clock (for records and exchange rules) and the monotonic clock (for
 /// elapsed time). Take a new one after anything slow, such as a broker read: freshness judged
@@ -13,9 +17,9 @@ pub(crate) struct Now {
 }
 
 impl Now {
-    pub(crate) fn read() -> Self {
+    pub(crate) fn read_with(clock: Option<&WallClock>) -> Self {
         Self {
-            utc: Utc::now(),
+            utc: clock.map_or_else(Utc::now, |f| f()),
             mono: Instant::now(),
         }
     }

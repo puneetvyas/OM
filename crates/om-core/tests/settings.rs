@@ -217,6 +217,7 @@ async fn the_largest_allowed_times_work() {
             c.risk.stale_price_threshold_secs = most;
             c.risk.max_margin_snapshot_age_secs = most;
             c.operations.reconcile_open_orders_interval_secs = most;
+            c.operations.idle_lock_timeout_secs = most;
             c.validate().unwrap();
         },
         |_| {},

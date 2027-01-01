@@ -320,6 +320,30 @@ impl<'a> AccountExecutor<'a> {
             .collect()
     }
 
+    /// Withdraws all still-queued entry orders when trading locks (`SEC-2`), closing each unsent
+    /// `RiskCheck` row as `Blocked` while leaving exit/flatten/cancel work untouched.
+    pub fn withdraw_queued_entries_on_lock(
+        &mut self,
+        ledger: &mut Ledger,
+        reason: &str,
+        now_utc: DateTime<Utc>,
+    ) -> Vec<Order> {
+        let purged = self.purge_entries_on_halt();
+        let mut closed = Vec::with_capacity(purged.len());
+        for order in purged {
+            if let Ok(Some(saved)) = close_unsent_row(
+                ledger,
+                order.internal_id,
+                "TradingLockWithdraw",
+                reason,
+                now_utc,
+            ) {
+                closed.push(saved);
+            }
+        }
+        closed
+    }
+
     /// Removes one order from the queue only. The caller must close its ledger row.
     pub(crate) fn forget_queued(&mut self, internal_id: Uuid) {
         self.queue.withdraw(internal_id);

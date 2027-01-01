@@ -71,7 +71,8 @@ pub use premarket::{
 };
 pub use session::{
     compute_kite_checksum, compute_next_ist_expiry, generate_oauth_state, ist_offset,
-    parse_ist_hhmm, KiteSessionManager, KITE_API_BASE_URL, KITE_LOGIN_BASE_URL,
+    parse_ist_hhmm, ExchangedKiteSession, KiteSessionManager, KITE_API_BASE_URL,
+    KITE_LOGIN_BASE_URL,
 };
 pub use sntp::{
     decode_sntp_measurement, decode_sntp_transmit_utc, encode_sntp_server_reply,

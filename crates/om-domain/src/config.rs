@@ -148,6 +148,8 @@ pub struct OperationsConfig {
     pub clock_warn_drift_ms: u64,
     pub clock_halt_automation_drift_ms: u64,
     pub reconcile_open_orders_interval_secs: u64,
+    /// Idle duration (seconds) after which trading locks until explicitly unlocked (`SEC-2`).
+    pub idle_lock_timeout_secs: u64,
 }
 
 /// Asymmetric risk-limit change rule: tightening applies immediately; loosening waits for next trading day.
@@ -246,6 +248,10 @@ impl OmConfig {
             (
                 "reconcile_open_orders_interval_secs",
                 self.operations.reconcile_open_orders_interval_secs,
+            ),
+            (
+                "idle_lock_timeout_secs",
+                self.operations.idle_lock_timeout_secs,
             ),
         ] {
             if !(1..=MAX_TIMER_SECS).contains(&secs) {

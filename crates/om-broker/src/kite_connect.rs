@@ -1,6 +1,6 @@
 use crate::adapter::{
     BrokerAdapter, BrokerAdapterKind, BrokerError, BrokerTradeSnapshot, CancelOrderRequest,
-    FetchBatch, HoldingSnapshot, HttpMethod, HttpRequest, HttpResponse, HttpTransport,
+    FetchBatch, HoldingSnapshot, HttpMethod, HttpRequest, HttpResponse, HttpTransport, MarginQuery,
     MarginsSnapshot, ModifyOrderRequest, OrderMutationAck, PlaceOrderAck, PlaceOrderRequest,
     PositionEntry, PositionsFetchResult, PositionsSnapshot, SegmentMargin, SessionInfo,
     UnsupportedBrokerRow,
@@ -188,6 +188,7 @@ impl<'a> KiteConnectAdapter<'a> {
             url: format!("{}{path}", self.api_base_url),
             headers,
             form_body,
+            json_body: None,
         };
         let resp = match self.transport.execute(&req) {
             Ok(r) => r,
@@ -334,6 +335,7 @@ impl<'a> KiteConnectAdapter<'a> {
             url: format!("{}/instruments", self.api_base_url),
             headers,
             form_body: Vec::new(),
+            json_body: None,
         };
         let resp = self
             .transport
@@ -572,6 +574,73 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
             broker_order_id: order_id,
             dry_run: false,
         })
+    }
+
+    fn estimate_margin(&self, query: &MarginQuery<'_>) -> Option<Money> {
+        if query.quantity == 0 {
+            return None;
+        }
+        let now = (self.clock)();
+        let (mut headers, used_token) = self.auth_headers(now).ok()?;
+        headers.push(("Content-Type".into(), "application/json".into()));
+
+        // Format exact decimal number token directly without going through f64 (`AGENTS.md`).
+        let ex_json = serde_json::to_string(&query.exchange.to_string()).ok()?;
+        let sym_json = serde_json::to_string(query.tradingsymbol).ok()?;
+        let side_json = serde_json::to_string(side_to_kite(query.side)).ok()?;
+        let prod_json = serde_json::to_string(product_to_kite(query.product)).ok()?;
+        let price_dec = query.reference_price.as_decimal();
+        let body = format!(
+            r#"[{{"exchange":{ex_json},"tradingsymbol":{sym_json},"transaction_type":{side_json},"variety":"regular","product":{prod_json},"order_type":"LIMIT","quantity":{},"price":{price_dec},"trigger_price":0}}]"#,
+            query.quantity
+        );
+
+        let req = HttpRequest {
+            method: HttpMethod::Post,
+            url: format!("{}/margins/orders", self.api_base_url),
+            headers,
+            form_body: Vec::new(),
+            json_body: Some(body),
+        };
+        let resp = self.transport.execute(&req).ok()?;
+        if resp.status == 403 {
+            let _ = self.parse_kite_json_response(resp, false, used_token.expose_secret());
+            return None;
+        }
+        if resp.status != 200 {
+            return None;
+        }
+        // Single-pass typed deserialization with `RawValue` for `total` (`X1-19`, `X3-1`, `C3-5`):
+        // - Automatically rejects duplicate `data` or duplicate `total` JSON keys.
+        // - Never passes unquoted numeric `total` tokens through IEEE-754 `f64`.
+        #[derive(serde::Deserialize)]
+        struct MarginRowRaw {
+            total: Box<serde_json::value::RawValue>,
+        }
+        #[derive(serde::Deserialize)]
+        struct MarginEnvelopeRaw {
+            status: String,
+            data: Vec<MarginRowRaw>,
+        }
+        let parsed: MarginEnvelopeRaw = serde_json::from_slice(&resp.body).ok()?;
+        if parsed.status != "success" {
+            return None;
+        }
+        let first = parsed.data.first()?;
+        let raw_tok = first.total.get().trim();
+        let dec_str = if raw_tok.starts_with('"') {
+            serde_json::from_str::<String>(raw_tok).ok()?
+        } else {
+            raw_tok.to_string()
+        };
+        let total = Decimal::from_str_exact(dec_str.trim())
+            .or_else(|_| Decimal::from_scientific(dec_str.trim()))
+            .ok()?;
+        if total < Decimal::ZERO {
+            return None;
+        }
+        // Preserve full returned Decimal precision (never round down and understate margin).
+        Some(Money::new(total))
     }
 }
 

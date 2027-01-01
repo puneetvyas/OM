@@ -127,6 +127,15 @@ pub struct RiskConfigStateRow {
     pub pending_risk_json: Option<String>,
 }
 
+/// Persisted trading lock state (`trading_lock_state`, Migration 005, `SEC-2`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TradingLockStateRow {
+    pub is_locked: bool,
+    pub reason: Option<String>,
+    pub locked_utc: Option<DateTime<Utc>>,
+    pub updated_utc: DateTime<Utc>,
+}
+
 /// Persisted `risk_decisions` table row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RiskDecisionRecord {
@@ -171,6 +180,18 @@ pub struct Ledger {
 }
 
 impl Ledger {
+    pub(crate) fn backup_snapshot_inputs(
+        &self,
+    ) -> Result<(&Connection, &SecretString, Option<AuditAnchor>), StorageError> {
+        let anchor = match &self.audit_anchor {
+            Some(store) => store
+                .load_anchor()
+                .map_err(|e| StorageError::Anchor(e.to_string()))?,
+            None => None,
+        };
+        Ok((&self.conn, &self.audit_hmac_key, anchor))
+    }
+
     /// Production constructor: requires BOTH an HMAC key (from OS Keychain) and an external anchor store,
     /// and **verifies the existing audit chain + signed anchor BEFORE allowing any write**.
     ///
@@ -517,6 +538,19 @@ impl Ledger {
         Ok(())
     }
 
+    /// Lists all account IDs present in the ledger (used by disaster-recovery restore).
+    pub fn list_account_ids(&self) -> Result<Vec<String>, StorageError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT account_id FROM accounts ORDER BY account_id ASC")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     /// Loads an account record by `account_id` (Phase 1D core daemon / risk snapshot).
     pub fn get_account(&self, account_id: &str) -> Result<Option<AccountRecord>, StorageError> {
         use rusqlite::OptionalExtension;
@@ -786,7 +820,9 @@ fn has_any_ledger_rows(conn: &Connection) -> rusqlite::Result<bool> {
             EXISTS(SELECT 1 FROM fills) OR
             EXISTS(SELECT 1 FROM risk_decisions) OR
             EXISTS(SELECT 1 FROM risk_config_state) OR
-            EXISTS(SELECT 1 FROM flatten_sessions)
+            EXISTS(SELECT 1 FROM flatten_sessions) OR
+            EXISTS(SELECT 1 FROM accepted_position_diffs) OR
+            EXISTS(SELECT 1 FROM trading_lock_state)
         )",
         [],
         |r| r.get(0),

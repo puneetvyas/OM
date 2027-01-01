@@ -416,6 +416,40 @@ impl HaltController {
         }
         Ok(ledger.set_account_halted(account_id, false, Some(operator_note.trim()), now_utc)?)
     }
+
+    /// Resumes from Halt AND saves IST-date-scoped accepted position differences in ONE atomic
+    /// SQLite transaction (`STP-5`, `ADR-25`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn resume_from_halt_with_accepted_diffs(
+        ledger: &mut Ledger,
+        account_id: &str,
+        mode: om_domain::TradingMode,
+        diffs: &std::collections::BTreeMap<String, i64>,
+        ist_date: &str,
+        confirmed: bool,
+        operator_note: &str,
+        now_utc: DateTime<Utc>,
+    ) -> Result<WriteOutcome, StopControlError> {
+        if !confirmed {
+            return Err(StopControlError::ConfirmationRequired {
+                action: "resume_from_halt",
+            });
+        }
+        if operator_note.trim().is_empty() {
+            return Err(StopControlError::MissingOperatorNote);
+        }
+        if ledger.is_integrity_failed() {
+            return Err(StopControlError::LedgerIntegrityFailed);
+        }
+        Ok(ledger.resume_account_with_accepted_diffs(
+            account_id,
+            mode,
+            diffs,
+            ist_date,
+            operator_note.trim(),
+            now_utc,
+        )?)
+    }
 }
 
 /// Every order Halt must consider. The ledger decides, except where it cannot know better than an

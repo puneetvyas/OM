@@ -14,7 +14,7 @@ use uuid::Uuid;
     name = "tt",
     version,
     about = "OM Order Management Terminal CLI (preview-first, paper-by-default)",
-    after_help = "EXAMPLES:\n  tt doctor --json\n  tt quote NSE:INFY --depth\n  tt order buy NSE:INFY --qty 10 --type LIMIT --price 1500.00\n  tt order buy NSE:INFY --qty 10 --type LIMIT --price 1500.00 --confirm --request-id req-001\n  tt risk halt --note \"Manual emergency stop\"\n  tt risk flatten --confirm --note \"EOD close\""
+    after_help = "EXAMPLES:\n  tt doctor --json\n  tt quote NSE:INFY --depth\n  tt order buy NSE:INFY --qty 10 --type LIMIT --price 1500.00\n  tt order buy NSE:INFY --qty 10 --type LIMIT --price 1500.00 --confirm --request-id req-001\n  tt risk lock --note \"Stepping away\"\n  tt risk unlock --confirm --note \"Back at desk\"\n  tt risk halt --note \"Manual emergency stop\"\n  tt risk flatten --confirm --note \"EOD close\"\n  tt backup create --out ~/om-backup.ombackup"
 )]
 pub struct Cli {
     /// Path to `om-core` Unix domain socket (default: `$OM_SOCKET`, then
@@ -84,6 +84,11 @@ pub enum Commands {
     },
     /// Trigger an immediate broker reconciliation cycle (`ADR-09`, `ADR-13`).
     Reconcile,
+    /// Create or verify authenticated-encrypted ledger backups (`SEC-3`).
+    Backup {
+        #[command(subcommand)]
+        action: BackupAction,
+    },
     /// Query analytical market history and off-path sink health (`ADR-23`).
     History {
         #[command(subcommand)]
@@ -107,10 +112,33 @@ pub enum ShellArg {
 pub enum SessionAction {
     /// Show current session status and adapter mode.
     Status,
+    /// Start non-blocking OAuth login on `om-core`'s registered loopback callback port (`ACC-1`, `ADR-15`).
+    /// Prints the CSRF-bound login URL immediately; check `tt session status` after browser redirect.
+    Login {
+        /// Seconds `om-core` waits in the background for the browser OAuth callback.
+        #[arg(long, default_value_t = 120)]
+        timeout_secs: u64,
+    },
     /// Run 7-point pre-market readiness evaluation (`ACC-3`).
     Premarket,
-    /// Log out of the broker. Not available yet; fails rather than pretend.
+    /// Delete the stored broker session token from the OS secure store.
     Logout,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum BackupAction {
+    /// Create an authenticated-encrypted backup of the ledger and signed audit anchor (`SEC-3`).
+    Create {
+        /// Destination file path for the encrypted `.ombackup` archive.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Decrypt and verify an encrypted backup archive (SQLite + full HMAC audit chain, `SEC-3`).
+    Verify {
+        /// Path to an encrypted `.ombackup` archive to verify.
+        #[arg(long = "in")]
+        input: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -222,6 +250,20 @@ pub enum OrderAction {
     },
     /// Inspect one order by internal UUID.
     Show { internal_id: Uuid },
+    /// Explicitly resolve a prior-day open order absent from today's broker order book after
+    /// verifying its true final fill quantity in Zerodha (`INT-4`).
+    ResolveEod {
+        internal_id: Uuid,
+        /// Verified final cumulative filled quantity (`>= recorded filled_quantity`, `<= quantity`).
+        #[arg(long)]
+        filled: u64,
+        /// Mandatory audit note citing broker/contract-note verification.
+        #[arg(long)]
+        note: String,
+        /// Execute the resolution instead of printing a dry-run preview (`CLI-3`).
+        #[arg(long, default_value_t = false)]
+        confirm: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -235,6 +277,18 @@ pub enum RiskActionCmd {
     },
     /// Resume trading from Halt (requires `--confirm` and non-empty `--note`, `STP-5`).
     Resume {
+        #[arg(long)]
+        note: String,
+        #[arg(long, default_value_t = false)]
+        confirm: bool,
+    },
+    /// Lock trading immediately: blocks new orders/edits while keeping Halt, Cancel, Flatten & reads active (`SEC-2`).
+    Lock {
+        #[arg(long)]
+        note: Option<String>,
+    },
+    /// Unlock trading after idle or manual lock (requires `--confirm` and `--note`, `SEC-2`).
+    Unlock {
         #[arg(long)]
         note: String,
         #[arg(long, default_value_t = false)]

@@ -181,7 +181,7 @@ mod tests {
             in_memory_history: true,
             simulated_quotes: None,
             instruments_csv: None,
-            kite_api_key: None,
+            kite_callback_port: om_core::DEFAULT_KITE_CALLBACK_PORT,
             home: home.clone(),
         };
         let ledger = Ledger::open_in_memory(SecretString::new("key"), None).unwrap();

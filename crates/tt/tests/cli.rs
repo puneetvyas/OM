@@ -482,6 +482,269 @@ async fn tt_cli_end_to_end_preview_idempotency_exit_codes_halt_resume_flatten_do
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn tt_cli_phase_1f_lock_unlock_backup_verify_and_human_tables() {
+    let short = &Uuid::new_v4().simple().to_string()[..8];
+    let dir: PathBuf = PathBuf::from("/tmp").join(format!("om-tt-1f-{short}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let account = "PAPER-1F-CLI";
+    let now = Utc::now();
+
+    let mut calendar = MarketCalendar::default();
+    let today = now.with_timezone(&om_broker::ist_offset()).date_naive();
+    let last = chrono::NaiveTime::from_hms_nano_opt(23, 59, 59, 999_999_999).unwrap();
+    for date in today.iter_days().take(2) {
+        calendar.holidays.remove(&(Exchange::NSE, date));
+        calendar.add_special_session(Exchange::NSE, date, chrono::NaiveTime::MIN, last);
+    }
+
+    let hub = Arc::new(MarketHub::new(5, calendar.clone(), None));
+    hub.load_instruments(vec![infy_inst()], Some(today));
+    let mut ledger = Ledger::open(
+        dir.join("ledger.db"),
+        SecretString::new("cli-1f-hmac-key"),
+        Box::new(FileAuditAnchor::new(dir.join("audit.anchor"))),
+    )
+    .unwrap();
+    ledger
+        .upsert_account(&AccountRecord {
+            account_id: account.into(),
+            label: "CLI 1F".into(),
+            color_hex: "#2563EB".into(),
+            mode_default: TradingMode::Paper,
+            bod_capital: Money::from_str_exact("1000000.00").unwrap(),
+            is_halted: false,
+            halt_reason: None,
+            updated_utc: now,
+        })
+        .unwrap();
+
+    let paper = Arc::new(PaperBrokerAdapter::with_calendar(
+        PaperEngineConfig::with_capital(account, Money::from_str_exact("1000000.00").unwrap()),
+        calendar.clone(),
+        now,
+    ));
+    paper.register_instrument(Exchange::NSE, "INFY", 408065, false, Decimal::new(5, 2));
+    hub.ingest_tick(
+        MarketTick {
+            instrument_token: 408065,
+            mode: TickMode::Quote,
+            tradable: true,
+            last_price: Price::from_str_exact("1500.00").unwrap(),
+            last_traded_qty: Some(10),
+            average_traded_price: None,
+            volume_traded: Some(50_000),
+            total_buy_qty: None,
+            total_sell_qty: None,
+            open: None,
+            high: None,
+            low: None,
+            close: None,
+            oi: None,
+            oi_day_high: None,
+            oi_day_low: None,
+            last_trade_time_utc: None,
+            exchange_timestamp_utc: None,
+            depth_buy: vec![om_broker::QuoteDepthLevel {
+                quantity: 120,
+                price: Price::from_str_exact("1499.95").unwrap(),
+                orders: 3,
+            }],
+            depth_sell: vec![om_broker::QuoteDepthLevel {
+                quantity: 85,
+                price: Price::from_str_exact("1500.05").unwrap(),
+                orders: 2,
+            }],
+            received_utc: now,
+        },
+        Instant::now(),
+    );
+
+    let (guard, _) = spawn_account_actor(
+        AccountActorConfig {
+            calendar,
+            device_authenticator: Arc::new(om_core::DemoDeviceAuthenticator),
+            ..AccountActorConfig::paper_default(account, test_config())
+        },
+        ledger,
+        paper as Arc<dyn om_broker::BrokerAdapter>,
+        Arc::clone(&hub),
+        None,
+    )
+    .unwrap();
+    let mut router = CoreRouter::new(Arc::clone(&hub), None);
+    router.register_actor(guard.handle());
+    let router = Arc::new(router);
+    let rt_handle = tokio::runtime::Handle::current();
+
+    let call = |args: Vec<String>| {
+        let router_c = Arc::clone(&router);
+        let rt_c = rt_handle.clone();
+        async move {
+            tokio::task::spawn_blocking(move || {
+                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                run_tt_via_router(&rt_c, &router_c, account, &refs)
+            })
+            .await
+            .unwrap()
+        }
+    };
+
+    // 1) Human-readable formatting (without --json) renders compact tables & banners.
+    let (code, out, _) = call(vec!["doctor".into()]).await;
+    assert_eq!(code, exit_codes::OK);
+    assert!(out.contains("OM Doctor"), "{out}");
+
+    let (code, out, _) = call(vec!["quote".into(), "NSE:INFY".into(), "--depth".into()]).await;
+    assert_eq!(code, exit_codes::OK);
+    assert!(
+        out.contains("NSE:INFY")
+            && out.contains("LTP=1500.00")
+            && out.contains("1499.95")
+            && out.contains("1500.05"),
+        "expected LTP and 5-level depth ladder in human output: {out}"
+    );
+
+    let (code, out, _) = call(vec!["positions".into()]).await;
+    assert_eq!(code, exit_codes::OK);
+    assert!(out.contains("Positions") && out.contains("flat"), "{out}");
+
+    // 2) `tt risk lock` blocks confirmed orders (exit 3); `tt risk unlock --confirm` restores them.
+    let (code, out, _) = call(vec![
+        "risk".into(),
+        "lock".into(),
+        "--note".into(),
+        "away".into(),
+        "--json".into(),
+    ])
+    .await;
+    assert_eq!(code, exit_codes::OK, "{out}");
+
+    let (code, out, _) = call(vec![
+        "order".into(),
+        "buy".into(),
+        "NSE:INFY".into(),
+        "--qty".into(),
+        "5".into(),
+        "--type".into(),
+        "LIMIT".into(),
+        "--price".into(),
+        "1500.00".into(),
+        "--confirm".into(),
+        "--json".into(),
+    ])
+    .await;
+    assert_eq!(code, exit_codes::BLOCKED, "{out}");
+
+    let (code, out, _) = call(vec![
+        "risk".into(),
+        "unlock".into(),
+        "--note".into(),
+        "back".into(),
+        "--confirm".into(),
+        "--json".into(),
+    ])
+    .await;
+    assert_eq!(code, exit_codes::OK, "{out}");
+
+    let (code, out, _) = call(vec!["risk".into(), "status".into()]).await;
+    assert_eq!(code, exit_codes::OK);
+    assert!(
+        out.contains("Risk Status") && out.contains("locked=false"),
+        "{out}"
+    );
+
+    // 3) `tt backup create` & `tt backup verify` round-trip over IPC (`SEC-3`).
+    let backup_path = dir.join("cli.ombackup").display().to_string();
+    let (code, out, _) = call(vec![
+        "backup".into(),
+        "create".into(),
+        "--out".into(),
+        backup_path.clone(),
+        "--json".into(),
+    ])
+    .await;
+    assert_eq!(code, exit_codes::OK, "{out}");
+
+    let (code, out, _) = call(vec![
+        "backup".into(),
+        "verify".into(),
+        "--in".into(),
+        backup_path,
+        "--json".into(),
+    ])
+    .await;
+    assert_eq!(code, exit_codes::OK, "{out}");
+    let ver: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(ver["data"]["has_anchor"], true);
+
+    // 4) `tt session login` fails cleanly with exit 2 when no Kite session controller is configured.
+    let (code, _, _) = call(vec!["session".into(), "login".into(), "--json".into()]).await;
+    assert_eq!(code, exit_codes::INVALID_INPUT);
+
+    guard.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn positions_human_output_warns_instead_of_claiming_flat_when_unsupported_rows_exist() {
+    let cli = Cli::try_parse_from(["tt", "--account", "A", "positions"]).unwrap();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let code = execute_cli_with_typed_sender(cli, &mut stdout, &mut stderr, |_| {
+        Ok(om_ipc::IpcResponse::ok(
+            "req-pos",
+            serde_json::json!({
+                "account_id": "A",
+                "mode": "Paper",
+                "net": [],
+                "day": [],
+                "unsupported_count": 2
+            }),
+        ))
+    });
+    assert_eq!(code, exit_codes::OK);
+    let rendered = String::from_utf8(stdout).unwrap();
+    assert!(
+        rendered.contains("WARNING") && rendered.contains("INCOMPLETE") && rendered.contains("2"),
+        "must warn about unsupported rows: {rendered}"
+    );
+    assert!(
+        !rendered.contains("flat — no open positions"),
+        "must NEVER claim account is flat when unsupported_count > 0: {rendered}"
+    );
+}
+
+#[test]
+fn backup_create_resolves_relative_output_path_to_absolute_before_ipc() {
+    let cli = Cli::try_parse_from([
+        "tt",
+        "--account",
+        "A",
+        "backup",
+        "create",
+        "--out",
+        "rel.ombackup",
+    ])
+    .unwrap();
+    let mut seen_path = None;
+    let code = execute_cli_with_typed_sender(cli, &mut Vec::new(), &mut Vec::new(), |req| {
+        if let om_ipc::IpcCommand::BackupCreate { ref out_path, .. } = req.command {
+            seen_path = Some(out_path.clone());
+        }
+        Ok(om_ipc::IpcResponse::ok(
+            "req-bkp",
+            serde_json::json!({"ok": true}),
+        ))
+    });
+    assert_eq!(code, exit_codes::OK);
+    let p = seen_path.expect("BackupCreate command captured");
+    assert!(
+        std::path::Path::new(&p).is_absolute() && p.ends_with("rel.ombackup"),
+        "relative backup path must be resolved to absolute on client side: {p}"
+    );
+}
+
 #[test]
 fn a_lost_answer_is_exit_7_for_anything_that_may_have_changed_an_order() {
     let run = |args: &[&str], error: IpcTransportError| {

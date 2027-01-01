@@ -187,6 +187,12 @@ pub enum IpcCommand {
         account_id: String,
         mode: TradingMode,
     },
+    /// Initiate OAuth login flow for the account (`ACC-1`, `ADR-15`).
+    SessionLogin {
+        account_id: String,
+        mode: TradingMode,
+        timeout_secs: u64,
+    },
     SessionPremarket {
         account_id: String,
         mode: TradingMode,
@@ -235,6 +241,16 @@ pub enum IpcCommand {
         internal_id: Uuid,
         reason: String,
         confirm: bool,
+    },
+    /// Audited operator resolution of a prior-day order absent from today's broker order book,
+    /// using the verified final fill quantity (`C1-6`, `X1-1`).
+    OrderResolvePriorDay {
+        account_id: String,
+        mode: TradingMode,
+        internal_id: Uuid,
+        final_filled_qty: u64,
+        confirm: bool,
+        note: String,
     },
     OrderList {
         account_id: String,
@@ -287,6 +303,31 @@ pub enum IpcCommand {
         /// for stale-feed exits (`ADR-19`).
         bounded_limit_prices: Option<BTreeMap<String, Price>>,
     },
+    /// Immediate trading lock — blocks new risk orders while leaving Halt/Cancel/reads open (`SEC-2`).
+    RiskLock {
+        account_id: String,
+        mode: TradingMode,
+        note: Option<String>,
+    },
+    /// Unlock trading after idle or manual lock (`SEC-2`, preview-first unless `confirm == true`).
+    RiskUnlock {
+        account_id: String,
+        mode: TradingMode,
+        confirm: bool,
+        note: String,
+    },
+    /// Create an authenticated-encrypted ledger + anchor backup at `out_path` (`SEC-3`).
+    BackupCreate {
+        account_id: String,
+        mode: TradingMode,
+        out_path: String,
+    },
+    /// Decrypt and verify an encrypted backup archive using the daemon's Keychain key (`SEC-3`).
+    BackupVerify {
+        account_id: String,
+        mode: TradingMode,
+        path: String,
+    },
     /// Trigger an on-demand broker reconciliation cycle (`ADR-09`, `ADR-13`).
     ReconcileNow {
         account_id: String,
@@ -322,12 +363,18 @@ impl IpcCommand {
         match self {
             Self::Doctor { account_id, mode }
             | Self::SessionStatus { account_id, mode }
+            | Self::SessionLogin {
+                account_id, mode, ..
+            }
             | Self::SessionPremarket { account_id, mode }
             | Self::SessionLogout { account_id, mode }
             | Self::OrderConfirmDraft {
                 account_id, mode, ..
             }
             | Self::OrderCancel {
+                account_id, mode, ..
+            }
+            | Self::OrderResolvePriorDay {
                 account_id, mode, ..
             }
             | Self::OrderList {
@@ -347,6 +394,18 @@ impl IpcCommand {
                 account_id, mode, ..
             }
             | Self::RiskFlatten {
+                account_id, mode, ..
+            }
+            | Self::RiskLock {
+                account_id, mode, ..
+            }
+            | Self::RiskUnlock {
+                account_id, mode, ..
+            }
+            | Self::BackupCreate {
+                account_id, mode, ..
+            }
+            | Self::BackupVerify {
                 account_id, mode, ..
             }
             | Self::ReconcileNow { account_id, mode } => Some((account_id.as_str(), *mode)),

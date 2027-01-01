@@ -63,6 +63,8 @@ cargo check -p om-core --features duckdb-history --locked --offline
 | `om-risk` doctests | Other crates cannot reach the queue. These tests pass by failing to compile |
 | [`om-core/tests/daemon.rs`](../crates/om-core/tests/daemon.rs) | Socket permissions and messages, startup, history writer |
 | [`om-core/tests/account_safety.rs`](../crates/om-core/tests/account_safety.rs), [`account_behaviour.rs`](../crates/om-core/tests/account_behaviour.rs) | One account under slow, failing and contradictory broker replies |
+| [`om-core/tests/phase_1f_features.rs`](../crates/om-core/tests/phase_1f_features.rs) | Prior-day order resolution, durable accepted diffs, `SEC-2` lock/device-auth, `SEC-3` encrypted backup/restore, non-blocking OAuth & feed supervision |
+| [`om-core/tests/acceptance_drills.rs`](../crates/om-core/tests/acceptance_drills.rs), [`soak_harness.rs`](../crates/om-core/tests/soak_harness.rs) | `ACT-1..5` & `ACT-7..12` drills, 10-day clock-advancing soak, sustained 3,000-instrument `NFR-3` check |
 | [`om-core/tests/settings.rs`](../crates/om-core/tests/settings.rs) | Every key in `defaults.toml` is read, and the safety thresholds take effect |
 | [`tt/tests/cli.rs`](../crates/tt/tests/cli.rs) | The command line from end to end, with exit codes |
 | `om-market-history` contract tests | Run against both the in-memory and the DuckDB store |
@@ -74,6 +76,7 @@ cargo check -p om-core --features duckdb-history --locked --offline
 | Test | Why it is separate | Command |
 | --- | --- | --- |
 | Latency (`NFR-2`, `NFR-3`) | Needs an idle machine and a release build | `cargo test --release --locked -p om-risk --test perf_nfr -- --ignored --nocapture` |
+| Full-session feed endurance (`NFR-3`) | 3,000 instruments x 2,250 waves (6.75M ticks, 375 simulated minutes = full 6.25h session, `<= 64 MiB` RSS delta; override via `OM_NFR3_WAVES`) | `cargo test --release --locked -p om-core --test soak_harness -- --ignored nfr3_full_session --nocapture` |
 | Sign-in callback, clock and `curl` | Opens local network sockets | `cargo test -p om-broker -- --ignored real_loopback_oauth` |
 | Socket round trip | Opens a Unix socket | `cargo test -p om-core -- --ignored real_unix_domain_socket` |
 | `kite` contract | Needs Zerodha's tool. Dry run only, nothing is sent | `cargo test -p om-broker -- --ignored kite_cli_contract` |
@@ -107,8 +110,16 @@ See the [README](../README.md#try-it-in-five-minutes) for a first session. Setti
 | `OM_INSTRUMENTS_CSV` | `$OM_HOME/instruments.csv` if present | Zerodha instrument list. Without one, the last saved list is used |
 | `OM_PAPER_SEED_QUOTES` | none | Fixed prices for offline use, such as `NSE:INFY=1500.00`. Never stored as history |
 | `OM_DEV_IN_MEMORY_HISTORY` | off | `1` accepts losing market history at exit. Otherwise build with `--features duckdb-history` |
-| `OM_KITE_API_KEY` | none | Starts the live feed if an access token is in the Keychain |
+| `OM_KITE_CALLBACK_PORT` | `8787` | Fixed registered loopback OAuth redirect port (`http://127.0.0.1:<port>/callback`) for `tt session login` |
+| `OM_KITE_API_KEY`, `OM_KITE_API_SECRET` | none | Used only by `om-core --store-kite-credentials [--mode paper\|live]` to write app credentials into macOS Keychain (never passed as CLI flags) |
 | `OM_AUDIT_HMAC_KEY` | from the Keychain | Overrides the audit key, for development without a Keychain |
+
+### Offline `om-core` maintenance commands
+
+Keychain access stays strictly inside `om-core` (`ADR-28`):
+
+- **Store Kite app credentials in Keychain:** `OM_KITE_API_KEY=... OM_KITE_API_SECRET=... om-core --store-kite-credentials [--mode paper|live]`
+- **Restore an encrypted backup (`SEC-3`, daemon stopped):** `om-core --restore /path/to/backup.ombackup [--restore-dir <dir>] [--force]` (acquires the OM home lock, verifies SQLite + HMAC audit chain, restores any bundled Paper snapshot, halts all accounts, and promotes `RiskCheck`/`Submitting` orders to `Unknown`)
 
 To trade on paper with the full instrument list, save Zerodha's [public list](https://kite.trade/docs/connect/v3/market-quotes/) as `~/.om/instruments.csv`, then start the service with fixed prices:
 

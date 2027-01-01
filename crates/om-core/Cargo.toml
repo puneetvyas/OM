@@ -31,5 +31,8 @@ tokio-tungstenite.workspace = true
 toml.workspace = true
 uuid.workspace = true
 
+[dev-dependencies]
+om-storage = { path = "../om-storage", features = ["test-support"] }
+
 [lints]
 workspace = true

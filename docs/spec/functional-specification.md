@@ -463,20 +463,20 @@ Each release must pass its exit test before the next one starts. Dates should be
 
 These scenarios must pass in simulation before any live release that includes the feature.
 
-| ID | Situation | Expected result |
-| --- | --- | --- |
-| ACT-1 | Zerodha receives an order, but the reply is lost | The order is found by its tag. No second order is sent. |
-| ACT-2 | The same command is run twice with one request ID | One order exists, and both runs return it. |
-| ACT-3 | The daily loss limit is crossed | New risk is blocked, strategies pause, and exits still work. |
-| ACT-4 | The data feed stops while a strategy is running | Prices show as stale within 5 seconds, and automated orders stop. |
-| ACT-5 | The core service crashes with an order partly filled | After restart, quantities match Zerodha before trading resumes. |
-| ACT-6 | One leg of a basket is rejected | The chosen action runs, and remaining exposure is shown. |
-| ACT-7 | Flatten is pressed while exit orders are open | Every position ends at zero, and none reverses. |
-| ACT-8 | The access token expires overnight | Strategies stay paused until sign-in and checks are complete. |
-| ACT-9 | An order is placed in Kite’s mobile app | It appears as external and counts towards risk totals. |
-| ACT-10 | The static IP does not match the registered one | Live orders are disabled, with steps to fix the problem. |
-| ACT-11 | A strategy sends 50 orders at once | The rate stays under the cap, and exit orders go first. |
-| ACT-12 | A strategy tries to use the Kite CLI connection | The order is blocked and recorded. |
+| ID | Situation | Expected result | Release |
+| --- | --- | --- | --- |
+| ACT-1 | Zerodha receives an order, but the reply is lost | The order is found by its tag. No second order is sent. | R1 exit |
+| ACT-2 | The same command is run twice with one request ID | One order exists, and both runs return it. | R1 exit |
+| ACT-3 | The daily loss limit is crossed | New risk is blocked, strategies pause, and exits still work. | R1 exit |
+| ACT-4 | The data feed stops while a strategy is running | Prices show as stale within 5 seconds, and automated orders stop. | R1 exit |
+| ACT-5 | The core service crashes with an order partly filled | After restart, quantities match Zerodha before trading resumes. | R1 exit |
+| ACT-6 | One leg of a basket is rejected | The chosen action runs, and remaining exposure is shown. | R2 exit |
+| ACT-7 | Flatten is pressed while exit orders are open | Every position ends at zero, and none reverses. | R1 exit |
+| ACT-8 | The access token expires overnight | Strategies stay paused until sign-in and checks are complete. | R1 exit |
+| ACT-9 | An order is placed in Kite’s mobile app | It appears as external and counts towards risk totals. | R1 exit |
+| ACT-10 | The static IP does not match the registered one | Live orders are disabled, with steps to fix the problem. | R1 exit |
+| ACT-11 | A strategy sends 50 orders at once | The rate stays under the cap, and exit orders go first. | R1 exit |
+| ACT-12 | A strategy tries to use the Kite CLI connection | The order is blocked and recorded. | R1 exit |
 
 ### Measures of success
 

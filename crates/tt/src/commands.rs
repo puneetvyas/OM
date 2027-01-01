@@ -1,8 +1,8 @@
 //! Turning a parsed command line into a request for the daemon.
 
 use crate::args::{
-    Cli, Commands, HistoryAction, InstrumentsAction, OrderAction, OrderPlaceArgs, RiskActionCmd,
-    SessionAction,
+    BackupAction, Cli, Commands, HistoryAction, InstrumentsAction, OrderAction, OrderPlaceArgs,
+    RiskActionCmd, SessionAction,
 };
 use crate::parse::{
     parse_bounded_limit_entries, parse_exchange, parse_exchange_symbol, parse_interval,
@@ -41,6 +41,11 @@ pub fn build_ipc_command(cli: &Cli) -> Result<Option<IpcCommand>, String> {
         Commands::Doctor => IpcCommand::Doctor { account_id, mode },
         Commands::Session { action } => match action {
             SessionAction::Status => IpcCommand::SessionStatus { account_id, mode },
+            SessionAction::Login { timeout_secs } => IpcCommand::SessionLogin {
+                account_id,
+                mode,
+                timeout_secs: *timeout_secs,
+            },
             SessionAction::Premarket => IpcCommand::SessionPremarket { account_id, mode },
             SessionAction::Logout => IpcCommand::SessionLogout { account_id, mode },
         },
@@ -125,6 +130,19 @@ pub fn build_ipc_command(cli: &Cli) -> Result<Option<IpcCommand>, String> {
                 mode,
                 internal_id: *internal_id,
             },
+            OrderAction::ResolveEod {
+                internal_id,
+                filled,
+                note,
+                confirm,
+            } => IpcCommand::OrderResolvePriorDay {
+                account_id,
+                mode,
+                internal_id: *internal_id,
+                final_filled_qty: *filled,
+                confirm: *confirm,
+                note: note.clone(),
+            },
         },
         Commands::Positions => IpcCommand::Positions { account_id, mode },
         Commands::Holdings => IpcCommand::Holdings { account_id, mode },
@@ -137,6 +155,17 @@ pub fn build_ipc_command(cli: &Cli) -> Result<Option<IpcCommand>, String> {
                 note: note.clone(),
             },
             RiskActionCmd::Resume { note, confirm } => IpcCommand::RiskResume {
+                account_id,
+                mode,
+                confirm: *confirm,
+                note: note.clone(),
+            },
+            RiskActionCmd::Lock { note } => IpcCommand::RiskLock {
+                account_id,
+                mode,
+                note: note.clone(),
+            },
+            RiskActionCmd::Unlock { note, confirm } => IpcCommand::RiskUnlock {
                 account_id,
                 mode,
                 confirm: *confirm,
@@ -173,6 +202,18 @@ pub fn build_ipc_command(cli: &Cli) -> Result<Option<IpcCommand>, String> {
             }
         },
         Commands::Reconcile => IpcCommand::ReconcileNow { account_id, mode },
+        Commands::Backup { action } => match action {
+            BackupAction::Create { out } => IpcCommand::BackupCreate {
+                account_id,
+                mode,
+                out_path: resolve_client_path(out)?.display().to_string(),
+            },
+            BackupAction::Verify { input } => IpcCommand::BackupVerify {
+                account_id,
+                mode,
+                path: resolve_client_path(input)?.display().to_string(),
+            },
+        },
         Commands::History { action } => match action {
             HistoryAction::Health => IpcCommand::HistoryHealth,
             HistoryAction::Ticks {
@@ -260,4 +301,15 @@ pub(crate) fn order_request_id(cmd: &IpcCommand) -> Option<&str> {
         IpcCommand::OrderPlace(p) => p.request_id.as_deref(),
         _ => None,
     }
+}
+
+/// Resolves a client-supplied path against the caller's working directory so relative paths never
+/// accidentally resolve against `om-core`'s working directory (`C1-9`).
+fn resolve_client_path(path: &std::path::Path) -> Result<PathBuf, String> {
+    if path.is_absolute() {
+        return Ok(path.to_path_buf());
+    }
+    let cwd = std::env::current_dir()
+        .map_err(|e| format!("cannot resolve current working directory for backup path: {e}"))?;
+    Ok(cwd.join(path))
 }

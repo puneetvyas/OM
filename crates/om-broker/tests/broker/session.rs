@@ -94,6 +94,7 @@ fn net_oauth_parser_sntp_codec_egress_ip_and_curl_stdin_config() {
             ("tradingsymbol".into(), "NIFTY 50".into()),
             ("quantity".into(), "10".into()),
         ],
+        json_body: None,
     });
     assert!(cfg.contains("retry = 0"));
     assert!(cfg.contains("compressed"));
@@ -351,6 +352,7 @@ fn real_loopback_oauth_callback_and_sntp_udp_round_trip() {
             url: format!("http://{http_addr}/orders/regular"),
             headers: Vec::new(),
             form_body: vec![("quantity".into(), "1".into())],
+            json_body: None,
         })
         .unwrap();
     if let Some(h) = prev_home {
@@ -392,6 +394,7 @@ fn real_loopback_oauth_callback_and_sntp_udp_round_trip() {
             url: format!("http://{glob_addr}/orders/regular/[1001-1003]"),
             headers: Vec::new(),
             form_body: Vec::new(),
+            json_body: None,
         })
         .unwrap();
     glob_server.join().unwrap();

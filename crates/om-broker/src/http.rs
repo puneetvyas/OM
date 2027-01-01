@@ -22,6 +22,7 @@ pub fn fetch_egress_ip(
         url: endpoint_url.to_string(),
         headers: Vec::new(),
         form_body: Vec::new(),
+        json_body: None,
     };
     let resp = transport
         .execute(&req)
@@ -120,7 +121,9 @@ impl CurlHttpTransport {
             let hdr = format!("{k}: {v}");
             cfg.push_str(&format!("header = {}\n", escape_curl_config_value(&hdr)));
         }
-        if !req.form_body.is_empty() {
+        if let Some(ref json) = req.json_body {
+            cfg.push_str(&format!("data-raw = {}\n", escape_curl_config_value(json)));
+        } else if !req.form_body.is_empty() {
             let encoded: Vec<String> = req
                 .form_body
                 .iter()

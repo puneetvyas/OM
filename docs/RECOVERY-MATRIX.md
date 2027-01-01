@@ -75,14 +75,41 @@ A `WaitingForCancels` leg keeps waiting until its tracked orders are confirmed c
 
 | Saved file or row | Action |
 | --- | --- |
-| Same schema, account and mode | Loaded; orders that expired meanwhile are closed |
+| Same schema, account and mode | Loaded; append-only delta journal (`paper-<account>.json.journal.ndjson`) is replayed if bound to the base `generation_id`; orders that expired meanwhile are closed |
+| Stale pre-compaction journal (`journal.generation_id == base.previous_generation_id`) | Discarded cleanly and unlinked (safe crash recovery between compaction rename and journal unlink) |
+| Partial trailing journal line (no trailing `\n`) | Dropped as an uncommitted crash tail; newline-terminated corrupt or bad-checksum lines fail closed |
+| Orphan journal without base snapshot, or unrelated generation | Refused fail-closed; the save is left unchanged |
 | Different charge schedule version | Loaded; the new schedule applies to new fills |
 | Different schema, account or mode, or no header | Refused with the reason; the save is left unchanged |
 
 Paper saves written before this format existed have no header and are refused. Move the old file
 away to start a new paper account. No released version wrote them.
 
-The daemon saves the Paper book to `paper-<account>.json` in the OM folder after every change.
+The daemon appends O(1) checksummed deltas to `paper-<account>.json.journal.ndjson` (fsynced via
+`sync_data()`) and automatically compacts to a fresh base `paper-<account>.json` generation every
+256 deltas so save latency stays flat across multi-day sessions.
+
+## Disaster-recovery restore (`SEC-3`)
+
+`om-core --restore <backup.ombackup> [--restore-dir <dir>] [--force]` acquires the OM home lock
+(refusing to run while `om-core` is live on that directory), decrypts and verifies the AES-256-GCM
+backup (SQLite `PRAGMA integrity_check` + full HMAC-SHA256 audit chain + external anchor),
+persists a `.restore-in-progress.json` cutover manifest before moving prior files into
+`.restore-prev-<uuid>/`, restores any bundled Paper snapshot, and marks the restored ledger for
+disaster recovery:
+
+- Every account is set to **halted** (`DisasterRecoveryRestore`) until the operator reconciles and explicitly runs `tt risk resume --confirm --note "..."`.
+- Any order saved in `RiskCheck` or `Submitting` is promoted to `Unknown` (never auto-redispatched on restart).
+- Any unfinished `Flatten` session captured mid-flight is marked **`Abandoned`** (`DISASTER_RECOVERY_FLATTEN_ABANDONED`) so startup never auto-resumes an old Flatten against newer positions.
+
+### If a restore cutover is interrupted
+
+Both `om-core` startup and `om-core --restore` refuse to proceed whenever `.restore-in-progress.json`
+or any `.restore-prev-*` directory exists in `$OM_HOME`, preventing startup from creating an empty
+ledger over an interrupted cutover:
+
+1. Inspect `$OM_HOME/.restore-prev-*` and `$OM_HOME/ledger.db` (check which complete generation `{ledger.db, ledger.db-wal, ledger.db-shm, audit.anchor, paper-*.json}` you want to keep).
+2. Either move the preserved original set from `.restore-prev-*` back into `$OM_HOME` (and remove the empty `.restore-prev-*` and `.restore-in-progress.json`), **or** archive `.restore-prev-*` outside `$OM_HOME`, delete `.restore-in-progress.json`, and re-run `om-core --restore <backup.ombackup> --force`.
 
 ## After recovery: reconciliation in `om-core`
 
@@ -96,15 +123,21 @@ The same steps run every 60 s, after each feed connection and on `tt reconcile`.
 | Several with the same tag, or only orders that look similar | Stays `Unknown`; its instrument is held at once until the operator decides |
 | None | Stays `Unknown`; after 30 s its instrument is held and the operator is told |
 | A broker order OM does not know | Imported as external |
-| A ledger order is open but missing from the broker's list | Warning; the order stays open |
-| Ledger and broker quantities differ twice in a row | Halt, unless this exact difference was accepted by a resume |
+| A ledger order is open on today's IST date but missing from the broker's list | Warning; the order stays open |
+| A prior-day `Day` order is open in the ledger but absent from today's broker list | Kept open (never guessed `NotFilled`), flagged in `unverified_prior_day_orders`, symbol held against new risk, and operator instructed to verify in Zerodha and run `tt order resolve-eod` |
+| Ledger and broker quantities differ twice in a row | Halt, unless this exact difference was accepted by a resume on today's IST date |
+| Accepted position difference resolves (returns to 0) | Pruned immediately and persisted in SQLite (`accepted_position_diffs`) so a later recurrence halts even across restarts |
 | The broker cannot be read | Nothing changes; updates are kept and the next try waits longer each time |
 | A Halt is waiting | Reconciliation stops, the Halt runs, then it starts again |
 | New ledger, but the broker has orders or positions | Halt until the operator resumes (`ADR-13`) |
 
+| Persisted across restarts (Migration 005) | Effect |
+| --- | --- |
+| Accepted position differences (`ist_date`-scoped) | Survive a **clean shutdown** and restart on the same IST trading day (gated by a clean-shutdown sentinel cleared on startup); expire automatically on the next IST day, prune immediately when resolved, and fail closed (discarded -> account halts again on mismatch) after an unclean exit, crash, or failed prune |
+| Trading lock (`SEC-2`, `trading_lock_state`) | Manual or idle lock survives daemon restarts and withdraws queued Entry orders until unlocked with OS device authentication (`tt risk unlock --confirm --note "..."`) |
+
 | Lost at restart | Effect |
 | --- | --- |
-| Accepted position differences | The account halts again and needs another resume |
 | Waiting times after failures | The first attempt is made at once |
 | Commands still in the queue | Never started; the client sees a lost connection (exit 7 if the command could have changed an order) |
 
@@ -116,6 +149,5 @@ A flush reports the first backend failure since the previous flush. A later succ
 
 ## Not covered yet
 
-- Day orders that expired while OM was not running: they stay open in the ledger with a warning.
 - A modify that changes only validity or market protection, whose reply is lost, needs an operator
   until the broker snapshot carries those fields.

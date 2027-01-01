@@ -43,3 +43,4 @@ restricted_hours = []                        # RSK-11: [{ start_ist = "09:15", e
 clock_warn_drift_ms = 500                    # NFR-8
 clock_halt_automation_drift_ms = 2000        # NFR-8
 reconcile_open_orders_interval_secs = 60     # INT-4
+idle_lock_timeout_secs = 1800                # SEC-2: lock trading after 30 min idle

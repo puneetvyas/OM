@@ -1,7 +1,7 @@
 //! The account's last known positions, holdings and margins.
 
 use crate::reconciler::{position_scope, ReconciledState};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use om_broker::{
     BrokerAdapter, BrokerError, FetchBatch, HoldingSnapshot, MarginsSnapshot, PositionEntry,
     PositionsFetchResult, PositionsSnapshot,
@@ -79,8 +79,9 @@ impl BrokerView {
     pub(super) fn read_positions(
         &mut self,
         adapter: &dyn BrokerAdapter,
+        now_utc: DateTime<Utc>,
     ) -> Result<PositionsFetchResult, BrokerError> {
-        let result = adapter.fetch_positions(Utc::now());
+        let result = adapter.fetch_positions(now_utc);
         self.positions_current = result.is_ok();
         let read = result?;
         self.positions = read.positions.clone();
@@ -101,9 +102,10 @@ impl BrokerView {
     pub(super) fn read_margins(
         &mut self,
         adapter: &dyn BrokerAdapter,
+        now_utc: DateTime<Utc>,
     ) -> Result<MarginsSnapshot, BrokerError> {
         self.margins = None;
-        let margins = adapter.fetch_margins(Utc::now())?;
+        let margins = adapter.fetch_margins(now_utc)?;
         self.margins = Some(margins.clone());
         Ok(margins)
     }
@@ -112,6 +114,7 @@ impl BrokerView {
     pub(super) fn refresh(
         &mut self,
         adapter: &dyn BrokerAdapter,
+        now_utc: DateTime<Utc>,
         halt_waiting: impl Fn() -> bool,
     ) -> Result<RefreshErrors, Interrupted> {
         let proceed = || {
@@ -122,12 +125,12 @@ impl BrokerView {
             }
         };
         proceed()?;
-        let positions = self.read_positions(adapter).err();
+        let positions = self.read_positions(adapter, now_utc).err();
         proceed()?;
         let holdings = self.read_holdings(adapter).err();
         proceed()?;
         // A failure leaves margins empty, which the Risk Gate already refuses for new risk.
-        let _ = self.read_margins(adapter);
+        let _ = self.read_margins(adapter, now_utc);
         proceed()?;
         Ok(RefreshErrors {
             positions,
