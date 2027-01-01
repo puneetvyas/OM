@@ -2,9 +2,7 @@
 
 [Start here](#start-here) · [Status](#status-at-a-glance) · [Architecture](#architecture) · [Safety](#safety-rules-and-the-tests-behind-them) · [Run the tests](#run-the-tests) · [Roadmap](#phasing-and-roadmap) · [For coding agents](AGENTS.md) · [NSE & Kite resources](#nse-and-kite-resources)
 
-OM is a Rust order management engine for a keyboard-driven Zerodha trading terminal across equity, derivatives, currency and commodities. It is built around one question: **if the process stops after sending an order, how can it restart without placing that order twice?**
-
-Its answer is to save every order to SQLite before the broker is called, tag it with a unique client identifier, and treat a lost reply as *unknown* rather than failed. An uncertain order is never resent; it waits to be matched against the broker's own order book.
+OM is a Rust order management engine for a keyboard-driven Zerodha trading terminal across equity, derivatives, currency and commodities. 
 
 > **Current release: `v0.4` · Phases 1A–1C complete, Phase 1D next.**
 > Four Rust libraries are built, tested and reviewed, including a paper trading engine that runs without a broker connection. There is no runnable application yet: Phase 1D adds the `om-core` service and the `tt` command line. Live trading stays off until the [pre-live checks (`L-1`–`L-5`)](docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live) pass; no part of OM has yet traded through a real Zerodha session.
