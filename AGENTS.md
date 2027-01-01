@@ -7,7 +7,7 @@ OM sends orders for real money once live mode is enabled. Prefer refusing an ord
 1. [docs/CODE-MAP.md](docs/CODE-MAP.md): where things are and where to make a change.
 2. [docs/EXECUTION-INVARIANTS.md](docs/EXECUTION-INVARIANTS.md): rules that must hold, and the duties of any caller of `om-risk`.
 3. [docs/RECOVERY-MATRIX.md](docs/RECOVERY-MATRIX.md): what a restart does to each saved state.
-4. [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md): what exists. [docs/DESIGN.md](docs/DESIGN.md) and the [interactive visual blueprint](docs/design-visual.html) ([guide](README.md#visual-blueprint)) also describe planned parts.
+4. [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md): what exists. [docs/DESIGN.md](docs/DESIGN.md) and the [interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) ([guide](README.md#visual-blueprint), [offline source](docs/design-visual.html)) also describe planned parts.
 
 ## Rules
 

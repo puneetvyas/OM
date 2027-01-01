@@ -14,7 +14,7 @@ Below is comprehensive documentation for both humans and agents. However, if you
 | I want to… | Where to go |
 | --- | --- |
 | Understand the product | [Functional specification](docs/spec/functional-specification.md) · [What is built and what is not](docs/IMPLEMENTATION-STATUS.md) |
-| Understand the design | [Technical design & schema](docs/DESIGN.md) · [27 architecture decisions](docs/DECISIONS.md) · [Interactive HTML blueprint](docs/design-visual.html) (download and open in a browser) |
+| Understand the design | [Technical design & schema](docs/DESIGN.md) · [27 architecture decisions](docs/DECISIONS.md) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) ([offline source](docs/design-visual.html)) |
 | Review the safety of execution | [Execution invariants](docs/EXECUTION-INVARIANTS.md) · [Recovery matrix](docs/RECOVERY-MATRIX.md) · [Invariant tests](crates/om-risk/tests/execution_invariants.rs) · [Phase 1C](docs/reviews/phase-1c-review.md) and [1D](docs/reviews/phase-1d-review.md) review logs |
 | Change the code | [Code map & change guide](docs/CODE-MAP.md) · [Developer guide](docs/DEVELOPMENT.md) |
 | Work on it with a coding agent | [AGENTS.md](AGENTS.md) |
@@ -22,9 +22,9 @@ Below is comprehensive documentation for both humans and agents. However, if you
 
 ## Visual blueprint
 
-[**Open the blueprint file**](docs/design-visual.html) · [Requirements](docs/spec/functional-specification.md) · [System design](docs/DESIGN.md#2-system-architecture) · [Transition matrix](docs/DESIGN.md#complete-state-transition-matrix) · [Decision records](docs/DECISIONS.md)
+[**Open the interactive visual blueprint ↗**](https://puneetvyas.github.io/OM/design-visual.html) · [Current Phase](https://puneetvyas.github.io/OM/design-visual.html#current-phase) · [Phases & decisions](https://puneetvyas.github.io/OM/design-visual.html#phases) · [Requirements & decisions table](https://puneetvyas.github.io/OM/design-visual.html#references) · [Offline HTML source](docs/design-visual.html)
 
-GitHub displays the HTML source. Choose **Download raw file** and open it in a browser to use the interactive diagrams. The file includes 138 requirements and acceptance scenarios, plus 27 architecture decisions. Search by ID or text, select a component, or select an order state to see its incoming and outgoing transitions.
+Open the live blueprint directly in your browser (or download [docs/design-visual.html](docs/design-visual.html) for offline use). It covers the **OM (Order Manager)** architecture, a cumulative **Current Phase** view, per-phase breakdowns with every settled decision (`OD-1..6` and `ADR-01..27`), an interactive 10-state order lifecycle simulator, and a searchable, filterable table of all 138 requirements/acceptance scenarios plus 27 architecture decisions.
 
 | Explore | Requirement | Design and implementation |
 | --- | --- | --- |

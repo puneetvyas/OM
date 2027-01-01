@@ -1,6 +1,6 @@
 # OM — Implementation Status Inventory
 
-[Home](../README.md) · [Visual walkthrough](../README.md#visual-blueprint) · [Interactive HTML blueprint](design-visual.html) · [Design](DESIGN.md) · [Code map](CODE-MAP.md)
+[Home](../README.md) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Current Phase](https://puneetvyas.github.io/OM/design-visual.html#current-phase) · [Design](DESIGN.md) · [Code map](CODE-MAP.md)
 
 - **Current Baseline:** `phase-1d` (Phase 1D built, Rounds 1–3 applied, awaiting sign-off; previous signed-off milestone `v0.4` / `phase1C`); Live enablement gated on `L-1`–`L-5` in [DECISIONS.md](DECISIONS.md)
 - **Workspace Crates (`Cargo.toml` version `0.1.0`):** `crates/om-domain`, `crates/om-storage`, `crates/om-market-history`, `crates/om-broker`, `crates/om-risk`, `crates/om-core`, `crates/tt` *(plus optional `crates/om-market-history-duckdb`, excluded from `default-members` per `ADR-23`)*

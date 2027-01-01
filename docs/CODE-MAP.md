@@ -1,6 +1,6 @@
 # OM code map
 
-[Home](../README.md) · [Visual blueprint](design-visual.html) · [Design](DESIGN.md) · [Decisions](DECISIONS.md) · [Verification](DEVELOPMENT.md)
+[Home](../README.md) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Design](DESIGN.md) · [Decisions](DECISIONS.md) · [Verification](DEVELOPMENT.md)
 
 The [workspace manifest](../Cargo.toml) lists the libraries built on this branch. The [design document](DESIGN.md) also describes future applications and services. Use the [capability matrix](IMPLEMENTATION-STATUS.md) to check which pieces are available.
 
@@ -106,7 +106,7 @@ The service recovers the account at startup. For each placement, [order commands
 
 ## Keeping the map current
 
-[Visual blueprint guide](../README.md#visual-blueprint) · [Standalone HTML](design-visual.html)
+[Visual blueprint guide](../README.md#visual-blueprint) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Offline HTML](design-visual.html)
 
 After changing the requirements or decision records, run `python3 scripts/blueprint_index.py` from the root. Run `python3 scripts/blueprint_index.py --check` to detect stale embedded records. The [generator](../scripts/blueprint_index.py) owns only the marked reference block. Update the diagrams, scenario explanations and links separately when behaviour changes.
 
