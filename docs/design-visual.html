@@ -947,8 +947,8 @@
                 </td>
               </tr>
               <tr>
-                <td><a href="#phase-1d"><strong>+ Phase 1D</strong></a><br><code>main</code>, untagged</td>
-                <td><span class="tag tag-blue">Built · 3 rounds</span></td>
+                <td><a href="#phase-1d"><strong>+ Phase 1D</strong></a><br><code>v0.5</code> / <code>phase1D</code></td>
+                <td><span class="tag tag-green">Done · 3 rounds</span></td>
                 <td><code>om-core</code>, <code>om-ipc</code>, <code>tt</code><br><code>om-market-history</code><br><code>om-market-history-duckdb</code></td>
                 <td>Runnable headless daemon (one owner thread per account, Halt-priority mailbox, exclusive home lock, <code>0600</code> Unix socket IPC), WS-buffer-first &amp; book-verified reconciliation, live Kite WS driver, preview-first <code>tt</code> CLI (<code>--json</code>, exit codes <code>0, 2–7</code>), decoupled off-path tick/candle history + optional DuckDB/Parquet store.</td>
                 <td>
@@ -975,8 +975,8 @@
             <p>Start <code>om-core</code> locally and place, modify, cancel, reconcile, halt, and flatten paper orders via <code>tt</code> with full risk checks, durable SQLite ledger, tamper-evident audit chain, and off-path market history.</p>
           </div>
           <div class="stop-box flatten" style="border-top-color:var(--purple)">
-            <h4><span>Next &amp; Gated Ahead</span><span class="tag tag-purple">1E · 1F · R2+</span></h4>
-            <p><a href="#phase-1e">Phase 1E</a> adds the Tauri + TypeScript desktop terminal; <a href="#phase-1f">Phase 1F</a> runs failure drills &amp; the 10-day soak; Live trading remains locked until pre-live checks <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live"><code>L-1..5</code> ↗</a> and <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live"><code>Z-1..8</code> ↗</a> pass.</p>
+            <h4><span>Next &amp; Gated Ahead</span><span class="tag tag-purple">1F · 1E · R2+</span></h4>
+            <p><a href="#phase-1f">Phase 1F</a> (next, CLI-first) runs failure drills, the 10-day soak &amp; CLI polish; <a href="#phase-1e">Phase 1E</a> (deferred after 1F) adds the Tauri + TypeScript desktop terminal; Live trading remains locked until pre-live checks <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live"><code>L-1..5</code> ↗</a> and <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live"><code>Z-1..8</code> ↗</a> pass.</p>
           </div>
         </div>
       </div>
@@ -1941,8 +1941,8 @@
         <a href="#phase-1b">Phase 1B</a>
         <a href="#phase-1c">Phase 1C</a>
         <a href="#phase-1d">Phase 1D</a>
+        <a href="#phase-1f">Phase 1F (Next)</a>
         <a href="#phase-1e">Phase 1E</a>
-        <a href="#phase-1f">Phase 1F</a>
         <a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md">DECISIONS.md ↗</a>
         <a href="https://github.com/puneetvyas/OM/blob/main/docs/IMPLEMENTATION-STATUS.md">Published status ↗</a>
       </nav>
@@ -2053,7 +2053,7 @@
         </div>
 
         <div class="phase-card active-phase" id="phase-1d">
-          <div class="phase-head"><span class="phase-code">PHASE 1D · 🔎 BUILT (CURRENT)</span><span class="chip">Daemon + CLI · 3 Reviews</span></div>
+          <div class="phase-head"><span class="phase-code">PHASE 1D · ✅ v0.5 / phase1D</span><span class="chip">Daemon + CLI · 3 Reviews</span></div>
           <div class="phase-title"><code>om-core</code> Service, Reconciliation, History &amp; <code>tt</code> CLI</div>
           <div class="phase-desc">Runnable daemon with one owner thread per account, Halt-first mailbox, startup/reconnect/periodic reconciliation, live Kite WS driver, <code>0600</code> Unix socket IPC, preview-first <code>tt</code> CLI, and decoupled off-path market history (in-memory + optional DuckDB/Parquet).</div>
           <div class="chip-row"><span class="chip">CLI-1..8</span><span class="chip">POS-1</span><span class="chip">POS-6</span></div>
@@ -2073,8 +2073,22 @@
           </div>
         </div>
 
+        <div class="phase-card" id="phase-1f">
+          <div class="phase-head"><span class="phase-code">PHASE 1F · NEXT (CLI-FIRST)</span><span class="chip">R1 Exit &amp; Pre-Live Gate</span></div>
+          <div class="phase-title">Failure Drills, 10-Day Soak &amp; CLI Polish</div>
+          <div class="phase-desc">Prioritized ahead of Phase 1E (CLI-first): automated simulation of lost replies, crashes, stale feeds, rate bursts, and Kite CLI strategy blocks, CLI ergonomics polish, and a 10-day live-monitoring paper soak before unlocking R2 Live manual trading.</div>
+          <div class="chip-row"><span class="chip">ACT-1..12</span><span class="chip">NFR-1..9</span></div>
+          <div class="phase-decisions">
+            <div class="phase-dec-label">Pre-Live Verification Gates (Before R2 Live)</div>
+            <ul class="phase-dec-list">
+              <li><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live"><code>L-1..L-5</code> ↗</a> — Live OAuth + instruments, signed-in <code>kite</code> CLI, unlocked Keychain, real macOS sleep/wake, verified 2027 MCX/CDS circulars.</li>
+              <li><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live"><code>Z-1..Z-8</code> ↗</a> — Manual verification of Zerodha API rate limits, daily caps, MCX/MTF rules, and static IP scope.</li>
+            </ul>
+          </div>
+        </div>
+
         <div class="phase-card" id="phase-1e">
-          <div class="phase-head"><span class="phase-code">PHASE 1E · PLANNED</span><span class="chip">Desktop UI</span></div>
+          <div class="phase-head"><span class="phase-code">PHASE 1E · DEFERRED AFTER 1F</span><span class="chip">Desktop UI</span></div>
           <div class="phase-title">Tauri v2 + TypeScript Multi-Monitor Terminal</div>
           <div class="phase-desc">Dockable layouts, colour-linked panels, command palette, watchlists, 5-level depth, charts with 40+ indicators, alerts, and system health view talking exclusively to <code>om-core</code> IPC with zero credentials in the UI.</div>
           <div class="chip-row"><span class="chip">WSP-1..6</span><span class="chip">CHT-1..3</span><span class="chip">POS-5</span><span class="chip">ALT-1..2</span></div>
@@ -2083,20 +2097,6 @@
             <ul class="phase-dec-list">
               <li>Inherits <a href="#ref-ADR-03">ADR-03</a> (no direct broker calls from UI) &amp; <a href="#ref-ADR-06">ADR-06</a> (Tauri v2 + React/TypeScript).</li>
               <li>No new Phase 1E ADRs yet — will be added here as desktop architecture decisions are settled.</li>
-            </ul>
-          </div>
-        </div>
-
-        <div class="phase-card" id="phase-1f">
-          <div class="phase-head"><span class="phase-code">PHASE 1F · PLANNED</span><span class="chip">R1 Exit &amp; Pre-Live Gate</span></div>
-          <div class="phase-title">Failure Drills, 10-Day Soak &amp; Pre-Live Verification</div>
-          <div class="phase-desc">Automated simulation of lost replies, crashes, stale feeds, rate bursts, and Kite CLI strategy blocks, followed by a 10-day live-monitoring paper soak before unlocking R2 Live manual trading.</div>
-          <div class="chip-row"><span class="chip">ACT-1..12</span><span class="chip">NFR-1..9</span></div>
-          <div class="phase-decisions">
-            <div class="phase-dec-label">Pre-Live Verification Gates (Before R2 Live)</div>
-            <ul class="phase-dec-list">
-              <li><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live"><code>L-1..L-5</code> ↗</a> — Live OAuth + instruments, signed-in <code>kite</code> CLI, unlocked Keychain, real macOS sleep/wake, verified 2027 MCX/CDS circulars.</li>
-              <li><a href="https://github.com/puneetvyas/OM/blob/main/docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live"><code>Z-1..Z-8</code> ↗</a> — Manual verification of Zerodha API rate limits, daily caps, MCX/MTF rules, and static IP scope.</li>
             </ul>
           </div>
         </div>
