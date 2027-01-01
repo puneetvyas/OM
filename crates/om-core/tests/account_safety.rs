@@ -1,11 +1,12 @@
 //! Failures that could cost money: lost replies, stale reads, two daemons, unsaved fills.
 
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use chrono::{DateTime, Duration, NaiveTime, TimeZone, Utc};
 use om_broker::{
-    BrokerAdapter, BrokerAdapterKind, BrokerError, BrokerExecutionUpdate, BrokerTradeSnapshot,
-    CancelOrderRequest, FetchBatch, HoldingSnapshot, MarginQuery, MarginsSnapshot, MarketCalendar,
-    MarketTick, ModifyOrderRequest, OrderMutationAck, PlaceOrderAck, PlaceOrderRequest,
-    PositionEntry, PositionsFetchResult, PositionsSnapshot, SessionInfo, TickMode,
+    ist_offset, BrokerAdapter, BrokerAdapterKind, BrokerError, BrokerExecutionUpdate,
+    BrokerTradeSnapshot, CancelOrderRequest, FetchBatch, HoldingSnapshot, MarginQuery,
+    MarginsSnapshot, MarketCalendar, MarketTick, ModifyOrderRequest, OrderMutationAck,
+    PlaceOrderAck, PlaceOrderRequest, PositionEntry, PositionsFetchResult, PositionsSnapshot,
+    SessionInfo, TickMode,
 };
 use om_core::{
     apply_broker_snapshot_to_order, default_contract_multiplier, detect_position_mismatches,
@@ -34,6 +35,18 @@ use uuid::Uuid;
 
 fn test_config() -> OmConfig {
     OmConfig::from_toml_str(include_str!("../../../config/defaults.toml")).expect("defaults.toml")
+}
+
+/// Calendar with NSE open all day today and tomorrow IST so tests pass after 15:30 IST and on weekends.
+fn open_test_calendar(now_utc: DateTime<Utc>) -> MarketCalendar {
+    let mut cal = MarketCalendar::default();
+    let today = now_utc.with_timezone(&ist_offset()).date_naive();
+    let last = NaiveTime::from_hms_nano_opt(23, 59, 59, 999_999_999).unwrap();
+    for date in today.iter_days().take(2) {
+        cal.holidays.remove(&(Exchange::NSE, date));
+        cal.add_special_session(Exchange::NSE, date, NaiveTime::MIN, last);
+    }
+    cal
 }
 
 fn make_temp_dir(tag: &str) -> PathBuf {
@@ -230,11 +243,13 @@ async fn flatten_continues_after_cancel_barrier_clears_via_actor_tick() {
     let account = "ACC-P01";
     let now = Utc::now();
     let ledger = open_seeded_ledger(&dir, account, "1000000.00");
-    let hub = Arc::new(MarketHub::new(5, MarketCalendar::default(), None));
+    let calendar = open_test_calendar(now);
+    let hub = Arc::new(MarketHub::new(5, calendar.clone(), None));
     hub.load_instruments(vec![infy_inst()], Some(now.date_naive()));
 
-    let paper = Arc::new(PaperBrokerAdapter::new(
+    let paper = Arc::new(PaperBrokerAdapter::with_calendar(
         PaperEngineConfig::with_capital(account, Money::from_str_exact("1000000.00").unwrap()),
+        calendar.clone(),
         now,
     ));
     paper.register_instrument(Exchange::NSE, "INFY", 408065, false, Decimal::new(5, 2));
@@ -252,6 +267,7 @@ async fn flatten_continues_after_cancel_barrier_clears_via_actor_tick() {
     let broker = Arc::new(FaultableBroker::new(Arc::clone(&paper)));
     let cfg = AccountActorConfig {
         tick_interval_ms: 25,
+        calendar,
         ..AccountActorConfig::paper_default(account, test_config())
     };
 
@@ -443,11 +459,13 @@ async fn failed_position_fetch_while_halted_refuses_order_fail_closed() {
     let account = "ACC-P02";
     let now = Utc::now();
     let ledger = open_seeded_ledger(&dir, account, "1000000.00");
-    let hub = Arc::new(MarketHub::new(5, MarketCalendar::default(), None));
+    let calendar = open_test_calendar(now);
+    let hub = Arc::new(MarketHub::new(5, calendar.clone(), None));
     hub.load_instruments(vec![infy_inst()], Some(now.date_naive()));
 
-    let paper = Arc::new(PaperBrokerAdapter::new(
+    let paper = Arc::new(PaperBrokerAdapter::with_calendar(
         PaperEngineConfig::with_capital(account, Money::from_str_exact("1000000.00").unwrap()),
+        calendar.clone(),
         now,
     ));
     paper.register_instrument(Exchange::NSE, "INFY", 408065, false, Decimal::new(5, 2));
@@ -462,7 +480,10 @@ async fn failed_position_fetch_while_halted_refuses_order_fail_closed() {
 
     let broker = Arc::new(FaultableBroker::new(Arc::clone(&paper)));
     let (guard, _) = spawn_account_actor(
-        AccountActorConfig::paper_default(account, test_config()),
+        AccountActorConfig {
+            calendar,
+            ..AccountActorConfig::paper_default(account, test_config())
+        },
         ledger,
         Arc::clone(&broker) as Arc<dyn BrokerAdapter>,
         Arc::clone(&hub),
@@ -735,11 +756,13 @@ async fn paper_fills_reach_ledger_immediately_under_continuous_polling_and_daily
     let now = Utc::now();
     // 100,000 BOD capital -> 3% daily loss limit = 3,000.
     let ledger = open_seeded_ledger(&dir, account, "100000.00");
-    let hub = Arc::new(MarketHub::new(5, MarketCalendar::default(), None));
+    let calendar = open_test_calendar(now);
+    let hub = Arc::new(MarketHub::new(5, calendar.clone(), None));
     hub.load_instruments(vec![infy_inst()], Some(now.date_naive()));
 
-    let paper = Arc::new(PaperBrokerAdapter::new(
+    let paper = Arc::new(PaperBrokerAdapter::with_calendar(
         PaperEngineConfig::with_capital(account, Money::from_str_exact("100000.00").unwrap()),
+        calendar.clone(),
         now,
     ));
     paper.register_instrument(Exchange::NSE, "INFY", 408065, false, Decimal::new(5, 2));
@@ -756,6 +779,7 @@ async fn paper_fills_reach_ledger_immediately_under_continuous_polling_and_daily
     let (guard, _) = spawn_account_actor(
         AccountActorConfig {
             tick_interval_ms: 25,
+            calendar,
             ..AccountActorConfig::paper_default(account, test_config())
         },
         ledger,
@@ -866,11 +890,13 @@ async fn halt_is_immediate_despite_slow_broker_reads_and_failed_reconcile_never_
     let account = "ACC-HALT";
     let now = Utc::now();
     let ledger = open_seeded_ledger(&dir, account, "1000000.00");
-    let hub = Arc::new(MarketHub::new(5, MarketCalendar::default(), None));
+    let calendar = open_test_calendar(now);
+    let hub = Arc::new(MarketHub::new(5, calendar.clone(), None));
     hub.load_instruments(vec![infy_inst()], Some(now.date_naive()));
 
-    let paper = Arc::new(PaperBrokerAdapter::new(
+    let paper = Arc::new(PaperBrokerAdapter::with_calendar(
         PaperEngineConfig::with_capital(account, Money::from_str_exact("1000000.00").unwrap()),
+        calendar.clone(),
         now,
     ));
     paper.register_instrument(Exchange::NSE, "INFY", 408065, false, Decimal::new(5, 2));
@@ -880,6 +906,7 @@ async fn halt_is_immediate_despite_slow_broker_reads_and_failed_reconcile_never_
     let (guard, _) = spawn_account_actor(
         AccountActorConfig {
             tick_interval_ms: 25,
+            calendar,
             ..AccountActorConfig::paper_default(account, test_config())
         },
         ledger,
