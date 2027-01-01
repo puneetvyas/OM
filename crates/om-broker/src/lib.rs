@@ -8,12 +8,12 @@ pub mod premarket;
 pub mod session;
 
 pub use adapter::{
-    BrokerAdapter, BrokerAdapterKind, BrokerError, BrokerTradeSnapshot, CancelOrderRequest,
-    FetchBatch, HoldingSnapshot, HttpMethod, HttpRequest, HttpResponse, HttpTransport,
-    HttpTransportError, MarginsSnapshot, MarketTick, ModifyOrderRequest, MutationFailure,
-    OrderMutationAck, PlaceOrderAck, PlaceOrderRequest, PositionEntry, PositionsFetchResult,
-    PositionsSnapshot, QuoteDepthLevel, SegmentMargin, SessionInfo, SessionState, TickMode,
-    UnsupportedBrokerRow,
+    BrokerAdapter, BrokerAdapterKind, BrokerError, BrokerExecutionUpdate, BrokerTradeSnapshot,
+    CancelOrderRequest, FetchBatch, HoldingSnapshot, HttpMethod, HttpRequest, HttpResponse,
+    HttpTransport, HttpTransportError, MarginQuery, MarginsSnapshot, MarketTick,
+    ModifyOrderRequest, MutationFailure, OrderMutationAck, PlaceOrderAck, PlaceOrderRequest,
+    PositionEntry, PositionsFetchResult, PositionsSnapshot, QuoteDepthLevel, SegmentMargin,
+    SessionInfo, SessionState, TickMode, UnsupportedBrokerRow,
 };
 pub use instruments::{
     diff_instrument_masters, is_instrument_master_fresh, latest_instrument_valid_date,

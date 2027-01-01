@@ -20,8 +20,8 @@ use crate::execution::{
     AccountExecutor, CancelSave, ExecutionCommand, ExecutionError, ExecutionEvent,
     ExecutionStateProvider, SubmissionReceipt,
 };
-use crate::gate::{RiskAction, RiskEvaluationRequest, RiskOverrides};
-use chrono::{DateTime, Utc};
+use crate::gate::{RiskAction, RiskEvaluationRequest, RiskGate, RiskOverrides, RuleId, RuleStatus};
+use chrono::{DateTime, Duration, Utc};
 use om_broker::{HoldingSnapshot, PositionEntry};
 use om_domain::{
     Exchange, MarketProtection, Money, OmConfig, Order, OrderRole, OrderSource, OrderState,
@@ -50,6 +50,11 @@ impl FlattenTarget {
                 .any(|(ex, sym)| *ex == exchange && sym.eq_ignore_ascii_case(tradingsymbol.trim())),
         }
     }
+
+    /// Whether Flatten with this target would close `position`.
+    pub fn would_close(&self, position: &PositionEntry) -> bool {
+        is_closable(position) && self.matches(position.exchange, &position.tradingsymbol)
+    }
 }
 
 /// Whether a position list can prove that something is absent from it.
@@ -72,6 +77,43 @@ pub enum FlattenPricing {
         prices: BTreeMap<String, Price>,
         operator_note: String,
     },
+}
+
+impl Default for FlattenPricing {
+    fn default() -> Self {
+        Self::Market {
+            market_protection: MarketProtection::Auto,
+        }
+    }
+}
+
+/// Longest wait between two close orders for a leg that makes no progress.
+const MAX_LEG_RETRY_SECS: i64 = 30;
+
+/// What happened to the latest closes of one leg, so that a leg that cannot be closed is retried
+/// without flooding the broker or the ledger. Kept in memory only: a restart may retry at once.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct LegRetry {
+    /// Position the leg had. A change means progress, which clears the rest.
+    net_quantity: i64,
+    /// Rules that refused the latest close. The same refusal is not recorded twice.
+    refused_by: Vec<RuleId>,
+    attempts: u32,
+    not_before: Option<DateTime<Utc>>,
+}
+
+impl LegRetry {
+    /// Counts one close order. The first may be replaced at once, later ones after 1, 2, 4...
+    /// seconds.
+    fn record_attempt(&mut self, now_utc: DateTime<Utc>) {
+        self.attempts += 1;
+        self.not_before = (self.attempts > 1).then(|| {
+            let secs = 1_i64
+                .checked_shl(self.attempts - 2)
+                .unwrap_or(MAX_LEG_RETRY_SECS);
+            now_utc + Duration::seconds(secs.clamp(1, MAX_LEG_RETRY_SECS))
+        });
+    }
 }
 
 /// Top-level Flatten lifecycle status persisted in SQLite `flatten_sessions.status` (`P0-D`).
@@ -190,6 +232,12 @@ pub struct FlattenSession {
     pub legs: BTreeMap<String, FlattenLegState>,
     pub halt_report: HaltReport,
     pub conflicting_exit_cancel_outcomes: Vec<StopOrderOutcome>,
+    /// How the operator chose to price the closes. Saved, so a restart does not turn a confirmed
+    /// limit price into a market order.
+    #[serde(default)]
+    pub pricing: FlattenPricing,
+    #[serde(skip)]
+    retries: BTreeMap<String, LegRetry>,
     pub created_utc: DateTime<Utc>,
     pub updated_utc: DateTime<Utc>,
 }
@@ -281,10 +329,7 @@ impl FlattenSession {
 
         // Step 3 (#4): Build per-(Exchange, Symbol, Product) legs from non-zero open positions!
         let mut legs: BTreeMap<String, FlattenLegState> = BTreeMap::new();
-        for pos in positions
-            .iter()
-            .filter(|p| p.quantity != 0 && target.matches(p.exchange, &p.tradingsymbol))
-        {
+        for pos in positions.iter().filter(|p| target.would_close(p)) {
             let key = leg_key(pos.exchange, &pos.tradingsymbol, pos.product);
             let pending_ids: Vec<Uuid> = orders
                 .iter()
@@ -322,11 +367,32 @@ impl FlattenSession {
             legs,
             halt_report,
             conflicting_exit_cancel_outcomes,
+            pricing: FlattenPricing::default(),
+            retries: BTreeMap::new(),
             created_utc: now_utc,
             updated_utc: now_utc,
         };
         session.persist(ledger, now_utc)?;
         Ok(session)
+    }
+
+    /// Sets how closes are priced from now on and saves the choice.
+    pub fn set_pricing(
+        &mut self,
+        ledger: &mut Ledger,
+        pricing: FlattenPricing,
+        now_utc: DateTime<Utc>,
+    ) -> Result<(), StopControlError> {
+        if let FlattenPricing::BoundedLimit { operator_note, .. } = &pricing {
+            if operator_note.trim().is_empty() {
+                return Err(StopControlError::MissingBoundedLimitNote);
+            }
+        }
+        if self.pricing != pricing {
+            self.pricing = pricing;
+            self.persist(ledger, now_utc)?;
+        }
+        Ok(())
     }
 
     /// Reads unfinished sessions as they were last saved.
@@ -410,6 +476,9 @@ impl FlattenSession {
 
     /// Creates and queues a close order for every `Ready` leg. Does not send anything; call
     /// `AccountExecutor::dispatch_ready` and then [`Self::apply_execution_events`].
+    ///
+    /// Safe to call repeatedly. A leg refused by the same rules as last time is reported but gets
+    /// no new order row, and a leg whose closes keep failing waits longer between attempts.
     #[allow(clippy::too_many_arguments)]
     pub fn submit_ready_legs(
         &mut self,
@@ -428,11 +497,7 @@ impl FlattenSession {
             });
         }
         executor.ensure_recovered()?;
-        if let FlattenPricing::BoundedLimit { operator_note, .. } = pricing {
-            if operator_note.trim().is_empty() {
-                return Err(StopControlError::MissingBoundedLimitNote);
-            }
-        }
+        self.set_pricing(ledger, pricing.clone(), now_utc)?;
         self.sync_with_ledger(executor, ledger, now_utc)?;
 
         let mut queued_legs = Vec::new();
@@ -454,7 +519,13 @@ impl FlattenSession {
                 self.persist(ledger, now_utc)?;
                 continue;
             }
-            let req = self.close_request(&key, &leg, net_qty, pricing, now_utc)?;
+            let req = self.close_request(&key, &leg, net_qty, pricing, state_provider, now_utc)?;
+            if let Some(reason) =
+                self.hold_reason(&key, net_qty, &req, state_provider, config, now_mono)
+            {
+                blocked_or_warn_legs.push((key, reason));
+                continue;
+            }
             let (id, side, quantity) = (req.internal_id, req.side, req.quantity);
 
             // Saved first, so a crash at any later point still knows which order to look for.
@@ -685,12 +756,69 @@ impl FlattenSession {
         Ok(())
     }
 
+    /// Why a close for this leg should not be created now, or `None` to go ahead.
+    fn hold_reason(
+        &mut self,
+        key: &str,
+        net_qty: i64,
+        req: &RiskEvaluationRequest,
+        state_provider: &dyn ExecutionStateProvider,
+        config: &OmConfig,
+        now_mono: Instant,
+    ) -> Option<String> {
+        let retry = self.retries.entry(key.to_string()).or_default();
+        if retry.net_quantity != net_qty {
+            *retry = LegRetry {
+                net_quantity: net_qty,
+                ..LegRetry::default()
+            };
+        }
+        if let Some(at) = retry.not_before.filter(|at| req.now_utc < *at) {
+            return Some(format!(
+                "earlier closes did not execute; next attempt at {}",
+                at.to_rfc3339()
+            ));
+        }
+        let evaluation = RiskGate::evaluate(
+            req,
+            &state_provider.portfolio_snapshot(req.now_utc),
+            &state_provider.market_snapshot(
+                req.exchange,
+                &req.tradingsymbol,
+                req.now_utc,
+                now_mono,
+            ),
+            config,
+        );
+        let refused_by: Vec<RuleId> = evaluation
+            .rules
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.status,
+                    RuleStatus::Block | RuleStatus::WarnRequiresConfirm
+                )
+            })
+            .map(|r| r.rule_id)
+            .collect();
+        if refused_by.is_empty() {
+            retry.refused_by.clear();
+            retry.record_attempt(req.now_utc);
+            return None;
+        }
+        let already_recorded = retry.refused_by == refused_by;
+        retry.refused_by = refused_by;
+        // The first refusal goes through admission, which records the decision in the ledger.
+        already_recorded.then(|| evaluation.summary_reason())
+    }
+
     fn close_request(
         &self,
         key: &str,
         leg: &FlattenLegState,
         net_qty: i64,
         pricing: &FlattenPricing,
+        state_provider: &dyn ExecutionStateProvider,
         now_utc: DateTime<Utc>,
     ) -> Result<RiskEvaluationRequest, StopControlError> {
         let (order_type, price, market_protection, overrides) = match pricing {
@@ -698,7 +826,13 @@ impl FlattenSession {
                 OrderType::Market,
                 None,
                 Some(*market_protection),
-                RiskOverrides::default(),
+                RiskOverrides {
+                    // Operator already confirmed Flatten (STP-2); never let RSK-7 stall a Flatten
+                    // close behind a protective exit that was just cancelled within the 3s window.
+                    confirm_duplicate: true,
+                    override_note: Some("Operator confirmed Flatten (STP-2)".into()),
+                    ..RiskOverrides::default()
+                },
             ),
             FlattenPricing::BoundedLimit {
                 prices,
@@ -731,6 +865,23 @@ impl FlattenSession {
                 )
             }
         };
+        let meta = state_provider.instrument_meta(leg.exchange, &leg.tradingsymbol);
+        let (underlying, is_option, contract_multiplier) = match meta {
+            Some(m) => (
+                m.underlying,
+                m.is_option,
+                if m.contract_multiplier > Decimal::ZERO {
+                    m.contract_multiplier
+                } else {
+                    Decimal::ONE
+                },
+            ),
+            None => (
+                leg.tradingsymbol.clone(),
+                leg.tradingsymbol.ends_with("CE") || leg.tradingsymbol.ends_with("PE"),
+                Decimal::ONE,
+            ),
+        };
         let internal_id = Uuid::now_v7();
         Ok(RiskEvaluationRequest {
             internal_id,
@@ -742,9 +893,9 @@ impl FlattenSession {
             exchange: leg.exchange,
             tradingsymbol: leg.tradingsymbol.clone(),
             instrument_token: leg.instrument_token,
-            underlying: leg.tradingsymbol.clone(),
-            is_option: leg.tradingsymbol.ends_with("CE") || leg.tradingsymbol.ends_with("PE"),
-            contract_multiplier: Decimal::ONE,
+            underlying,
+            is_option,
+            contract_multiplier,
             side: if net_qty > 0 { Side::Sell } else { Side::Buy },
             product: leg.product,
             order_type,
@@ -828,6 +979,12 @@ impl FlattenLegState {
             .map(|p| p.quantity)
             .reduce(|a, b| a + b)
     }
+}
+
+/// Whether Flatten may trade against this row. Delivery stock cannot be held short: a negative
+/// `CNC` row records shares sold out of holdings, and "closing" it would buy them back.
+fn is_closable(position: &PositionEntry) -> bool {
+    position.quantity > 0 || (position.quantity < 0 && position.product != Product::CNC)
 }
 
 /// Whether an order could still execute on this instrument and product. Drafts cannot.

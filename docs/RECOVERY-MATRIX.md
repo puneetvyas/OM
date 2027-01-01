@@ -80,8 +80,40 @@ A `WaitingForCancels` leg keeps waiting until its tracked orders are confirmed c
 Paper saves written before this format existed have no header and are refused. Move the old file
 away to start a new paper account. No released version wrote them.
 
+The daemon saves the Paper book to `paper-<account>.json` in the OM folder after every change.
+
+## After recovery: reconciliation in `om-core`
+
+`recover_account` sends nothing. The service then reads the broker and brings the ledger up to date.
+The same steps run every 60 s, after each feed connection and on `tt reconcile`. Active submissions stay in scope regardless of age. The 2,000-row recent history limit cannot exclude an older unresolved order.
+
+| Found | Result |
+| --- | --- |
+| Live or buffered postback with only a matching tag | Defer binding until the order book is checked. A waiting cancel stays latched |
+| One broker order with the tag of an `Unknown` order | Matched; a waiting cancel is sent |
+| Several with the same tag, or only orders that look similar | Stays `Unknown`; its instrument is held at once until the operator decides |
+| None | Stays `Unknown`; after 30 s its instrument is held and the operator is told |
+| A broker order OM does not know | Imported as external |
+| A ledger order is open but missing from the broker's list | Warning; the order stays open |
+| Ledger and broker quantities differ twice in a row | Halt, unless this exact difference was accepted by a resume |
+| The broker cannot be read | Nothing changes; updates are kept and the next try waits longer each time |
+| A Halt is waiting | Reconciliation stops, the Halt runs, then it starts again |
+| New ledger, but the broker has orders or positions | Halt until the operator resumes (`ADR-13`) |
+
+| Lost at restart | Effect |
+| --- | --- |
+| Accepted position differences | The account halts again and needs another resume |
+| Waiting times after failures | The first attempt is made at once |
+| Commands still in the queue | Never started; the client sees a lost connection (exit 7 if the command could have changed an order) |
+
+Flatten sessions keep their pricing, so a confirmed limit price is still a limit price after a restart.
+
+## Market history failures
+
+A flush reports the first backend failure since the previous flush. A later successful flush does not restore lost observations. Inspect `tt doctor` for cumulative errors and queue drops. Execution recovery uses the SQLite ledger independently of market history.
+
 ## Not covered yet
 
-- Matching `Unknown` orders against the broker and saving fills: reconciliation loop, Phase 1D.
+- Day orders that expired while OM was not running: they stay open in the ledger with a warning.
 - A modify that changes only validity or market protection, whose reply is lost, needs an operator
   until the broker snapshot carries those fields.

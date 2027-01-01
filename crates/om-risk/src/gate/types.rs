@@ -135,6 +135,26 @@ pub struct RiskOverrides {
 }
 
 impl RiskOverrides {
+    /// Accepts every warning. For an operator who has been shown them.
+    pub fn accept_all(override_note: Option<String>) -> Self {
+        Self {
+            confirm_limit_band: true,
+            confirm_duplicate: true,
+            confirm_stale_manual_limit: true,
+            confirm_market_closed: true,
+            confirm_mod_warn: true,
+            override_note,
+        }
+    }
+
+    /// Accepts nothing; warnings still stop the order.
+    pub fn accept_none(override_note: Option<String>) -> Self {
+        Self {
+            override_note,
+            ..Self::default()
+        }
+    }
+
     pub fn has_note(&self) -> bool {
         self.override_note
             .as_deref()

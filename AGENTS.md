@@ -16,7 +16,10 @@ OM sends orders for real money once live mode is enabled. Prefer refusing an ord
 - Use `Decimal`, `Money` and `Price` for money. Never use floats.
 - Store UTC; convert to IST only for display and exchange rules. Measure elapsed time with a monotonic clock.
 - Keep Zerodha-specific behaviour in `om-broker`.
-- Dependencies point one way: `om-risk` → `om-broker` → `om-storage` → `om-domain`.
+- Dependencies point one way: `tt` → `om-core` → `om-risk` → `om-broker` → `om-storage` → `om-domain`.
+- In `om-core`, name a concrete broker adapter only in `src/daemon/`. Everything else uses the `BrokerAdapter` trait.
+- Only an account's own thread writes its ledger. Check `halt_waiting` between broker reads in any new long step.
+- An unknown price, margin, contract size or instrument is a refusal, never a default number.
 - `om-risk` is synchronous. Run it on a dedicated blocking thread, never on an async worker.
 - Never log or commit credentials, tokens or ledger files.
 - Never run `kite` with `--confirm`, and never contact a live broker from a test.

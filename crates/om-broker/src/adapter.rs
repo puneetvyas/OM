@@ -428,6 +428,41 @@ pub trait HttpTransport: Send + Sync {
     fn execute(&self, req: &HttpRequest) -> Result<HttpResponse, HttpTransportError>;
 }
 
+/// Something a broker reports about an order without being asked, such as a fill.
+///
+/// Fields describe the order as it was when the event happened, not as it is now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrokerExecutionUpdate {
+    pub order: BrokerOrderSnapshot,
+    /// Present when this update is a fill.
+    pub trade: Option<BrokerTradeSnapshot>,
+    /// Exact charges for `trade`, when the broker states them.
+    pub charges: Option<Money>,
+}
+
+impl From<BrokerOrderSnapshot> for BrokerExecutionUpdate {
+    /// An update that says what state the order is in, but not through which trade it got there.
+    fn from(order: BrokerOrderSnapshot) -> Self {
+        Self {
+            order,
+            trade: None,
+            charges: None,
+        }
+    }
+}
+
+/// The order a margin estimate is wanted for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarginQuery<'a> {
+    pub exchange: Exchange,
+    pub tradingsymbol: &'a str,
+    pub side: Side,
+    pub product: Product,
+    pub quantity: u64,
+    /// Limit, trigger or last price the margin is based on.
+    pub reference_price: Price,
+}
+
 /// Unified broker-agnostic adapter contract shared by `KiteConnectAdapter`, `KiteCliAdapter`,
 /// and Phase 1C's `PaperEngine` (Architectural Principle #3 & #4).
 pub trait BrokerAdapter: Send + Sync {
@@ -441,6 +476,25 @@ pub trait BrokerAdapter: Send + Sync {
     fn place_order(&self, req: &PlaceOrderRequest) -> Result<PlaceOrderAck, BrokerError>;
     fn modify_order(&self, req: &ModifyOrderRequest) -> Result<OrderMutationAck, BrokerError>;
     fn cancel_order(&self, req: &CancelOrderRequest) -> Result<OrderMutationAck, BrokerError>;
+
+    /// Takes execution updates this adapter has collected itself.
+    ///
+    /// Adapters whose updates arrive another way, such as the Kite WebSocket, keep the default.
+    fn drain_execution_updates(&self) -> Vec<BrokerExecutionUpdate> {
+        Vec::new()
+    }
+
+    /// Margin the broker would block for this order, or `None` if it cannot say.
+    ///
+    /// `None` is not zero: the Risk Gate refuses derivative orders without an estimate.
+    fn estimate_margin(&self, _query: &MarginQuery<'_>) -> Option<Money> {
+        None
+    }
+
+    /// Why this adapter cannot safely take new orders, or `None` while it can.
+    fn degraded_reason(&self) -> Option<String> {
+        None
+    }
 }
 
 #[cfg(test)]

@@ -356,7 +356,7 @@ pub fn run_premarket_checks(inputs: &PreMarketInputs<'_>) -> PreMarketReport {
             "market_feed",
             "Market Data Feed",
             CheckStatus::Pass,
-            "WebSocket ticker connected and receiving live heartbeats/ticks",
+            "Market data is arriving",
         )
     } else {
         PreMarketCheckItem::new(

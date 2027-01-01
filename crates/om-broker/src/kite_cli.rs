@@ -514,7 +514,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
                             "Kite CLI account identity mismatch: signed in as '{uid}', expected '{expected}'"
                         ),
                     },
-                    None if self.mode == TradingMode::Live => SessionInfo {
+                    None => SessionInfo {
                         account_id: self.account_id.clone(),
                         mode: self.mode,
                         adapter: BrokerAdapterKind::KiteCli,
@@ -522,7 +522,7 @@ impl BrokerAdapter for KiteCliAdapter<'_> {
                         user_id: Some(uid),
                         login_utc: None,
                         expires_utc: None,
-                        message: "Kite CLI Live mode requires expected_user_id to be pinned"
+                        message: "Kite CLI requires expected_user_id to be pinned for account access"
                             .into(),
                     },
                     _ => SessionInfo {

@@ -30,10 +30,10 @@ use matching::{
     validate_sl_trigger_direction, validate_tick_alignment, QuoteBook,
 };
 use om_broker::{
-    BrokerAdapter, BrokerAdapterKind, BrokerError, BrokerTradeSnapshot, CancelOrderRequest,
-    FetchBatch, HoldingSnapshot, MarginsSnapshot, MarketCalendar, MarketTick, ModifyOrderRequest,
-    OrderMutationAck, PlaceOrderAck, PlaceOrderRequest, PositionEntry, PositionsFetchResult,
-    PositionsSnapshot, SessionInfo, SessionState,
+    BrokerAdapter, BrokerAdapterKind, BrokerError, BrokerExecutionUpdate, BrokerTradeSnapshot,
+    CancelOrderRequest, FetchBatch, HoldingSnapshot, MarginQuery, MarginsSnapshot, MarketCalendar,
+    MarketTick, ModifyOrderRequest, OrderMutationAck, PlaceOrderAck, PlaceOrderRequest,
+    PositionEntry, PositionsFetchResult, PositionsSnapshot, SessionInfo, SessionState,
 };
 use om_domain::{
     BrokerOrderSnapshot, Exchange, KiteBrokerStatus, Money, OrderType, Price, Product, Side,
@@ -339,6 +339,8 @@ impl PaperBrokerAdapter {
         st.config.max_fill_qty_per_tick = cap;
     }
 
+    /// Events since the last drain. Shares one queue with
+    /// [`BrokerAdapter::drain_execution_updates`]; use one or the other.
     pub fn drain_events(&self) -> Vec<PaperExecutionEvent> {
         let mut st = self.state.lock().expect("paper state lock");
         st.event_queue.drain(..).collect()
@@ -439,7 +441,114 @@ impl PaperBrokerAdapter {
     }
 }
 
+impl PaperState {
+    /// The order as it stood at the time of an event, rather than as it stands now.
+    fn order_at(
+        &self,
+        broker_order_id: &str,
+        status: KiteBrokerStatus,
+        filled_quantity: u64,
+        message: Option<String>,
+    ) -> Option<BrokerOrderSnapshot> {
+        // Recent orders are at the end, and events are almost always about recent orders.
+        let order = self
+            .orders
+            .iter()
+            .rev()
+            .find(|o| o.broker_order_id == broker_order_id)?;
+        Some(BrokerOrderSnapshot {
+            status,
+            filled_quantity,
+            status_message: message,
+            ..order.to_snapshot()
+        })
+    }
+
+    fn execution_update(&self, event: PaperExecutionEvent) -> Option<BrokerExecutionUpdate> {
+        match event {
+            PaperExecutionEvent::Filled(fill) => Some(BrokerExecutionUpdate {
+                order: self.order_at(
+                    &fill.broker_order_id,
+                    fill.order_status_after.clone(),
+                    fill.cumulative_filled,
+                    None,
+                )?,
+                trade: Some(BrokerTradeSnapshot {
+                    broker_order_id: fill.broker_order_id.clone(),
+                    broker_trade_id: fill.broker_trade_id.clone(),
+                    exchange: fill.exchange,
+                    tradingsymbol: fill.tradingsymbol.clone(),
+                    side: fill.side,
+                    product: fill.product,
+                    quantity: fill.quantity,
+                    average_price: fill.fill_price,
+                    fill_timestamp_utc: fill.filled_utc,
+                }),
+                charges: Some(fill.charges.total),
+            }),
+            PaperExecutionEvent::Cancelled {
+                broker_order_id,
+                filled_quantity,
+                reason,
+                ..
+            }
+            | PaperExecutionEvent::Expired {
+                broker_order_id,
+                filled_quantity,
+                reason,
+                ..
+            } => Some(BrokerExecutionUpdate {
+                order: self.order_at(
+                    &broker_order_id,
+                    KiteBrokerStatus::Cancelled,
+                    filled_quantity,
+                    Some(reason),
+                )?,
+                trade: None,
+                charges: None,
+            }),
+            // Reported by `degraded_reason`, which also says when it has cleared.
+            PaperExecutionEvent::PersistenceFailed { .. } => None,
+        }
+    }
+}
+
 impl BrokerAdapter for PaperBrokerAdapter {
+    fn drain_execution_updates(&self) -> Vec<BrokerExecutionUpdate> {
+        let mut st = self.state.lock().expect("paper state lock");
+        let events: Vec<PaperExecutionEvent> = st.event_queue.drain(..).collect();
+        events
+            .into_iter()
+            .filter_map(|event| st.execution_update(event))
+            .collect()
+    }
+
+    /// Option writing has no estimate: a fraction of the premium is far below the margin an
+    /// exchange would block, and a low figure is worse than none.
+    fn estimate_margin(&self, query: &MarginQuery<'_>) -> Option<Money> {
+        let st = self.state.lock().expect("paper state lock");
+        let instrument = st.instruments.get(&SymbolKey {
+            exchange: query.exchange,
+            tradingsymbol: query.tradingsymbol.trim().to_ascii_uppercase(),
+        })?;
+        if instrument.is_option && query.side == Side::Sell {
+            return None;
+        }
+        Some(Money::new(required_margin_for_qty(
+            &st.config,
+            query.product,
+            query.side,
+            instrument.is_option,
+            query.reference_price.as_decimal(),
+            query.quantity,
+            instrument.contract_multiplier,
+        )))
+    }
+
+    fn degraded_reason(&self) -> Option<String> {
+        self.durability_error()
+    }
+
     fn kind(&self) -> BrokerAdapterKind {
         BrokerAdapterKind::Paper
     }

@@ -90,6 +90,7 @@ pub(super) fn settle_fill(
                         average_price: Price::new(Decimal::ZERO).unwrap(),
                         last_price: ltp_price,
                         realised_pnl: Money::ZERO,
+                        sold_from_holdings: 0,
                     });
                 if is_new {
                     st.positions_by_symbol
@@ -99,6 +100,7 @@ pub(super) fn settle_fill(
                 }
                 pos.realised_pnl =
                     Money::new((pos.realised_pnl.as_decimal() + realised_from_holding).round_dp(2));
+                pos.sold_from_holdings += used_from_holding;
             }
         }
     }
@@ -173,6 +175,7 @@ fn apply_fill_to_position(
             average_price: fill_price,
             last_price,
             realised_pnl: Money::ZERO,
+            sold_from_holdings: 0,
         });
     if is_new {
         let skey = SymbolKey {

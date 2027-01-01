@@ -1,0 +1,517 @@
+//! One account's state and the work its thread repeats.
+
+use super::broker_view::BrokerView;
+use super::mailbox::{CloseOnExit, Mailbox, Next};
+use super::pnl::{loss_limit, AccountPnl};
+use super::schedule::{FollowUp, ReconcileSchedule};
+use super::snapshot::{AccountSnapshot, NoRiskState};
+use super::AccountActorConfig;
+use crate::clock::Now;
+use crate::history_sink::OffPathHistorySink;
+use crate::market_data::MarketHub;
+use crate::reconciler::{
+    reconcile, KnownOrders, Merge, MergeFindings, ReconcileContext, ReconcileError,
+    ReconciliationReport,
+};
+use om_broker::{BrokerAdapter, BrokerError, BrokerExecutionUpdate, SubscriptionPriority};
+use om_domain::Exchange;
+use om_risk::{
+    AccountExecutionContext, AccountExecutor, CancelOrderCommand, ConsecutiveRejectTracker,
+    DispatchBatch, ExecutionCommand, ExecutionError, ExecutionEvent, FlattenSession,
+    HaltController, HaltReason, HaltReport, RiskConfigManager, SubmissionReceipt,
+};
+use om_storage::{Ledger, StorageError};
+use std::collections::BTreeMap;
+use std::sync::mpsc::SyncSender;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+/// Parts an account's thread is built from.
+pub(super) struct AccountParts {
+    pub(super) cfg: AccountActorConfig,
+    pub(super) ledger: Ledger,
+    pub(super) adapter: Arc<dyn BrokerAdapter>,
+    pub(super) hub: Arc<MarketHub>,
+    pub(super) history_sink: Option<Arc<OffPathHistorySink>>,
+}
+
+/// Everything one account owns. Used by one thread only.
+pub(super) struct AccountRuntime<'a> {
+    pub(super) cfg: AccountActorConfig,
+    pub(super) config_mgr: RiskConfigManager,
+    pub(super) adapter: &'a dyn BrokerAdapter,
+    pub(super) executor: AccountExecutor<'a>,
+    pub(super) ledger: Ledger,
+    pub(super) hub: Arc<MarketHub>,
+    pub(super) history_sink: Option<Arc<OffPathHistorySink>>,
+    pub(super) view: BrokerView,
+    /// Unfinished Flatten sessions. Each saves itself to the ledger.
+    pub(super) flatten_sessions: Vec<FlattenSession>,
+    pub(super) flatten_error: Option<String>,
+    pub(super) known_orders: KnownOrders,
+    pub(super) reject_tracker: ConsecutiveRejectTracker,
+    pub(super) held_unknown_symbols: Vec<(Exchange, String)>,
+    /// Position differences the operator accepted by resuming, by instrument.
+    pub(super) accepted_differences: BTreeMap<String, i64>,
+    pub(super) last_reconciliation: ReconciliationReport,
+    pub(super) last_reconcile_error: Option<String>,
+    /// Problems met in background work since the last reconciliation, newest last.
+    pub(super) recent_warnings: Vec<String>,
+    mailbox: Arc<Mailbox>,
+    reconcile_schedule: ReconcileSchedule,
+    position_reads: FollowUp,
+    pub(super) flatten_steps: FollowUp,
+}
+
+const MAX_RECENT_WARNINGS: usize = 20;
+
+/// Longest pause between steps of an unfinished Flatten when nothing is reported.
+const FLATTEN_INTERVAL: Duration = Duration::from_secs(1);
+
+impl AccountRuntime<'_> {
+    pub(super) fn mailbox(&self) -> Arc<Mailbox> {
+        Arc::clone(&self.mailbox)
+    }
+
+    pub(super) fn halt_waiting(&self) -> bool {
+        self.mailbox.halt_waiting()
+    }
+
+    /// Runs everything that is due. Called after every command and at least once per tick
+    /// interval, so a stream of commands cannot starve it.
+    fn tick(&mut self) {
+        let now = Now::read();
+        if self.config_mgr.rollover_if_due(now.utc) {
+            let saved =
+                self.config_mgr
+                    .save_to_ledger(&mut self.ledger, &self.cfg.account_id, now.utc);
+            if let Err(e) = saved {
+                self.warn(format!("cannot save today's risk limits: {e}"));
+            }
+        }
+        self.absorb_broker_updates();
+        self.follow_up_on_news();
+        self.dispatch_queue();
+        self.halt_on_daily_loss();
+        self.reconcile_if_due();
+    }
+
+    pub(super) fn warn(&mut self, warning: String) {
+        if self.recent_warnings.last() == Some(&warning) {
+            return;
+        }
+        if self.recent_warnings.len() == MAX_RECENT_WARNINGS {
+            self.recent_warnings.remove(0);
+        }
+        self.recent_warnings.push(warning);
+    }
+
+    // --- Broker news ---
+
+    /// Writes fills and closures reported since the last call into the ledger, whether they came
+    /// over the WebSocket or from the adapter itself.
+    pub(super) fn absorb_broker_updates(&mut self) {
+        let mut updates = self.adapter.drain_execution_updates();
+        let postbacks = self.hub.drain_live_postbacks();
+        updates.extend(postbacks.into_iter().map(BrokerExecutionUpdate::from));
+        if updates.is_empty() {
+            return;
+        }
+        self.position_reads.request();
+        self.flatten_steps.request();
+
+        let mut merge = Merge::new(
+            &self.cfg.account_id,
+            self.cfg.mode,
+            &mut self.ledger,
+            &mut self.known_orders,
+            Now::read().utc,
+        );
+        for update in &updates {
+            merge.apply_update(update);
+        }
+        let MergeFindings {
+            halt,
+            cancels_to_send,
+            warnings,
+            ..
+        } = merge.finish();
+        for warning in warnings {
+            self.warn(warning);
+        }
+        for id in cancels_to_send {
+            let reason = "cancel requested before the broker order ID was known";
+            if let Err(e) = self.cancel(id, reason.into()) {
+                self.warn(format!("cannot send waiting cancel for {id}: {e}"));
+            }
+        }
+        if let Some(reason) = halt {
+            self.halt(reason);
+        }
+    }
+
+    /// Re-reads positions after broker news and moves Flatten sessions on. The two keep separate
+    /// time, so a client that polls positions cannot hold up a Flatten.
+    fn follow_up_on_news(&mut self) {
+        if self.halt_waiting() {
+            return;
+        }
+        let now = Instant::now();
+        if !self.flatten_sessions.is_empty()
+            && self.flatten_steps.is_due_within(FLATTEN_INTERVAL, now)
+        {
+            self.advance_flattens();
+            self.forget_finished_flattens();
+        } else if self.position_reads.is_due(now) {
+            if let Err(e) = self.read_positions() {
+                self.warn(format!("cannot read positions: {e}"));
+            }
+        }
+    }
+
+    pub(super) fn read_positions(
+        &mut self,
+    ) -> Result<om_broker::PositionsFetchResult, BrokerError> {
+        let result = self.view.read_positions(self.adapter);
+        match &result {
+            Ok(_) => self.positions_were_read(),
+            Err(_) => self.position_reads.failed(Instant::now()),
+        }
+        result
+    }
+
+    /// Call after any successful position read.
+    pub(super) fn positions_were_read(&mut self) {
+        self.position_reads.succeeded(Instant::now());
+        for p in self.view.positions().iter().filter(|p| p.quantity != 0) {
+            self.hub.subscribe(
+                p.exchange,
+                &p.tradingsymbol,
+                SubscriptionPriority::OpenPositionOrOrder,
+            );
+        }
+    }
+
+    // --- Orders ---
+
+    pub(super) fn snapshot(&self, now: Now) -> Result<AccountSnapshot, StorageError> {
+        AccountSnapshot::build(
+            &self.cfg.account_id,
+            self.cfg.mode,
+            &self.ledger,
+            &self.view,
+            &self.held_unknown_symbols,
+            &self.hub,
+            now,
+        )
+    }
+
+    /// Submits a command that the Risk Gate judges.
+    pub(super) fn submit(
+        &mut self,
+        command: ExecutionCommand,
+        now: Now,
+    ) -> Result<SubmissionReceipt, ExecutionError> {
+        let snapshot = self.snapshot(now)?;
+        self.executor.submit(
+            &mut self.ledger,
+            command,
+            &snapshot,
+            self.config_mgr.active(),
+            now.mono,
+        )
+    }
+
+    /// Cancels an order. Works while halted, before recovery and with an unreadable portfolio.
+    pub(super) fn cancel(
+        &mut self,
+        internal_id: Uuid,
+        reason: String,
+    ) -> Result<SubmissionReceipt, ExecutionError> {
+        let now = Now::read();
+        let receipt = self.executor.submit(
+            &mut self.ledger,
+            ExecutionCommand::Cancel(CancelOrderCommand {
+                internal_id,
+                reason,
+                now_utc: now.utc,
+            }),
+            &NoRiskState,
+            self.config_mgr.active(),
+            now.mono,
+        )?;
+        if let SubmissionReceipt::Withdrawn { order, .. }
+        | SubmissionReceipt::CancelCompleted { order, .. } = &receipt
+        {
+            self.known_orders.record(order);
+        }
+        Ok(receipt)
+    }
+
+    /// Sends queued orders that have rate capacity, and acts on the results.
+    ///
+    /// Sends nothing while a Halt is waiting or the latest position read failed. Queued orders
+    /// expire by themselves, so holding them back is safe.
+    pub(super) fn dispatch_queue(&mut self) -> Option<DispatchBatch> {
+        let now = Now::read();
+        if self.executor.queue_stats(now.mono).total_queued() == 0
+            || !self.executor.is_recovered()
+            || self.halt_waiting()
+            || !self.view.positions_current()
+        {
+            return None;
+        }
+        let snapshot = match self.snapshot(now) {
+            Ok(snapshot) => snapshot,
+            Err(e) => {
+                self.warn(format!("cannot send queued orders: {e}"));
+                return None;
+            }
+        };
+        let batch = self.executor.dispatch_ready(
+            &mut self.ledger,
+            &snapshot,
+            self.config_mgr.active(),
+            now.utc,
+            now.mono,
+        );
+        self.handle_dispatch_events(&batch.events);
+        Some(batch)
+    }
+
+    /// Every dispatch goes through here, because any of them can send a Flatten's close.
+    fn handle_dispatch_events(&mut self, events: &[ExecutionEvent]) {
+        let mut halt = None;
+        for event in events {
+            match event {
+                ExecutionEvent::Acknowledged { order, .. } => {
+                    self.reject_tracker.record_accepted();
+                    self.known_orders.record(order);
+                }
+                ExecutionEvent::Rejected { order, .. } => {
+                    self.known_orders.record(order);
+                    halt = self.reject_tracker.record_rejection().or(halt);
+                }
+                ExecutionEvent::RateLimitedNotAccepted { order, .. }
+                | ExecutionEvent::AmbiguousUnknown { order, .. }
+                | ExecutionEvent::DroppedAtDequeue { order, .. } => {
+                    self.known_orders.record(order);
+                }
+                ExecutionEvent::RateLimitedWaiting { .. } => {}
+            }
+        }
+        let now_utc = Now::read().utc;
+        for session in &mut self.flatten_sessions {
+            let result = session.apply_execution_events(&mut self.ledger, events, now_utc);
+            if let Some(e) = result.persist_error {
+                self.flatten_error = Some(format!("cannot save Flatten progress: {e}"));
+            }
+        }
+        if let Some(reason) = halt {
+            self.halt(reason);
+        }
+    }
+
+    // --- Protection ---
+
+    /// Halts at once using what is already known. Never waits for a broker read.
+    pub(super) fn halt(&mut self, reason: HaltReason) -> HaltReport {
+        let now = Now::read();
+        HaltController::trigger_halt(
+            &mut self.executor,
+            &mut self.ledger,
+            reason,
+            &self.known_orders.to_vec(),
+            self.view.positions(),
+            self.view.holdings(),
+            now.utc,
+            now.mono,
+        )
+    }
+
+    pub(super) fn is_halted(&self) -> bool {
+        // An unreadable flag counts as halted.
+        self.ledger
+            .is_account_halted(&self.cfg.account_id)
+            .unwrap_or(true)
+    }
+
+    /// Reason for a daily loss halt, worded from current figures, and whether the limit is broken.
+    pub(super) fn daily_loss(&self) -> Result<(HaltReason, bool), StorageError> {
+        let capital = self
+            .ledger
+            .get_account(&self.cfg.account_id)?
+            .map_or(om_domain::Money::ZERO, |a| a.bod_capital);
+        let limit = loss_limit(
+            capital,
+            self.config_mgr.active().risk.max_daily_loss_pct_capital,
+        );
+        let pnl = AccountPnl::measure(self.view.positions(), &self.hub);
+        Ok((pnl.loss_halt_reason(limit), pnl.breaches(limit)))
+    }
+
+    /// Halts when losses pass the daily limit, even if nobody is placing orders (`RSK-4`).
+    fn halt_on_daily_loss(&mut self) {
+        if self.is_halted() {
+            return;
+        }
+        match self.daily_loss() {
+            Ok((reason, true)) => {
+                self.halt(reason);
+            }
+            Ok((_, false)) => {}
+            Err(e) => self.warn(format!("cannot check the daily loss limit: {e}")),
+        }
+    }
+
+    // --- Reconciliation ---
+
+    fn reconcile_if_due(&mut self) {
+        let epoch = self.hub.connection_epoch();
+        if !self.halt_waiting() && self.reconcile_schedule.is_due(epoch, Instant::now()) {
+            // The result is kept for `tt doctor`.
+            let _ = self.reconcile(false);
+        }
+    }
+
+    pub(super) fn reconcile(
+        &mut self,
+        is_startup: bool,
+    ) -> Result<ReconciliationReport, ReconcileError> {
+        self.reconcile_schedule
+            .attempting(self.hub.connection_epoch());
+        let result = self.run_reconciliation(is_startup);
+        let now = Instant::now();
+        match &result {
+            Ok(report) => {
+                self.reconcile_schedule.succeeded(now);
+                self.held_unknown_symbols = report.held_unknown_symbols.clone();
+                self.last_reconciliation = report.clone();
+                self.last_reconcile_error = None;
+                self.recent_warnings.clear();
+                self.forget_finished_flattens();
+                self.positions_were_read();
+            }
+            Err(ReconcileError::Interrupted) => self.reconcile_schedule.interrupted(now),
+            Err(ReconcileError::Failed(e)) => {
+                self.reconcile_schedule.failed(now);
+                self.last_reconcile_error = Some(e.clone());
+            }
+        }
+        result
+    }
+
+    fn run_reconciliation(
+        &mut self,
+        is_startup: bool,
+    ) -> Result<ReconciliationReport, ReconcileError> {
+        let snapshot = self
+            .snapshot(Now::read())
+            .map_err(|e| ReconcileError::Failed(format!("cannot read the ledger: {e}")))?;
+        let mailbox = &self.mailbox;
+        let (report, state) = reconcile(
+            ReconcileContext {
+                adapter: self.adapter,
+                executor: &mut self.executor,
+                ledger: &mut self.ledger,
+                flatten_sessions: &mut self.flatten_sessions,
+                known_orders: &mut self.known_orders,
+                accepted_differences: &mut self.accepted_differences,
+                hub: &self.hub,
+                state: &snapshot,
+                config: self.config_mgr.active(),
+                halt_waiting: &|| mailbox.halt_waiting(),
+            },
+            is_startup,
+        )?;
+        self.view.replace_with(state);
+        Ok(report)
+    }
+}
+
+/// Body of an account's thread: reconcile, report the result, then serve commands until shutdown.
+pub(super) fn run_account_thread(
+    parts: AccountParts,
+    mailbox: Arc<Mailbox>,
+    started: SyncSender<Result<ReconciliationReport, String>>,
+) {
+    let _close_on_exit = CloseOnExit(Arc::clone(&mailbox));
+    let adapter = Arc::clone(&parts.adapter);
+    let tick_interval = Duration::from_millis(parts.cfg.tick_interval_ms.clamp(5, 250));
+
+    let mut runtime = match build_runtime(parts, adapter.as_ref(), Arc::clone(&mailbox)) {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            let _ = started.send(Err(e));
+            return;
+        }
+    };
+    let first = runtime.reconcile(true).map_err(|e| e.to_string());
+    let may_serve = first.is_ok();
+    let _ = started.send(first);
+    if !may_serve {
+        return;
+    }
+
+    let mut next_tick = Instant::now() + tick_interval;
+    loop {
+        match mailbox.next(next_tick) {
+            Next::Shutdown => break,
+            Next::Message(envelope) => runtime.answer(*envelope),
+            Next::DeadlineReached => {}
+        }
+        runtime.tick();
+        next_tick = Instant::now() + tick_interval;
+    }
+}
+
+fn build_runtime<'a>(
+    parts: AccountParts,
+    adapter: &'a dyn BrokerAdapter,
+    mailbox: Arc<Mailbox>,
+) -> Result<AccountRuntime<'a>, String> {
+    let AccountParts {
+        cfg,
+        ledger,
+        hub,
+        history_sink,
+        ..
+    } = parts;
+    let now = Now::read();
+    let config_mgr = RiskConfigManager::load_from_ledger(
+        cfg.base_config.clone(),
+        &ledger,
+        &cfg.account_id,
+        now.utc,
+    )
+    .map_err(|e| format!("cannot load risk limits: {e}"))?;
+    let context = AccountExecutionContext::new(&cfg.account_id, cfg.mode, adapter, now.utc)
+        .map_err(|e| format!("cannot bind account to broker: {e}"))?;
+    let executor = AccountExecutor::new(context, config_mgr.active())
+        .map_err(|e| format!("cannot create executor: {e}"))?;
+    let reconcile_interval = Duration::from_secs(cfg.periodic_reconcile_secs.max(1));
+    Ok(AccountRuntime {
+        config_mgr,
+        adapter,
+        executor,
+        ledger,
+        hub,
+        history_sink,
+        view: BrokerView::empty(),
+        flatten_sessions: Vec::new(),
+        flatten_error: None,
+        known_orders: KnownOrders::default(),
+        reject_tracker: ConsecutiveRejectTracker::new(cfg.consecutive_reject_halt_threshold),
+        held_unknown_symbols: Vec::new(),
+        accepted_differences: BTreeMap::new(),
+        last_reconciliation: ReconciliationReport::default(),
+        last_reconcile_error: None,
+        recent_warnings: Vec::new(),
+        mailbox,
+        reconcile_schedule: ReconcileSchedule::new(reconcile_interval, now.mono),
+        position_reads: FollowUp::new(now.mono),
+        flatten_steps: FollowUp::new(now.mono),
+        cfg,
+    })
+}

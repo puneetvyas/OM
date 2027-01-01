@@ -370,7 +370,7 @@ pub fn diff_instrument_masters(
 /// Validates a parsed instrument refresh against `InstrumentRefreshGuard` (MF-6) BEFORE deleting
 /// any existing SQLite rows, then atomically replaces the `instruments` table in one transaction.
 pub fn validate_and_save_instruments_to_sqlite(
-    conn: &mut Connection,
+    conn: &Connection,
     report: &InstrumentParseReport,
     guard: &InstrumentRefreshGuard,
 ) -> Result<usize, BrokerError> {
@@ -472,8 +472,9 @@ pub fn validate_and_save_instruments_to_sqlite(
         }
     }
 
+    // No other transaction can be open: SQLite work on one connection is single-threaded here.
     let tx = conn
-        .transaction()
+        .unchecked_transaction()
         .map_err(|e| BrokerError::Storage(e.to_string()))?;
     tx.execute("DELETE FROM instruments", [])
         .map_err(|e| BrokerError::Storage(e.to_string()))?;
@@ -511,7 +512,7 @@ pub fn validate_and_save_instruments_to_sqlite(
 
 /// Convenience wrapper saving a slice of `Instrument`s using the default production `InstrumentRefreshGuard`.
 pub fn save_instruments_to_sqlite(
-    conn: &mut Connection,
+    conn: &Connection,
     instruments: &[Instrument],
 ) -> Result<usize, BrokerError> {
     let report = InstrumentParseReport {

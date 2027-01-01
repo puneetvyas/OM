@@ -519,6 +519,19 @@ pub(crate) fn build_decision_record(
     })
 }
 
+/// Original order intent for idempotency checks, including drafts that never passed the gate.
+/// Keep the decision JSON format private to this crate.
+pub fn original_placement(
+    ledger: &Ledger,
+    id: uuid::Uuid,
+) -> Result<Option<RiskEvaluationRequest>, StorageError> {
+    ledger
+        .load_initial_decision_snapshot(id)?
+        .as_deref()
+        .map(request_from_decision_snapshot)
+        .transpose()
+}
+
 /// Reads back the exact request stored by [`build_decision_record`].
 pub(crate) fn request_from_decision_snapshot(
     snapshot_json: &str,

@@ -1,0 +1,23 @@
+[package]
+name = "tt"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+
+[dependencies]
+chrono.workspace = true
+clap.workspace = true
+clap_complete.workspace = true
+om-core = { path = "../om-core" }
+om-domain = { path = "../om-domain" }
+rust_decimal.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+om-broker = { path = "../om-broker" }
+om-market-history = { path = "../om-market-history" }
+om-risk = { path = "../om-risk" }
+om-storage = { path = "../om-storage" }
+tokio.workspace = true

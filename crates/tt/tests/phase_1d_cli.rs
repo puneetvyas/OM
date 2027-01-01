@@ -1,0 +1,503 @@
+//! End-to-end Phase 1D-2 integration tests driving `tt` CLI commands over a real `om-core`
+//! Unix domain socket (`CLI-1..8`, `STP-1..6`, `ACT-2`).
+
+use chrono::Utc;
+use clap::Parser;
+use om_broker::{MarketCalendar, MarketTick, TickMode};
+use om_core::{
+    exit_codes, spawn_account_actor, AccountActorConfig, CoreRouter, IpcTransportError, MarketHub,
+    OffPathHistorySink,
+};
+use om_domain::{Exchange, Instrument, Money, OmConfig, Price, TradingMode};
+use om_market_history::{InMemoryMarketHistoryStore, MarketHistoryStore};
+use om_risk::{PaperBrokerAdapter, PaperEngineConfig, PaperFault};
+use om_storage::{AccountRecord, FileAuditAnchor, Ledger, SecretString};
+use rust_decimal::Decimal;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+use tt::{execute_cli_with_sender, execute_cli_with_typed_sender, Cli};
+use uuid::Uuid;
+
+fn test_config() -> OmConfig {
+    OmConfig::from_toml_str(include_str!("../../../config/defaults.toml")).expect("defaults.toml")
+}
+
+fn infy_inst() -> Instrument {
+    Instrument {
+        instrument_token: 408065,
+        exchange: Exchange::NSE,
+        tradingsymbol: "INFY".into(),
+        name: Some("INFOSYS".into()),
+        instrument_type: "EQ".into(),
+        segment: "NSE".into(),
+        expiry: None,
+        strike: None,
+        lot_size: 1,
+        tick_size: Decimal::new(5, 2),
+        valid_date: Utc::now().date_naive(),
+    }
+}
+
+fn run_tt_via_router(
+    rt_handle: &tokio::runtime::Handle,
+    router: &Arc<CoreRouter>,
+    account: &str,
+    args: &[&str],
+) -> (u8, String, String) {
+    let mut argv: Vec<String> = vec!["tt".into(), "--account".into(), account.into()];
+    argv.extend(args.iter().map(|s| (*s).to_string()));
+    let cli = Cli::try_parse_from(argv).expect("valid CLI args");
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = execute_cli_with_sender(cli, &mut out, &mut err, |req| {
+        Ok(rt_handle.block_on(router.dispatch(req.clone())))
+    });
+    (
+        code,
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    )
+}
+
+#[tokio::test]
+async fn tt_cli_end_to_end_preview_idempotency_exit_codes_halt_resume_flatten_doctor() {
+    let short = &Uuid::new_v4().simple().to_string()[..8];
+    let dir: PathBuf = PathBuf::from("/tmp").join(format!("om-tt-{short}"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let account = "PAPER-CLI";
+
+    let mem_store = Arc::new(InMemoryMarketHistoryStore::new());
+    let sink = Arc::new(OffPathHistorySink::spawn(
+        mem_store as Arc<dyn MarketHistoryStore>,
+        128,
+    ));
+    let hub = Arc::new(MarketHub::new(
+        5,
+        MarketCalendar::default(),
+        Some(Arc::clone(&sink)),
+    ));
+    hub.load_instruments(vec![infy_inst()], Some(Utc::now().date_naive()));
+
+    let mut ledger = Ledger::open(
+        dir.join("ledger.db"),
+        SecretString::new("cli-test-hmac-key"),
+        Box::new(FileAuditAnchor::new(dir.join("audit.anchor"))),
+    )
+    .unwrap();
+    let now = Utc::now();
+    ledger
+        .upsert_account(&AccountRecord {
+            account_id: account.into(),
+            label: "CLI Paper".into(),
+            color_hex: "#2563EB".into(),
+            mode_default: TradingMode::Paper,
+            bod_capital: Money::from_str_exact("1000000.00").unwrap(),
+            is_halted: false,
+            halt_reason: None,
+            updated_utc: now,
+        })
+        .unwrap();
+
+    let paper = Arc::new(PaperBrokerAdapter::new(
+        PaperEngineConfig::with_capital(account, Money::from_str_exact("1000000.00").unwrap()),
+        now,
+    ));
+    paper.register_instrument(Exchange::NSE, "INFY", 408065, false, Decimal::new(5, 2));
+
+    let paper_tick = Arc::clone(&paper);
+    let hub_tick = Arc::clone(&hub);
+    hub.register_tick_observer(Arc::new(move |tick| {
+        if let Some(inst) = hub_tick.find_instrument_by_token(tick.instrument_token) {
+            let _ = paper_tick.on_market_tick(inst.exchange, &inst.tradingsymbol, tick.clone());
+        }
+    }));
+
+    // Seed a fresh tick for INFY @ 1500.00.
+    hub.ingest_tick(
+        MarketTick {
+            instrument_token: 408065,
+            mode: TickMode::Quote,
+            tradable: true,
+            last_price: Price::from_str_exact("1500.00").unwrap(),
+            last_traded_qty: Some(10),
+            average_traded_price: Some(Price::from_str_exact("1500.00").unwrap()),
+            volume_traded: Some(100_000),
+            total_buy_qty: Some(500),
+            total_sell_qty: Some(500),
+            open: Some(Price::from_str_exact("1495.00").unwrap()),
+            high: Some(Price::from_str_exact("1505.00").unwrap()),
+            low: Some(Price::from_str_exact("1490.00").unwrap()),
+            close: Some(Price::from_str_exact("1492.00").unwrap()),
+            oi: None,
+            oi_day_high: None,
+            oi_day_low: None,
+            last_trade_time_utc: None,
+            exchange_timestamp_utc: None,
+            depth_buy: Vec::new(),
+            depth_sell: Vec::new(),
+            received_utc: Utc::now(),
+        },
+        Instant::now(),
+    );
+
+    let (actor_guard, _) = spawn_account_actor(
+        AccountActorConfig::paper_default(account, test_config()),
+        ledger,
+        Arc::clone(&paper) as Arc<dyn om_broker::BrokerAdapter>,
+        Arc::clone(&hub),
+        Some(Arc::clone(&sink)),
+    )
+    .expect("spawn actor");
+
+    let mut router = CoreRouter::new(Arc::clone(&hub), Some(Arc::clone(&sink)));
+    router.register_actor(actor_guard.handle());
+    let router = Arc::new(router);
+    let rt_handle = tokio::runtime::Handle::current();
+
+    // Helper closure running `run_tt_via_router` on blocking pool so Tokio stays responsive.
+    let call = |args: Vec<&'static str>| {
+        let router_c = Arc::clone(&router);
+        let rt_c = rt_handle.clone();
+        async move {
+            tokio::task::spawn_blocking(move || run_tt_via_router(&rt_c, &router_c, account, &args))
+                .await
+                .unwrap()
+        }
+    };
+
+    // 1. `tt completions zsh` works locally without daemon.
+    let (code, out, _) = call(vec!["completions", "zsh"]).await;
+    assert_eq!(code, exit_codes::OK);
+    assert!(out.contains("#compdef tt"));
+
+    // 2. `tt quote NSE:INFY --json` and `tt instruments search INFY --json`.
+    let (code, out, _) = call(vec!["quote", "NSE:INFY", "--json"]).await;
+    assert_eq!(code, exit_codes::OK);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["data"]["last_price"], "1500.00");
+
+    let (code, out, _) = call(vec!["instruments", "search", "INFY", "--json"]).await;
+    assert_eq!(code, exit_codes::OK);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["data"]["count"], 1);
+
+    // 3. Preview-first (`CLI-3`): without `--confirm`, exit 0 and zero orders persisted!
+    let (code, out, _) = call(vec![
+        "order", "buy", "NSE:INFY", "--qty", "10", "--type", "LIMIT", "--price", "1500.00",
+        "--json",
+    ])
+    .await;
+    assert_eq!(code, exit_codes::OK);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["data"]["preview"], true);
+
+    let (code, out, _) = call(vec!["order", "list", "--json"]).await;
+    assert_eq!(code, exit_codes::OK);
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["data"]["count"], 0, "preview must never persist orders");
+
+    // 4. Confirmed placement with `--request-id` (`CLI-6`, `ACT-2`) + idempotent replay!
+    let (code, out, _) = call(vec![
+        "order",
+        "buy",
+        "NSE:INFY",
+        "--qty",
+        "10",
+        "--type",
+        "LIMIT",
+        "--price",
+        "1500.00",
+        "--confirm",
+        "--confirm-warnings",
+        "--request-id",
+        "req-e2e-42",
+        "--json",
+    ])
+    .await;
+    assert_eq!(code, exit_codes::OK, "order place failed: {out}");
+    let v1: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let id1 = v1["data"]["internal_id"].as_str().unwrap().to_string();
+
+    let (code, out, _) = call(vec![
+        "order",
+        "buy",
+        "NSE:INFY",
+        "--qty",
+        "10",
+        "--type",
+        "LIMIT",
+        "--price",
+        "1500.00",
+        "--confirm",
+        "--confirm-warnings",
+        "--request-id",
+        "req-e2e-42",
+        "--json",
+    ])
+    .await;
+    assert_eq!(code, exit_codes::OK);
+    let v2: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v2["data"]["idempotent_replay"], true);
+    assert_eq!(v2["data"]["internal_id"], id1);
+
+    // 5. Risk block (`RSK-1`: 100 shares * 1500 = 150,000 > 10% of 1,000,000 = 100,000) -> exit 3!
+    let (code, out, err) = call(vec![
+        "order",
+        "buy",
+        "NSE:INFY",
+        "--qty",
+        "100",
+        "--type",
+        "LIMIT",
+        "--price",
+        "1500.00",
+        "--confirm",
+        "--confirm-warnings",
+        "--json",
+    ])
+    .await;
+    assert_eq!(
+        code,
+        exit_codes::BLOCKED,
+        "expected exit 3: out={out} err={err}"
+    );
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["ok"], false);
+    assert_eq!(v["exit_code"], 3);
+    assert!(err.contains("RISK_BLOCKED"), "diagnostic must go to stderr");
+
+    // 6. Broker rejection (`PaperFault::Reject`) -> exit 4!
+    paper.inject_place_fault(PaperFault::Reject {
+        plain_reason: "Insufficient margin".into(),
+        raw_reason: "RMS:Margin Exceeds".into(),
+    });
+    let (code, out, _) = call(vec![
+        "order",
+        "buy",
+        "NSE:INFY",
+        "--qty",
+        "2",
+        "--type",
+        "LIMIT",
+        "--price",
+        "1495.00",
+        "--confirm",
+        "--confirm-warnings",
+        "--request-id",
+        "req-reject-4",
+        "--json",
+    ])
+    .await;
+    assert_eq!(code, exit_codes::BROKER_REJECTED, "expected exit 4: {out}");
+
+    // 7. Ambiguous broker reply (`PaperFault::AmbiguousAcceptedOnExchange`):
+    //    First hits RSK-7 duplicate warning (same qty=2 within 3s without --note), saving a Draft,
+    //    then `tt order confirm-draft <ID> --note "..."` submits it and returns exit 7 (UNKNOWN_ORDER)!
+    paper.inject_place_fault(PaperFault::AmbiguousAcceptedOnExchange(
+        "simulated timeout after exchange accept".into(),
+    ));
+    let (code, out, _) = call(vec![
+        "order",
+        "buy",
+        "NSE:INFY",
+        "--qty",
+        "2",
+        "--type",
+        "LIMIT",
+        "--price",
+        "1490.00",
+        "--confirm",
+        "--request-id",
+        "req-unknown-7",
+        "--json",
+    ])
+    .await;
+    assert_eq!(
+        code,
+        exit_codes::BLOCKED,
+        "expected RSK-7 warn draft: {out}"
+    );
+    let v_warn: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v_warn["error"]["code"], "RISK_WARN_CONFIRM_REQUIRED");
+    let draft_id: &'static str = Box::leak(
+        v_warn["error"]["detail"]["draft_internal_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+            .into_boxed_str(),
+    );
+
+    // P1 (`CLI-1..3`): `confirm-draft` without `--confirm` previews only!
+    let (code, out, _) = call(vec![
+        "order",
+        "confirm-draft",
+        draft_id,
+        "--note",
+        "intentional second slice",
+        "--json",
+    ])
+    .await;
+    assert_eq!(code, exit_codes::OK, "expected preview: {out}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["data"]["preview"],
+        true
+    );
+
+    let (code, out, _) = call(vec![
+        "order",
+        "confirm-draft",
+        draft_id,
+        "--confirm",
+        "--note",
+        "intentional second slice",
+        "--json",
+    ])
+    .await;
+    assert_eq!(code, exit_codes::UNKNOWN_ORDER, "expected exit 7: {out}");
+
+    // `tt reconcile --json` matches the Unknown order via Tier-1 client_tag!
+    let (code, out, _) = call(vec!["reconcile", "--json"]).await;
+    assert_eq!(code, exit_codes::OK);
+    let vr: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        vr["data"]["matched_unknown_tier1"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // 8. Immediate `tt risk halt` (NO `--confirm` required, `STP-1`, `CLI-3`)!
+    let (code, out, _) = call(vec!["risk", "halt", "--note", "Emergency drill", "--json"]).await;
+    assert_eq!(code, exit_codes::OK, "halt failed: {out}");
+    let (code, out, _) = call(vec!["risk", "status", "--json"]).await;
+    assert_eq!(code, exit_codes::OK);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["data"]["is_halted"],
+        true
+    );
+
+    // 9. `tt risk resume` requires `--confirm` (`STP-5`).
+    let (code, out, _) = call(vec!["risk", "resume", "--note", "Verified", "--json"]).await;
+    assert_eq!(code, exit_codes::OK);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["data"]["preview"],
+        true
+    );
+
+    let (code, out, _) = call(vec![
+        "risk",
+        "resume",
+        "--note",
+        "Verified",
+        "--confirm",
+        "--json",
+    ])
+    .await;
+    assert_eq!(code, exit_codes::OK, "resume failed: {out}");
+    let (code, out, _) = call(vec!["risk", "status", "--json"]).await;
+    assert_eq!(code, exit_codes::OK);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["data"]["is_halted"],
+        false
+    );
+
+    // 10. `tt doctor --json` surfaces premarket + audit_chain.ok + history_sink!
+    let (code, out, _) = call(vec!["doctor", "--json"]).await;
+    assert_eq!(code, exit_codes::OK);
+    let vd: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(vd["data"]["audit_chain"]["ok"], true);
+    assert_eq!(vd["data"]["executor_recovered"], true);
+
+    // 11. `tt risk flatten --confirm --note "EOD close" --json` runs cleanly!
+    let (code, out, _) = call(vec![
+        "risk",
+        "flatten",
+        "--confirm",
+        "--note",
+        "EOD close",
+        "--json",
+    ])
+    .await;
+    assert_eq!(code, exit_codes::OK, "flatten failed: {out}");
+
+    // 12. Transport unavailable before send returns exit code 6 (`INFRA_ERROR`).
+    let cli = Cli::try_parse_from(["tt", "--account", account, "ping", "--json"]).unwrap();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = execute_cli_with_sender(cli, &mut out, &mut err, |_| {
+        Err("simulated socket unreachable".into())
+    });
+    assert_eq!(code, exit_codes::INFRA_ERROR);
+
+    // 13. P1: Post-send timeout on a confirmed order returns exit code 7 (`UNKNOWN_ORDER`),
+    //     auto-generates a `tt-...` request_id, and prints it on stderr + JSON detail!
+    let cli = Cli::try_parse_from([
+        "tt",
+        "--account",
+        account,
+        "order",
+        "buy",
+        "NSE:INFY",
+        "--qty",
+        "5",
+        "--type",
+        "LIMIT",
+        "--price",
+        "1500.00",
+        "--confirm",
+        "--json",
+    ])
+    .unwrap();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = tt::execute_cli_with_typed_sender(cli, &mut out, &mut err, |_| {
+        Err(om_core::IpcTransportError::AmbiguousAfterSend(
+            "simulated IPC read timeout after sending order".into(),
+        ))
+    });
+    assert_eq!(code, exit_codes::UNKNOWN_ORDER);
+    let out_s = String::from_utf8(out).unwrap();
+    let err_s = String::from_utf8(err).unwrap();
+    assert!(
+        err_s.contains("request_id=tt-"),
+        "must auto-generate and print request_id to stderr: {err_s}"
+    );
+    let v_to: serde_json::Value = serde_json::from_str(&out_s).unwrap();
+    assert_eq!(v_to["exit_code"], 7);
+    assert!(v_to["error"]["detail"]["request_id"]
+        .as_str()
+        .unwrap()
+        .starts_with("tt-"));
+
+    actor_guard.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lost_answer_is_exit_7_for_anything_that_may_have_changed_an_order() {
+    let run = |args: &[&str], error: IpcTransportError| {
+        let argv = ["tt", "--account", "A"].iter().chain(args);
+        let cli = Cli::try_parse_from(argv).unwrap();
+        execute_cli_with_typed_sender(cli, &mut Vec::new(), &mut Vec::new(), |_| Err(error))
+    };
+    let lost = || IpcTransportError::AmbiguousAfterSend("timeout".into());
+    let garbled = || IpcTransportError::MalformedResponse("not JSON".into());
+    let order = [
+        "order", "buy", "NSE:INFY", "--qty", "5", "--type", "LIMIT", "--price", "1500",
+    ];
+    let confirmed: Vec<&str> = order.iter().copied().chain(["--confirm"]).collect();
+
+    for error in [lost, garbled] {
+        assert_eq!(run(&confirmed, error()), exit_codes::UNKNOWN_ORDER);
+        assert_eq!(run(&["risk", "halt"], error()), exit_codes::UNKNOWN_ORDER);
+        let flatten = ["risk", "flatten", "--confirm"];
+        assert_eq!(run(&flatten, error()), exit_codes::UNKNOWN_ORDER);
+        assert_eq!(run(&order, error()), exit_codes::INFRA_ERROR);
+        assert_eq!(run(&["positions"], error()), exit_codes::INFRA_ERROR);
+    }
+    let unsent = IpcTransportError::BeforeSend("no socket".into());
+    assert_eq!(run(&confirmed, unsent), exit_codes::INFRA_ERROR);
+}

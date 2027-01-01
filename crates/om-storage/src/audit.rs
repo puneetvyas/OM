@@ -94,8 +94,25 @@ impl AuditAnchorStore for FileAuditAnchor {
             .map_err(|e| AnchorStoreError::Io(e.to_string()))?;
         let tmp = self.path.with_extension("anchor.tmp");
         {
+            #[cfg(unix)]
+            let mut file = {
+                use std::os::unix::fs::OpenOptionsExt;
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&tmp)
+                    .map_err(|e| AnchorStoreError::Io(e.to_string()))?
+            };
+            #[cfg(not(unix))]
             let mut file =
                 std::fs::File::create(&tmp).map_err(|e| AnchorStoreError::Io(e.to_string()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+            }
             file.write_all(json.as_bytes())
                 .map_err(|e| AnchorStoreError::Io(e.to_string()))?;
             file.sync_all()
