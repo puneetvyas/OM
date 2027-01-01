@@ -99,13 +99,13 @@ Open the live blueprint directly in your browser (or download [docs/design-visua
 | [om-storage](crates/om-storage/) | SQLite ledger (Migrations 001–004), tamper-evident HMAC-SHA256 audit log, macOS Keychain | ✅ Phase 1A |
 | [om-broker](crates/om-broker/) | Broker contract, Kite Connect and `kite` CLI adapters, market-feed decoding, instruments, pre-market checks | ✅ Phase 1B |
 | [om-risk](crates/om-risk/) | Risk Gate (`RSK-1..11`), order execution, restart recovery, Halt and Flatten, paper trading | ✅ Phase 1C |
-| [om-ipc](crates/om-ipc/) | Versioned local IPC messages and socket/folder resolution shared by clients and service (`ADR-28`, `ADR-29`) | 🔎 Phase 1D, awaiting sign-off |
-| [om-core](crates/om-core/) | Running service: one thread per account, reconciliation with the broker, live prices, demo mode, local socket | 🔎 Phase 1D, awaiting sign-off |
-| [tt](crates/tt/) | Thin command line with previews, JSON output and fixed exit codes (`0`, `2`–`7`) | 🔎 Phase 1D, awaiting sign-off |
-| [om-market-history](crates/om-market-history/) · [DuckDB adapter](crates/om-market-history-duckdb/) | Ticks and candles, kept apart from the order ledger (`ADR-23`) | 🔎 Phase 1D, awaiting sign-off |
-| Desktop terminal | Multi-monitor trading workspace (Tauri v2 + React/TypeScript) | Planned, Phase 1E |
+| [om-ipc](crates/om-ipc/) | Versioned local IPC messages and socket/folder resolution shared by clients and service (`ADR-28`, `ADR-29`) | ✅ Phase 1D |
+| [om-core](crates/om-core/) | Running service: one thread per account, reconciliation with the broker, live prices, demo mode, local socket | ✅ Phase 1D |
+| [tt](crates/tt/) | Thin command line with previews, JSON output and fixed exit codes (`0`, `2`–`7`) | ✅ Phase 1D |
+| [om-market-history](crates/om-market-history/) · [DuckDB adapter](crates/om-market-history-duckdb/) | Ticks and candles, kept apart from the order ledger (`ADR-23`) | ✅ Phase 1D |
+| Desktop terminal | Multi-monitor trading workspace (Tauri v2 + React/TypeScript) | Planned, Phase 1E (after 1F) |
 
-See [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) for the capability matrix and [docs/history/2027-01-readiness.md](docs/history/2027-01-readiness.md) for the latest measured timings, test counts, and audit results.
+See [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) for the capability matrix and [docs/history/phase-1d-signoff.md](docs/history/phase-1d-signoff.md) for the latest measured timings, test counts, and release verification results.
 
 ### Architecture and order lifecycle
 
@@ -232,13 +232,13 @@ Before a commit or pull request, run all [standard verification commands](docs/D
 | **1A · `v0.02`** | ✅ Done | [om-domain](crates/om-domain/) (Decimal money, 10-state FSM, `ClientTag`, 3-tier matcher, strict risk config) & [om-storage](crates/om-storage/) (atomic SQLite ledger Migrations 001–004, HMAC-SHA256 audit + signed anchor, macOS Keychain) | [Phase 1A review](docs/history/phase-1a-review.md) |
 | **1B · `v0.3`–`v0.3.1`** | ✅ Done | [om-broker](crates/om-broker/) (Kite Connect REST & state-bound OAuth, hardened `/usr/bin/curl`, SNTP, instrument guards, binary WS codecs, dual-clock staleness, 2026–2027 calendar, account-verified `kite` CLI, 7-point pre-market checks) | [Phase 1B review](docs/history/phase-1b-review.md) |
 | **1C · `v0.4`–`v0.4.1`** | ✅ Done | [om-risk](crates/om-risk/) (fail-closed Risk Gate `RSK-1..11`, account-owned `AccountExecutor`, exit-first `8/s` + `400/min` queue, `recover_account`, batched Halt & durable per-leg Flatten, offline Paper Engine with checked saves & April 2026 `charges.toml`) | [Phase 1C review](docs/history/phase-1c-review.md) |
-| **1D** | 🔎 Built, awaiting sign-off | [om-ipc](crates/om-ipc/), [om-core](crates/om-core/) service (one thread per account, Halt first, reconciliation, live Kite feed, `OM_DEMO=1`, local socket), [tt](crates/tt/) CLI (`--json`, exit codes `0`, `2`–`7`), and market history with optional DuckDB/Parquet store | [Phase 1D review](docs/history/phase-1d-review.md) · [Jan 2027 readiness](docs/history/2027-01-readiness.md) |
-| **1E** | Planned | Keyboard-first multi-monitor desktop terminal (Tauri v2 + React/TypeScript): watchlists, charts, depth ladder, order tickets, system health | [DESIGN.md](docs/DESIGN.md#8-release-1-paper--monitoring-implementation-roadmap) |
-| **1F (R1 Exit)** | Planned | Failure drills (`ACT-1`–`5`, `ACT-8`–`12`) + **10 trading days of live monitoring and paper trading** with zero unexplained account differences | [Functional spec](docs/spec/functional-specification.md) |
+| **1D · `v0.5`** | ✅ Done | [om-ipc](crates/om-ipc/), [om-core](crates/om-core/) service (one thread per account, Halt first, reconciliation, live Kite feed, `OM_DEMO=1`, local socket), [tt](crates/tt/) CLI (`--json`, exit codes `0`, `2`–`7`), and market history with optional DuckDB/Parquet store | [Phase 1D review](docs/history/phase-1d-review.md) · [Phase 1D sign-off](docs/history/phase-1d-signoff.md) |
+| **1F (Next · CLI-first)** | Planned | Failure drills (`ACT-1`–`5`, `ACT-8`–`12`), **10 trading days of live monitoring and paper trading** soak harness with zero unexplained account differences, and CLI polish | [Functional spec](docs/spec/functional-specification.md) |
+| **1E (After 1F)** | Planned | Keyboard-first multi-monitor desktop terminal (Tauri v2 + React/TypeScript): watchlists, charts, depth ladder, order tickets, system health | [DESIGN.md](docs/DESIGN.md#8-release-1-paper--monitoring-implementation-roadmap) |
 | **R2** | Planned | Manual live execution via Kite Connect after completing [pre-live checks (`L-1`–`L-5`)](docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live) & [Zerodha API checks (`Z-1`–`Z-8`)](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live) | [DECISIONS.md](docs/DECISIONS.md) |
 | **R3–R4** | Planned | Isolated Python strategy runtime & backtesting (`R3`); market replay, scanner, option stress testing & Console imports (`R4`) | [IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) |
 
-Git tags track project milestones (`v0.01`, `v0.02`, `v0.3`, `v0.3.1`, `v0.4`, `v0.4.1`, ...); internal Rust crate versions in [Cargo.toml](Cargo.toml) remain `0.1.0` until R1 (`v1.0.0`).
+Git tags track project milestones (`v0.01`, `v0.02`, `v0.3`, `v0.3.1`, `v0.4`, `v0.4.1`, `v0.5`, ...); internal Rust crate versions in [Cargo.toml](Cargo.toml) remain `0.1.0` until R1 (`v1.0.0`).
 
 ### NSE and Kite resources
 

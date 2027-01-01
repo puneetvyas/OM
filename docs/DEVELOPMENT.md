@@ -124,6 +124,6 @@ If startup reports that the audit key is missing, restore it from the Keychain b
 
 ## 6. Release & Versioning Convention
 
-- **Git tags:** Milestone releases use `v0.01`, `v0.02`, `v0.3`, `v0.4`, ... alongside phase tags (`phase1A`, `phase1B`, `phase1C`, ...).
+- **Git tags:** Milestone releases use `v0.01`, `v0.02`, `v0.3`, `v0.4`, `v0.5`, ... alongside phase tags (`phase1A`, `phase1B`, `phase1C`, `phase1D`, ...).
 - **Cargo workspace version:** Internal crate versions stay `0.1.0` in `Cargo.toml` until Release 1 (`v1.0.0`).
 - **Review logs:** Every phase keeps its findings and fixes in [docs/history](history/README.md). Add the release to the [changelog](../CHANGELOG.md).

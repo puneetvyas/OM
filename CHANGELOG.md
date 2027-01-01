@@ -2,9 +2,9 @@
 
 Milestones are Git tags. Crate versions stay at `0.1.0` until Release 1. Each phase has a [review record](docs/history/README.md).
 
-## Unreleased
+## v0.5 · 1 January 2027
 
-Phase 1D is merged but not signed off or tagged.
+Phase 1D: core service (`om-core`), companion CLI (`tt`), shared IPC (`om-ipc`), market history & optional DuckDB/Parquet store, demo mode (`OM_DEMO=1`), and January 2027 readiness & release verification (213/213 checks including Keychain, sockets, `kite` CLI contract, DuckDB, and release latency).
 
 ### Added
 - `om-core`, the running service, and `tt`, its command line
