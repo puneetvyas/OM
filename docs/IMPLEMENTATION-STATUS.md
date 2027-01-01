@@ -34,5 +34,5 @@
 | `tt` companion CLI binary | ⏳ Planned (Phase 1D) | `crates/tt/` *(to create)* | `session`, `quote`, `order`, `positions`, `risk`, `doctor`, `--json`, exit codes `0..7` |
 | Parquet + DuckDB market history store | ⏳ Planned (Phase 1D) | `crates/om-storage/` | Partitioned tick/candle persistence (30-day rolling ticks) |
 | Desktop Terminal UI (Tauri v2 + React/TS) | ⏳ Planned (Phase 1E) | `desktop/` *(to create)* | Dockable multi-monitor workspace, watchlists, charts, depth ladder, order tickets, health view |
-| Failure drills & 10-day paper soak | ⏳ Planned (Phase 1F) | `tests/` *(to create)* | `ACT-1..12` drills + 10 trading days paper soak |
+| Failure drills & 10-day paper soak | ⏳ Planned (Phase 1F) | `tests/` *(to create)* | `ACT-1..5` and `ACT-8..12` drills + 10 trading days paper soak |
 | Isolated Python strategy runtime & backtester | ⏳ Planned (R3) | `strategies/` *(to create)* | Subprocess-isolated strategies over scoped local tokens |

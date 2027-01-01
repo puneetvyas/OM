@@ -1,0 +1,29 @@
+# Guide for coding agents
+
+OM sends orders for real money once live mode is enabled. Prefer refusing an order to guessing.
+
+## Read first
+
+1. [docs/CODE-MAP.md](docs/CODE-MAP.md): where things are and where to make a change.
+2. [docs/EXECUTION-INVARIANTS.md](docs/EXECUTION-INVARIANTS.md): rules that must hold, and the duties of any caller of `om-risk`.
+3. [docs/RECOVERY-MATRIX.md](docs/RECOVERY-MATRIX.md): what a restart does to each saved state.
+4. [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md): what exists. `docs/DESIGN.md` also describes planned parts.
+
+## Rules
+
+- Send, modify and cancel orders only through `AccountExecutor`. Never call a `BrokerAdapter` mutation directly outside `om-risk` and adapter tests.
+- Save `Submitting` before calling the broker. Never resend an order whose reply was lost.
+- Use `Decimal`, `Money` and `Price` for money. Never use floats.
+- Store UTC; convert to IST only for display and exchange rules. Measure elapsed time with a monotonic clock.
+- Keep Zerodha-specific behaviour in `om-broker`.
+- Dependencies point one way: `om-risk` → `om-broker` → `om-storage` → `om-domain`.
+- `om-risk` is synchronous. Run it on a dedicated blocking thread, never on an async worker.
+- Never log or commit credentials, tokens or ledger files.
+- Never run `kite` with `--confirm`, and never contact a live broker from a test.
+
+## Making a change
+
+- Reproduce a defect with a failing test first, and keep the test.
+- To change an invariant, update its document and ADR before the code.
+- Update the status page, the affected contract and the tests together.
+- Run the [four required checks](docs/DEVELOPMENT.md#2-standard-verification-commands). Report failures and skipped tests as they are.
