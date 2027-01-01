@@ -1,6 +1,8 @@
 # OM — Decisions & Pre-Build Checklist
 
-Tracks settled architectural decisions, signed-off owner decisions, Zerodha API facts to verify before live trading, and pre-Live verification gates.
+[Home](../README.md) · [Visual walkthrough](../README.md#visual-blueprint) · [Interactive HTML blueprint](design-visual.html) · [Design](DESIGN.md) · [Code map](CODE-MAP.md)
+
+Tracks settled architectural decisions, signed-off owner decisions, Zerodha API facts to verify before live trading, and pre-Live verification gates. Every `ADR-01`–`ADR-27` entry is also searchable inside the standalone [Interactive HTML blueprint](design-visual.html) (open locally and append `#ref-ADR-10`, etc.).
 
 ## 1. Settled Decisions (from Functional Specification)
 

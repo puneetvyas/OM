@@ -1,6 +1,6 @@
 # OM code map
 
-[Home](../README.md) · [Design](DESIGN.md) · [Decisions](DECISIONS.md) · [Verification](DEVELOPMENT.md)
+[Home](../README.md) · [Visual blueprint](design-visual.html) · [Design](DESIGN.md) · [Decisions](DECISIONS.md) · [Verification](DEVELOPMENT.md)
 
 The [workspace manifest](../Cargo.toml) lists the libraries built on this branch. The [design document](DESIGN.md) also describes future applications and services. Use the [capability matrix](IMPLEMENTATION-STATUS.md) to check which pieces are available.
 
