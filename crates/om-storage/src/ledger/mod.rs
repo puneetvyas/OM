@@ -181,8 +181,38 @@ impl Ledger {
         audit_hmac_key: SecretString,
         audit_anchor: Box<dyn AuditAnchorStore>,
     ) -> Result<Self, StorageError> {
-        let mut conn = Connection::open(path)?;
+        let path_ref = path.as_ref();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            if !path_ref.exists() {
+                let _ = std::fs::OpenOptions::new()
+                    .create(true)
+                    .write(true)
+                    .truncate(false)
+                    .mode(0o600)
+                    .open(path_ref);
+            }
+            let _ = std::fs::set_permissions(path_ref, std::fs::Permissions::from_mode(0o600));
+        }
+        let mut conn = Connection::open(path_ref)?;
         migrations::run_migrations(&mut conn)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(path_ref, std::fs::Permissions::from_mode(0o600));
+            for suffix in ["-wal", "-shm"] {
+                let mut sidecar = path_ref.as_os_str().to_os_string();
+                sidecar.push(suffix);
+                let sidecar_path = std::path::PathBuf::from(sidecar);
+                if sidecar_path.exists() {
+                    let _ = std::fs::set_permissions(
+                        &sidecar_path,
+                        std::fs::Permissions::from_mode(0o600),
+                    );
+                }
+            }
+        }
         let (verification, anchor_present) = validate_audit_integrity(AuditValidationRequest {
             conn: &conn,
             hmac_key: audit_hmac_key.expose_secret().as_bytes(),
@@ -324,6 +354,11 @@ impl Ledger {
         &self.conn
     }
 
+    /// Mutable access to SQLite connection for non-ledger tables (e.g. daily `instruments` cache).
+    pub fn connection_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
     /// True if active-session audit divergence has been detected; trading must remain halted.
     pub fn is_integrity_failed(&self) -> bool {
         self.integrity_failed
@@ -461,6 +496,26 @@ impl Ledger {
             .conn
             .query_row("SELECT COUNT(*) FROM audit_log", [], |r| r.get(0))?;
         Ok(order_count == 0 && audit_count == 0)
+    }
+
+    /// O(1) steady-state audit head check for periodic reconciliation loops (`P2`).
+    ///
+    /// Verifies that `integrity_failed` is false and the latest `audit_log` row matches the
+    /// active session's `expected_head` without scanning the entire history on every tick.
+    /// Startup and `tt doctor` still perform full O(N) `verify_audit_chain()`.
+    pub fn verify_audit_head_fast(&mut self) -> Result<(), StorageError> {
+        self.ensure_integrity_ok()?;
+        let latest_res = audit::latest_entry(&self.conn).map_err(StorageError::from);
+        let latest = self.mark_integrity_failed_if_audit_err(latest_res)?;
+        let observed = latest.map(|e| (e.seq, e.entry_hash));
+        if observed != self.expected_head {
+            self.integrity_failed = true;
+            return Err(StorageError::AuditIntegrity(format!(
+                "audit head diverged during active session: expected {:?}, observed {:?}",
+                self.expected_head, observed
+            )));
+        }
+        Ok(())
     }
 
     /// Loads an account record by `account_id` (Phase 1D core daemon / risk snapshot).

@@ -206,4 +206,73 @@ impl Ledger {
         }
         Ok(shortfalls)
     }
+
+    /// Computes exact signed net filled quantities per `(Exchange, tradingsymbol, Product)`
+    /// from recorded `fills` joined with `orders` (used by `STP-4` position mismatch verification).
+    pub fn net_filled_quantities(
+        &self,
+        account_id: &str,
+        mode: om_domain::TradingMode,
+    ) -> Result<
+        std::collections::HashMap<(om_domain::Exchange, String, om_domain::Product), i64>,
+        StorageError,
+    > {
+        use om_domain::{Exchange, Product};
+        use std::collections::HashMap;
+        let mut stmt = self.conn.prepare(
+            "SELECT o.exchange, o.tradingsymbol, o.product, o.side, COALESCE(SUM(f.qty), 0)
+             FROM fills f
+             INNER JOIN orders o ON o.internal_id = f.internal_id
+             WHERE o.account_id = ?1 AND o.mode = ?2
+             GROUP BY o.exchange, o.tradingsymbol, o.product, o.side",
+        )?;
+        let rows = stmt.query_map(params![account_id, mode.as_db_str()], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut map: HashMap<(Exchange, String, Product), i64> = HashMap::new();
+        for row in rows {
+            let (ex_s, sym, prod_s, side_s, qty) = row?;
+            let exchange = match ex_s.as_str() {
+                "NSE" => Exchange::NSE,
+                "BSE" => Exchange::BSE,
+                "NFO" => Exchange::NFO,
+                "BFO" => Exchange::BFO,
+                "CDS" => Exchange::CDS,
+                "MCX" => Exchange::MCX,
+                other => {
+                    return Err(StorageError::Domain(format!(
+                        "invalid exchange '{other}' in orders"
+                    )));
+                }
+            };
+            let product = match prod_s.as_str() {
+                "CNC" => Product::CNC,
+                "MIS" => Product::MIS,
+                "NRML" => Product::NRML,
+                other => {
+                    return Err(StorageError::Domain(format!(
+                        "invalid product '{other}' in orders"
+                    )));
+                }
+            };
+            let signed = match side_s.as_str() {
+                "Buy" => qty,
+                "Sell" => -qty,
+                other => {
+                    return Err(StorageError::Domain(format!(
+                        "invalid side '{other}' in orders"
+                    )));
+                }
+            };
+            *map.entry((exchange, sym.to_ascii_uppercase(), product))
+                .or_insert(0) += signed;
+        }
+        Ok(map)
+    }
 }

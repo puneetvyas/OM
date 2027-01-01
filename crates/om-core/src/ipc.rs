@@ -210,6 +210,7 @@ pub enum IpcCommand {
         account_id: String,
         mode: TradingMode,
         internal_id: Uuid,
+        confirm: bool,
         override_note: Option<String>,
     },
     OrderModify(Box<ModifyOrderParams>),
@@ -317,41 +318,81 @@ pub fn exit_code_for_stop_error(err: &StopControlError) -> u8 {
     }
 }
 
-/// Synchronous NDJSON IPC client used by `tt` and integration tests (zero async runtime overhead).
+/// Structured transport error returned by [`send_ipc_request_typed`], distinguishing pre-send
+/// failures (exit `6`) from post-send read timeouts where `om-core` may already be executing an
+/// order (`P1` -> exit `7` for mutating orders).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IpcTransportError {
+    /// Failed before the request reached `om-core` (socket missing, connect refused, write failed).
+    BeforeSend(String),
+    /// Request was written to `om-core`, then reading the reply timed out or the connection closed.
+    AmbiguousAfterSend(String),
+    /// Reply arrived but was not valid JSON.
+    MalformedResponse(String),
+}
+
+impl std::fmt::Display for IpcTransportError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BeforeSend(s) | Self::AmbiguousAfterSend(s) | Self::MalformedResponse(s) => {
+                f.write_str(s)
+            }
+        }
+    }
+}
+
+/// Synchronous NDJSON IPC client returning typed [`IpcTransportError`] so `tt` can return exit `7`
+/// (`UNKNOWN_ORDER`) when a mutating order times out after being written to `om-core` (`P1`).
+pub fn send_ipc_request_typed(
+    socket_path: &Path,
+    request: &IpcRequest,
+    timeout: Duration,
+) -> Result<IpcResponse, IpcTransportError> {
+    let mut stream = UnixStream::connect(socket_path).map_err(|e| {
+        IpcTransportError::BeforeSend(format!(
+            "cannot connect to om-core socket '{}': {e} (is om-core running?)",
+            socket_path.display()
+        ))
+    })?;
+    stream.set_read_timeout(Some(timeout)).map_err(|e| {
+        IpcTransportError::BeforeSend(format!("failed to set IPC read timeout: {e}"))
+    })?;
+    stream.set_write_timeout(Some(timeout)).map_err(|e| {
+        IpcTransportError::BeforeSend(format!("failed to set IPC write timeout: {e}"))
+    })?;
+
+    let mut line = serde_json::to_string(request)
+        .map_err(|e| IpcTransportError::BeforeSend(format!("failed to encode IPC request: {e}")))?;
+    line.push('\n');
+    stream
+        .write_all(line.as_bytes())
+        .and_then(|_| stream.flush())
+        .map_err(|e| IpcTransportError::BeforeSend(format!("failed to send IPC request: {e}")))?;
+
+    // Request bytes have now been delivered to `om-core`; any read timeout or EOF from this point
+    // onward is ambiguous for mutating orders!
+    let mut reader = BufReader::new(stream);
+    let mut resp_line = String::new();
+    let n = reader.read_line(&mut resp_line).map_err(|e| {
+        IpcTransportError::AmbiguousAfterSend(format!(
+            "IPC reply wait failed after request was sent to om-core: {e}"
+        ))
+    })?;
+    if n == 0 {
+        return Err(IpcTransportError::AmbiguousAfterSend(
+            "om-core closed IPC connection after request was sent".into(),
+        ));
+    }
+    serde_json::from_str::<IpcResponse>(resp_line.trim()).map_err(|e| {
+        IpcTransportError::MalformedResponse(format!("malformed IPC response JSON: {e}"))
+    })
+}
+
+/// Convenience wrapper returning `Result<IpcResponse, String>`.
 pub fn send_ipc_request(
     socket_path: &Path,
     request: &IpcRequest,
     timeout: Duration,
 ) -> Result<IpcResponse, String> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|e| {
-        format!(
-            "cannot connect to om-core socket '{}': {e} (is om-core running?)",
-            socket_path.display()
-        )
-    })?;
-    stream
-        .set_read_timeout(Some(timeout))
-        .map_err(|e| format!("failed to set IPC read timeout: {e}"))?;
-    stream
-        .set_write_timeout(Some(timeout))
-        .map_err(|e| format!("failed to set IPC write timeout: {e}"))?;
-
-    let mut line =
-        serde_json::to_string(request).map_err(|e| format!("failed to encode IPC request: {e}"))?;
-    line.push('\n');
-    stream
-        .write_all(line.as_bytes())
-        .and_then(|_| stream.flush())
-        .map_err(|e| format!("failed to send IPC request: {e}"))?;
-
-    let mut reader = BufReader::new(stream);
-    let mut resp_line = String::new();
-    let n = reader
-        .read_line(&mut resp_line)
-        .map_err(|e| format!("failed to read IPC response: {e}"))?;
-    if n == 0 {
-        return Err("om-core closed IPC connection without sending a response".into());
-    }
-    serde_json::from_str::<IpcResponse>(resp_line.trim())
-        .map_err(|e| format!("malformed IPC response JSON: {e}"))
+    send_ipc_request_typed(socket_path, request, timeout).map_err(|e| e.to_string())
 }

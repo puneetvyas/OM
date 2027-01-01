@@ -1,22 +1,14 @@
 //! WS-Buffer-First Startup & Periodic Broker Reconciliation (`ADR-09`, `ADR-10`, `ADR-13`).
 //!
-//! Follows the institutional 5-step rebuild sequence:
-//! 1. Verify HMAC-SHA256 audit chain (fail-closed Halt on tampering) + run `om_risk::recover_account`.
-//! 2. Detect Empty-DB Cold Boot (`ADR-13`): hydrate from broker and intentionally enter `HALTED`.
-//! 3. Pull authoritative broker snapshots (`orders`, `trades`, `positions`, `holdings`, `margins`)
-//!    while `MarketHub`'s `WsPostbackBuffer` captures concurrent WebSocket postbacks.
-//! 4. Tag-first merge:
-//!    - Tier 1 exact `client_tag` match -> bind `broker_order_id`, apply monotonic transition, fire
-//!      persisted `cancel_requested` latch via `AccountExecutor`.
-//!    - Tier 2 multi-match -> hold symbol & record anomaly.
-//!    - Tier 3 heuristic candidates -> NEVER auto-bind; escalate at 30s & hold symbol.
-//!    - Reconcile pending modifies (`AccountExecutor::reconcile_replace`).
-//!    - Import unclaimed broker orders AFTER tag matching as `OrderSource::External`.
-//!    - Record deduplicated trades into `fills` (flag shortfalls; auto-Halt on conflicting duplicates).
-//!    - Drain buffered WS postbacks monotonically.
-//!    - Refresh `FlattenSession` barriers and reconcile positions AFTER saving fills/closures.
-//! 5. Auto-Halt on any `STP-4` trigger (audit integrity, empty-DB cold boot, terminal anomaly,
-//!    over-fill, conflicting duplicate fill).
+//! Safety & hardening invariants:
+//! - RAII `PostbackBufferGuard` ensures a failed reconciliation NEVER leaves `WsPostbackBuffer`
+//!   stuck open stranding live fills (`P1`).
+//! - Never inflates `filled_quantity` on broker-reduced `Complete` orders (`P0-4`): always uses
+//!   exact `snap.filled_quantity`.
+//! - Compares ledger fill-derived net positions against broker intraday net positions and
+//!   triggers `HaltReason::PositionMismatch` (`STP-4`, `P1`).
+//! - Uses full O(N) `verify_audit_chain()` on startup (and `tt doctor`), and O(1)
+//!   `verify_audit_head_fast()` on steady-state periodic cycles (`P2`).
 
 use crate::market_hub::MarketHub;
 use chrono::{DateTime, Duration, Utc};
@@ -27,7 +19,7 @@ use om_broker::{
 use om_domain::{
     map_kite_status, reconcile_unknown_order, BrokerOrderSnapshot, ClientTag, Exchange,
     KiteBrokerStatus, Money, OmConfig, Order, OrderEvent, OrderRole, OrderSource, OrderState,
-    ReconcileMatch, TransitionError, TransitionOutcome, Validity,
+    Product, ReconcileMatch, TransitionError, TransitionOutcome, Validity,
 };
 use om_risk::{
     classify_fsm_auto_halt, recover_account, AccountExecutor, ExecutionCommand,
@@ -82,13 +74,51 @@ pub struct ReconciliationReport {
     pub external_orders_imported: Vec<String>,
     pub fills_recorded: usize,
     pub fill_shortfalls: Vec<FillShortfallSummary>,
+    pub position_mismatches: Vec<String>,
     pub ws_postbacks_drained: usize,
     pub unsupported_broker_rows: usize,
     pub auto_halt_triggered: Option<HaltReason>,
     pub warnings: Vec<String>,
 }
 
+/// RAII guard that requeues buffered WS postbacks into the live inbox if reconciliation returns
+/// early with an error (`P1`: prevents stranding live updates when one reconcile fails).
+struct PostbackBufferGuard<'a> {
+    hub: &'a MarketHub,
+    disarmed: bool,
+}
+
+impl<'a> PostbackBufferGuard<'a> {
+    fn arm(hub: &'a MarketHub) -> Self {
+        if !hub.is_postback_buffering() {
+            hub.start_postback_buffering();
+        }
+        Self {
+            hub,
+            disarmed: false,
+        }
+    }
+
+    fn finish_and_drain(mut self) -> Vec<BrokerOrderSnapshot> {
+        self.disarmed = true;
+        self.hub.finish_postback_buffering()
+    }
+}
+
+impl Drop for PostbackBufferGuard<'_> {
+    fn drop(&mut self) {
+        if !self.disarmed {
+            self.hub.abort_postback_buffering_requeue();
+        }
+    }
+}
+
 /// Applies one broker snapshot monotonically to a local order and returns the FSM transition result.
+///
+/// **P0-4 safety rule:** NEVER inflates `filled_quantity` to `order.quantity` on `Complete`.
+/// If the broker completed an order at a smaller quantity than originally tracked (e.g. modified
+/// externally in Kite from 20 down to 5 and filled), records exact `snap.filled_quantity` (`5`)
+/// via `ClosedPartialCancelled` so fills and positions are never overstated.
 pub fn apply_broker_snapshot_to_order(
     order: &mut Order,
     snap: &BrokerOrderSnapshot,
@@ -101,10 +131,33 @@ pub fn apply_broker_snapshot_to_order(
         .unwrap_or_else(|| format!("broker status {:?}", snap.status));
 
     let event = match snap.status {
-        KiteBrokerStatus::Complete => OrderEvent::TradeFill {
-            broker_order_id: bid,
-            cumulative_filled: snap.filled_quantity.max(order.quantity),
-        },
+        KiteBrokerStatus::Complete => {
+            if snap.filled_quantity == 0 {
+                return Ok(TransitionOutcome::AnomalyRequireHalt {
+                    reason: format!(
+                        "broker reported Complete for {bid} with filled_quantity=0 (local qty={})",
+                        order.quantity
+                    ),
+                });
+            }
+            if snap.filled_quantity < order.quantity {
+                // Broker reduced order quantity externally (or closed below original qty):
+                // preserve EXACT filled_quantity and close terminally without inflating fills!
+                OrderEvent::ClosedPartialCancelled {
+                    broker_order_id: bid,
+                    cumulative_filled: snap.filled_quantity,
+                    reason: format!(
+                        "broker completed at reduced quantity {}/{} ({reason})",
+                        snap.filled_quantity, order.quantity
+                    ),
+                }
+            } else {
+                OrderEvent::TradeFill {
+                    broker_order_id: bid,
+                    cumulative_filled: snap.filled_quantity,
+                }
+            }
+        }
         KiteBrokerStatus::Cancelled | KiteBrokerStatus::Rejected => {
             if snap.filled_quantity == 0 {
                 OrderEvent::ClosedZeroFill {
@@ -112,7 +165,7 @@ pub fn apply_broker_snapshot_to_order(
                     plain_reason: reason.clone(),
                     raw_reason: snap.status_message.clone(),
                 }
-            } else if snap.filled_quantity < snap.quantity {
+            } else if snap.filled_quantity < order.quantity {
                 OrderEvent::ClosedPartialCancelled {
                     broker_order_id: bid,
                     cumulative_filled: snap.filled_quantity,
@@ -167,14 +220,18 @@ pub fn run_reconciliation_cycle(
         ..Default::default()
     };
 
-    // Ensure WS postback buffering is active BEFORE calling any REST snapshot endpoints (ADR-09).
-    if !hub.is_postback_buffering() {
-        hub.start_postback_buffering();
-    }
+    // Arm RAII guard BEFORE calling any REST snapshot endpoints (ADR-09, P1):
+    // if ANY step below returns Err, Drop automatically requeues buffered postbacks.
+    let buffer_guard = PostbackBufferGuard::arm(hub);
 
-    // 1. Verify HMAC-SHA256 audit chain integrity first (fail-closed Halt on tampering).
+    // 1. Audit check: full O(N) chain on startup; O(1) head check on steady-state cycles (P2).
     let mut pending_auto_halt: Option<HaltReason> = None;
-    if let Err(err) = ledger.verify_audit_chain() {
+    let audit_res = if is_startup {
+        ledger.verify_audit_chain().map(|_| ())
+    } else {
+        ledger.verify_audit_head_fast()
+    };
+    if let Err(err) = audit_res {
         pending_auto_halt = Some(HaltReason::AuditIntegrityFailure {
             detail: err.to_string(),
         });
@@ -198,7 +255,6 @@ pub fn run_reconciliation_cycle(
                 *flatten_sessions = rec.flatten_sessions;
             }
             Err(err) => {
-                let _ = hub.finish_postback_buffering();
                 return Err(format!("account startup recovery failed: {err}"));
             }
         }
@@ -248,13 +304,11 @@ pub fn run_reconciliation_cycle(
         }
     }
 
-    // Build index of broker orders by broker_order_id for fast lookups.
     let broker_by_id: HashMap<String, BrokerOrderSnapshot> = broker_orders
         .iter()
         .map(|b| (b.broker_order_id.clone(), b.clone()))
         .collect();
 
-    // Load all local orders for this account/mode (open + recent terminal) for tag-first matching.
     let mut local_orders = ledger
         .list_orders_for_account(&account_id, mode, 2_000)
         .map_err(|e| format!("list_orders_for_account failed: {e}"))?;
@@ -325,7 +379,6 @@ pub fn run_reconciliation_cycle(
             ReconcileMatch::Tier3HeuristicCandidates {
                 candidate_order_ids,
             } => {
-                // NEVER auto-bind Tier-3 candidates! Escalate at 30s and hold symbol.
                 escalate_if_overdue(local, ledger, last_known_orders, now_utc, &mut report);
                 report
                     .heuristic_candidates_tier3
@@ -354,7 +407,6 @@ pub fn run_reconciliation_cycle(
             continue;
         };
 
-        // Resolve any in-flight modify FIRST using AccountExecutor::reconcile_replace (E8).
         if local.in_flight.pending_replace.is_some() && !local.state.is_terminal() {
             match executor.reconcile_replace(ledger, local.internal_id, snap, now_utc) {
                 Ok(ReplaceReconciliation::Applied) | Ok(ReplaceReconciliation::NotApplied) => {
@@ -374,7 +426,6 @@ pub fn run_reconciliation_cycle(
             }
         }
 
-        // Apply monotonic broker status/fill snapshot.
         let from_state = local.state;
         let res = apply_broker_snapshot_to_order(local, snap, now_utc);
         if let Some(halt_reason) = classify_fsm_auto_halt(local.internal_id, &res) {
@@ -419,7 +470,6 @@ pub fn run_reconciliation_cycle(
         if claimed_broker_ids.contains(&snap.broker_order_id) {
             continue;
         }
-        // Double-check ledger by tag or broker_order_id so we never duplicate an older local row.
         if let Some(ref tag) = snap.tag {
             if ledger.find_by_client_tag(tag).ok().flatten().is_some() {
                 continue;
@@ -567,7 +617,6 @@ pub fn run_reconciliation_cycle(
         }
     }
 
-    // Collect any remaining fill shortfalls across the account.
     if let Ok(shortfalls) = ledger.find_orders_with_fill_shortfall() {
         report.fill_shortfalls = shortfalls
             .into_iter()
@@ -582,8 +631,8 @@ pub fn run_reconciliation_cycle(
             .collect();
     }
 
-    // 4E. Drain buffered WS postbacks monotonically (ADR-09).
-    let buffered_postbacks = hub.finish_postback_buffering();
+    // 4E. Drain buffered WS postbacks monotonically (disarming RAII abort guard).
+    let buffered_postbacks = buffer_guard.finish_and_drain();
     report.ws_postbacks_drained = buffered_postbacks.len();
     for pb in &buffered_postbacks {
         apply_postback_to_ledger(
@@ -599,7 +648,29 @@ pub fn run_reconciliation_cycle(
         );
     }
 
-    // 4F. Fire any persisted `cancel_requested = true` latches through AccountExecutor (ADR-08).
+    // 4F. Compare ledger net filled positions against broker intraday net positions (`STP-4`, `P1`).
+    // Skip when unsupported broker rows exist or on cold-boot (already halting with EmptyDbColdBoot).
+    if !report.cold_boot_halted && unsupported_rows == 0 {
+        match ledger.net_filled_quantities(&account_id, mode) {
+            Ok(ledger_net) => {
+                let mismatches = detect_position_mismatches(&ledger_net, &positions.net);
+                if !mismatches.is_empty() {
+                    let detail = mismatches.join("; ");
+                    report.position_mismatches = mismatches;
+                    if pending_auto_halt.is_none() {
+                        pending_auto_halt = Some(HaltReason::PositionMismatch { detail });
+                    }
+                }
+            }
+            Err(e) => {
+                report.warnings.push(format!(
+                    "failed to compute ledger net positions for STP-4 check: {e}"
+                ));
+            }
+        }
+    }
+
+    // 4G. Fire any persisted `cancel_requested = true` latches through AccountExecutor (ADR-08).
     for id in latched_cancel_ids {
         let cmd = ExecutionCommand::Cancel(om_risk::CancelOrderCommand {
             internal_id: id,
@@ -614,7 +685,7 @@ pub fn run_reconciliation_cycle(
         }
     }
 
-    // 4G. Refresh Flatten barriers and reconcile positions AFTER saving fills & closures (E10).
+    // 4H. Refresh Flatten barriers and reconcile positions AFTER saving fills & closures (E10).
     for session in flatten_sessions.iter_mut() {
         if let Err(e) = session.refresh_barriers(ledger, now_utc) {
             report
@@ -635,7 +706,7 @@ pub fn run_reconciliation_cycle(
         }
     }
 
-    // 5. Trigger STP-4 auto-Halt if any anomaly or cold-boot boundary was detected.
+    // 5. Trigger STP-4 auto-Halt if any anomaly, mismatch, or cold-boot boundary was detected.
     if let Some(reason) = pending_auto_halt {
         let last_known_vec: Vec<Order> = last_known_orders.values().cloned().collect();
         let _halt_report = HaltController::trigger_halt(
@@ -669,6 +740,47 @@ pub fn run_reconciliation_cycle(
             unsupported_rows,
         },
     ))
+}
+
+/// Compares ledger fill-derived net quantities against broker intraday net positions
+/// (`broker.quantity - broker.overnight_quantity`) per `(Exchange, Symbol, Product)` (`STP-4`).
+pub fn detect_position_mismatches(
+    ledger_net: &HashMap<(Exchange, String, Product), i64>,
+    broker_positions: &[PositionEntry],
+) -> Vec<String> {
+    let mut broker_intraday: HashMap<(Exchange, String, Product), i64> = HashMap::new();
+    for p in broker_positions {
+        let intraday = p.quantity - p.overnight_quantity;
+        *broker_intraday
+            .entry((p.exchange, p.tradingsymbol.to_ascii_uppercase(), p.product))
+            .or_insert(0) += intraday;
+    }
+
+    let mut all_keys: Vec<(Exchange, String, Product)> = ledger_net
+        .keys()
+        .chain(broker_intraday.keys())
+        .cloned()
+        .collect();
+    all_keys.sort_by(|a, b| {
+        format!("{:?}", a.0)
+            .cmp(&format!("{:?}", b.0))
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| format!("{:?}", a.2).cmp(&format!("{:?}", b.2)))
+    });
+    all_keys.dedup();
+
+    let mut mismatches = Vec::new();
+    for key in all_keys {
+        let l_qty = ledger_net.get(&key).copied().unwrap_or(0);
+        let b_qty = broker_intraday.get(&key).copied().unwrap_or(0);
+        if l_qty != b_qty {
+            mismatches.push(format!(
+                "{:?}:{}:{:?} ledger_intraday_qty={} != broker_intraday_qty={}",
+                key.0, key.1, key.2, l_qty, b_qty
+            ));
+        }
+    }
+    mismatches
 }
 
 /// Applies one live WS postback monotonically to the ledger (used both during reconcile drain and

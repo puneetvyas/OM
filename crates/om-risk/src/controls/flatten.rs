@@ -699,7 +699,13 @@ impl FlattenSession {
                 OrderType::Market,
                 None,
                 Some(*market_protection),
-                RiskOverrides::default(),
+                RiskOverrides {
+                    // Operator already confirmed Flatten (STP-2); never let RSK-7 stall a Flatten
+                    // close behind a protective exit that was just cancelled within the 3s window.
+                    confirm_duplicate: true,
+                    override_note: Some("Operator confirmed Flatten (STP-2)".into()),
+                    ..RiskOverrides::default()
+                },
             ),
             FlattenPricing::BoundedLimit {
                 prices,

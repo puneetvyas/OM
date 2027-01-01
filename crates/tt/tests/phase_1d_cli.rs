@@ -328,10 +328,27 @@ async fn tt_cli_end_to_end_preview_idempotency_exit_codes_halt_resume_flatten_do
             .into_boxed_str(),
     );
 
+    // P1 (`CLI-1..3`): `confirm-draft` without `--confirm` previews only!
     let (code, out, _) = call(vec![
         "order",
         "confirm-draft",
         draft_id,
+        "--note",
+        "intentional second slice",
+        "--json",
+    ])
+    .await;
+    assert_eq!(code, exit_codes::OK, "expected preview: {out}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&out).unwrap()["data"]["preview"],
+        true
+    );
+
+    let (code, out, _) = call(vec![
+        "order",
+        "confirm-draft",
+        draft_id,
+        "--confirm",
         "--note",
         "intentional second slice",
         "--json",
@@ -405,7 +422,7 @@ async fn tt_cli_end_to_end_preview_idempotency_exit_codes_halt_resume_flatten_do
     .await;
     assert_eq!(code, exit_codes::OK, "flatten failed: {out}");
 
-    // 12. Transport unavailable error returns exit code 6 (`INFRA_ERROR`).
+    // 12. Transport unavailable before send returns exit code 6 (`INFRA_ERROR`).
     let cli = Cli::try_parse_from(["tt", "--account", account, "ping", "--json"]).unwrap();
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -413,6 +430,46 @@ async fn tt_cli_end_to_end_preview_idempotency_exit_codes_halt_resume_flatten_do
         Err("simulated socket unreachable".into())
     });
     assert_eq!(code, exit_codes::INFRA_ERROR);
+
+    // 13. P1: Post-send timeout on a confirmed order returns exit code 7 (`UNKNOWN_ORDER`),
+    //     auto-generates a `tt-...` request_id, and prints it on stderr + JSON detail!
+    let cli = Cli::try_parse_from([
+        "tt",
+        "--account",
+        account,
+        "order",
+        "buy",
+        "NSE:INFY",
+        "--qty",
+        "5",
+        "--type",
+        "LIMIT",
+        "--price",
+        "1500.00",
+        "--confirm",
+        "--json",
+    ])
+    .unwrap();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = tt::execute_cli_with_typed_sender(cli, &mut out, &mut err, |_| {
+        Err(om_core::IpcTransportError::AmbiguousAfterSend(
+            "simulated IPC read timeout after sending order".into(),
+        ))
+    });
+    assert_eq!(code, exit_codes::UNKNOWN_ORDER);
+    let out_s = String::from_utf8(out).unwrap();
+    let err_s = String::from_utf8(err).unwrap();
+    assert!(
+        err_s.contains("request_id=tt-"),
+        "must auto-generate and print request_id to stderr: {err_s}"
+    );
+    let v_to: serde_json::Value = serde_json::from_str(&out_s).unwrap();
+    assert_eq!(v_to["exit_code"], 7);
+    assert!(v_to["error"]["detail"]["request_id"]
+        .as_str()
+        .unwrap()
+        .starts_with("tt-"));
 
     actor_guard.shutdown();
     let _ = std::fs::remove_dir_all(&dir);

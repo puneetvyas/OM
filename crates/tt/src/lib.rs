@@ -7,8 +7,8 @@ use chrono::{DateTime, Utc};
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use clap_complete::{generate, Shell};
 use om_core::{
-    exit_codes, parse_bounded_limit_entries, send_ipc_request, CandleInterval, IpcCommand,
-    IpcRequest, IpcResponse, ModifyOrderParams, PlaceOrderParams,
+    exit_codes, parse_bounded_limit_entries, send_ipc_request_typed, CandleInterval, IpcCommand,
+    IpcRequest, IpcResponse, IpcTransportError, ModifyOrderParams, PlaceOrderParams,
 };
 use om_domain::{
     Exchange, MarketProtection, OrderRole, OrderType, Price, Product, Side, TradingMode, Validity,
@@ -187,9 +187,12 @@ pub enum OrderAction {
     Buy(OrderPlaceArgs),
     /// Preview or place a SELL order.
     Sell(OrderPlaceArgs),
-    /// Confirm a previously saved warning `Draft` order by internal UUID.
+    /// Preview or confirm a previously saved warning `Draft` order by internal UUID (`CLI-1..3`).
     ConfirmDraft {
         internal_id: Uuid,
+        /// Execute the saved draft instead of printing a dry-run preview (`CLI-3`).
+        #[arg(long, default_value_t = false)]
+        confirm: bool,
         #[arg(long)]
         note: Option<String>,
     },
@@ -459,10 +462,15 @@ pub fn build_ipc_command(cli: &Cli) -> Result<Option<IpcCommand>, String> {
         Commands::Order { action } => match action {
             OrderAction::Buy(args) => build_place_command(account_id, mode, Side::Buy, args)?,
             OrderAction::Sell(args) => build_place_command(account_id, mode, Side::Sell, args)?,
-            OrderAction::ConfirmDraft { internal_id, note } => IpcCommand::OrderConfirmDraft {
+            OrderAction::ConfirmDraft {
+                internal_id,
+                confirm,
+                note,
+            } => IpcCommand::OrderConfirmDraft {
                 account_id,
                 mode,
                 internal_id: *internal_id,
+                confirm: *confirm,
                 override_note: note.clone(),
             },
             OrderAction::Modify {
@@ -609,6 +617,16 @@ fn build_place_command(
         OrderType::Limit | OrderType::StopLossLimit => None,
     };
 
+    let request_id = if args.confirm {
+        Some(
+            args.request_id
+                .clone()
+                .unwrap_or_else(|| format!("tt-{}", Uuid::new_v4())),
+        )
+    } else {
+        args.request_id.clone()
+    };
+
     Ok(IpcCommand::OrderPlace(Box::new(PlaceOrderParams {
         account_id,
         mode,
@@ -624,11 +642,29 @@ fn build_place_command(
         planned_stop_price,
         market_protection,
         role,
-        request_id: args.request_id.clone(),
+        request_id,
         confirm: args.confirm,
         confirm_warnings: args.confirm_warnings,
         override_note: args.note.clone(),
     })))
+}
+
+/// Returns `true` if `cmd` is a confirmed order mutation whose post-send timeout must return
+/// exit code `7` (`UNKNOWN_ORDER`, `P1`).
+fn is_confirmed_order_mutation(cmd: &IpcCommand) -> bool {
+    match cmd {
+        IpcCommand::OrderPlace(p) => p.confirm,
+        IpcCommand::OrderConfirmDraft { confirm, .. } => *confirm,
+        IpcCommand::OrderModify(p) => p.confirm,
+        _ => false,
+    }
+}
+
+fn order_request_id(cmd: &IpcCommand) -> Option<&str> {
+    match cmd {
+        IpcCommand::OrderPlace(p) => p.request_id.as_deref(),
+        _ => None,
+    }
 }
 
 /// Runs `tt` against `stdout` / `stderr` over the real `om-core` Unix domain socket and returns
@@ -636,14 +672,14 @@ fn build_place_command(
 pub fn execute_cli<W1: Write, W2: Write>(cli: Cli, stdout: &mut W1, stderr: &mut W2) -> u8 {
     let socket_path = resolve_socket_path(cli.socket.clone());
     let timeout = Duration::from_secs(cli.timeout_secs.max(1));
-    execute_cli_with_sender(cli, stdout, stderr, |request| {
-        send_ipc_request(&socket_path, request, timeout)
+    execute_cli_with_typed_sender(cli, stdout, stderr, |request| {
+        send_ipc_request_typed(&socket_path, request, timeout)
     })
 }
 
-/// Runs `tt` using an injected IPC transport function (enabling full CLI contract tests without
-/// requiring OS socket privileges).
-pub fn execute_cli_with_sender<W1, W2, F>(
+/// Runs `tt` using an injected typed IPC transport function (enabling full CLI contract tests,
+/// including post-send timeout exit-7 handling, without requiring OS socket privileges).
+pub fn execute_cli_with_typed_sender<W1, W2, F>(
     cli: Cli,
     stdout: &mut W1,
     stderr: &mut W2,
@@ -652,7 +688,7 @@ pub fn execute_cli_with_sender<W1, W2, F>(
 where
     W1: Write,
     W2: Write,
-    F: FnOnce(&IpcRequest) -> Result<IpcResponse, String>,
+    F: FnOnce(&IpcRequest) -> Result<IpcResponse, IpcTransportError>,
 {
     if let Commands::Completions { shell } = cli.command {
         let mut cmd = Cli::command();
@@ -674,12 +710,21 @@ where
                 exit_codes::INVALID_INPUT,
                 "INVALID_INPUT",
                 &msg,
+                None,
                 stdout,
                 stderr,
             );
             return exit_codes::INVALID_INPUT;
         }
     };
+
+    let mutating_order = is_confirmed_order_mutation(&ipc_cmd);
+    let req_id_tag = order_request_id(&ipc_cmd).map(ToOwned::to_owned);
+    if mutating_order {
+        if let Some(ref rid) = req_id_tag {
+            let _ = writeln!(stderr, "request_id={rid}");
+        }
+    }
 
     let request = IpcRequest::new(ipc_cmd);
 
@@ -688,12 +733,30 @@ where
             render_response(&resp, cli.json, stdout, stderr);
             resp.exit_code
         }
-        Err(err_msg) => {
+        Err(IpcTransportError::AmbiguousAfterSend(err_msg)) if mutating_order => {
+            // P1: Request already reached `om-core`; order may be sent or live! Return exit 7!
+            let detail = serde_json::json!({
+                "request_id": req_id_tag,
+                "warning": "Request was sent to om-core before timing out; order may be live. Do NOT resend with a new request_id; inspect with `tt order list` or `tt reconcile`.",
+            });
+            emit_client_error(
+                cli.json,
+                exit_codes::UNKNOWN_ORDER,
+                "ORDER_IPC_TIMEOUT_AMBIGUOUS",
+                &err_msg,
+                Some(detail),
+                stdout,
+                stderr,
+            );
+            exit_codes::UNKNOWN_ORDER
+        }
+        Err(err) => {
             emit_client_error(
                 cli.json,
                 exit_codes::INFRA_ERROR,
                 "IPC_UNAVAILABLE",
-                &err_msg,
+                &err.to_string(),
+                req_id_tag.map(|rid| serde_json::json!({ "request_id": rid })),
                 stdout,
                 stderr,
             );
@@ -702,16 +765,34 @@ where
     }
 }
 
+/// Convenience wrapper for string-error transport closures.
+pub fn execute_cli_with_sender<W1, W2, F>(
+    cli: Cli,
+    stdout: &mut W1,
+    stderr: &mut W2,
+    sender: F,
+) -> u8
+where
+    W1: Write,
+    W2: Write,
+    F: FnOnce(&IpcRequest) -> Result<IpcResponse, String>,
+{
+    execute_cli_with_typed_sender(cli, stdout, stderr, |req| {
+        sender(req).map_err(IpcTransportError::BeforeSend)
+    })
+}
+
 fn emit_client_error<W1: Write, W2: Write>(
     json: bool,
     exit_code: u8,
     code: &str,
     message: &str,
+    detail: Option<serde_json::Value>,
     stdout: &mut W1,
     stderr: &mut W2,
 ) {
     if json {
-        let resp = IpcResponse::err("client", exit_code, code, message, None);
+        let resp = IpcResponse::err("client", exit_code, code, message, detail);
         let _ = writeln!(
             stdout,
             "{}",
