@@ -7,7 +7,6 @@ Milestones are Git tags. Crate versions stay at `0.1.0` until Release 1. Each ph
 Phase 1D is merged but not signed off or tagged.
 
 ### Added
-- [Apache License 2.0](LICENSE) across the workspace
 - `om-core`, the running service, and `tt`, its command line
 - Market history, with an optional DuckDB and Parquet store
 - Demo mode (`OM_DEMO=1`), which needs no account, download or Keychain
