@@ -137,7 +137,7 @@ stateDiagram-v2
     [*] --> PartiallyFilled : External partial order discovered (ACT-9)
     [*] --> Filled : External market order already filled (ACT-9)
 
-    Draft --> RiskCheck : Confirmed & written to SQLite (INT-1)
+    Draft --> RiskCheck : Confirmed and written to SQLite (INT-1)
     Draft --> NotFilled : Discarded / preview-only ends
 
     RiskCheck --> Blocked : RSK-1..11 breach, Halted, ACT-12, or dequeue/TTL fail
@@ -147,24 +147,24 @@ stateDiagram-v2
     Submitting --> PartiallyFilled : WS partial fill arrives before HTTP ACK (ADR-12)
     Submitting --> Filled : WS full fill arrives before HTTP ACK (ADR-12)
     Submitting --> PartiallyCancelled : IOC partial fill + cancel arrives before HTTP ACK
-    Submitting --> Submitting : Cancel requested -> latch cancel_requested=true (ADR-08)
+    Submitting --> Submitting : Cancel requested, latch cancel_requested=true (ADR-08)
     Submitting --> NotFilled : Broker sync 4xx rejection (ORD-13)
     Submitting --> Unknown : Timeout / drop / 5xx / crash boot (ACT-1, ACT-5)
 
-    Unknown --> Unknown : 30s unmatched -> Escalated & Symbol Held (non-terminal, ADR-10)
-    Unknown --> Acknowledged : Tier-1 tag match open (0 filled; auto-cancel if latched)
+    Unknown --> Unknown : 30s unmatched, Escalated and Symbol Held (non-terminal, ADR-10)
+    Unknown --> Acknowledged : Tier-1 tag match open (0 filled, auto-cancel if latched)
     Unknown --> PartiallyFilled : Tier-1 tag match open + partial fills (auto-cancel rem. if latched)
     Unknown --> Filled : Tier-1 tag match fully filled (ACT-5)
     Unknown --> PartiallyCancelled : Tier-1 tag match partial + remainder cancelled
     Unknown --> NotFilled : Tier-1 matched rejected/cancelled (0 fill) OR operator/EOD resolution
 
-    Acknowledged --> Acknowledged : PendingReplace (max exposure, mod<25) OR PendingCancel
-    Acknowledged --> PartiallyFilled : Partial trade fill (0 < filled < qty, INT-5)
+    Acknowledged --> Acknowledged : PendingReplace (max exposure, mod under 25) OR PendingCancel
+    Acknowledged --> PartiallyFilled : Partial trade fill (filled below qty, INT-5)
     Acknowledged --> Filled : Full trade fill (filled == qty, INT-5)
     Acknowledged --> PartiallyCancelled : IOC partial fill + instant remainder cancel (ADR-12)
     Acknowledged --> NotFilled : Exchange reject / confirmed cancel / Halt / IOC expiry (0 filled)
 
-    PartiallyFilled --> PartiallyFilled : Next partial fill OR PendingReplace (mod<25) OR PendingCancel
+    PartiallyFilled --> PartiallyFilled : Next partial fill OR PendingReplace (mod under 25) OR PendingCancel
     PartiallyFilled --> Filled : Final fill brings remaining_qty == 0
     PartiallyFilled --> PartiallyCancelled : Confirmed user / Halt / Flatten cancel or IOC/Day expiry of remainder
 
