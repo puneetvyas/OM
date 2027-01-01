@@ -9,6 +9,10 @@ OM is a Rust service and command line for placing and tracking orders at Zerodha
 **It trades on paper only.** No part of OM has traded through a real Zerodha session. Live trading stays off until the [pre-live checks](docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live) pass. [What is built and what is not](docs/IMPLEMENTATION-STATUS.md).
 
 
+If you are a human and would rather go through old school documentation including design, architecture and other artefacts : https://puneetvyas.github.io/OM/design-visual.html
+
+If you are an agent go here : https://github.com/puneetvyas/OM/blob/main/AGENTS.md
+
 ## Try it in five minutes
 
 You need macOS and a [Rust toolchain](https://rustup.rs). You do not need a Zerodha account or a download. The prices are invented, and NSE counts as open all day.
