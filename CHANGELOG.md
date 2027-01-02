@@ -2,9 +2,20 @@
 
 Milestones are Git tags. Crate versions stay at `0.1.0` until Release 1. Each phase has a [review record](docs/history/README.md).
 
+## Maintainability, second round · 2 January 2027
+
+Awaiting operator sign-off. Not tagged. Behaviour is unchanged. [Review record](docs/history/2027-01-02-codex-maintainability-review.md).
+
+### Changed
+- The service builds the Doctor and Positions replies from the same types `tt` reads
+- Rust and the desktop are tested against one shared list of which commands may have changed an order when a reply is lost
+- One module decides which commands stay off an account's thread
+- Prior-day settlement has its own module and shares its date check with reconciliation
+- Halt and Flatten take named groups of inputs
+
 ## Maintainability · 2 January 2027
 
-Awaiting operator sign-off. Not tagged. Open in [pull request 19](https://github.com/puneetvyas/OM/pull/19). `v0.6` remains the latest tag. Paper trading only.
+Not tagged. Merged in [pull request 19](https://github.com/puneetvyas/OM/pull/19). `v0.6` remains the latest tag. Paper trading only.
 
 ### Changed
 - Migration 006 stores the clean-exit mark in `accepted_position_diffs.clean_exit` and removes the `__SESSION_CLEAN__` instrument. Startup trusts today's differences only when that flag is set, then writes them back with the flag cleared. If that write fails, the account does not start. After the clear, a crash or a prune that never lands leaves the next start empty

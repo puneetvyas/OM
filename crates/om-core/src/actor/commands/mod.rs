@@ -4,6 +4,7 @@
 
 mod account;
 mod orders;
+mod prior_day;
 mod replay;
 mod risk;
 
@@ -164,8 +165,6 @@ impl AccountRuntime<'_> {
     fn run(&mut self, command: IpcCommand) -> CommandResult {
         match command {
             IpcCommand::SessionStatus { .. } => self.session_status(),
-            IpcCommand::SessionLogin { timeout_secs, .. } => self.session_login(timeout_secs),
-            IpcCommand::SessionLogout { .. } => self.session_logout(),
             IpcCommand::SessionPremarket { .. } => self.premarket(),
             IpcCommand::Doctor { .. } => self.doctor(),
             IpcCommand::BackupCreate { out_path, .. } => self.create_backup(&out_path),
@@ -214,7 +213,10 @@ impl AccountRuntime<'_> {
                 ..
             } => self.flatten(confirm, note, symbols, bounded_limit_prices),
 
-            IpcCommand::Ping
+            // `actor/off_thread` answers the first two; the rest are not about an account.
+            IpcCommand::SessionLogin { .. }
+            | IpcCommand::SessionLogout { .. }
+            | IpcCommand::Ping
             | IpcCommand::InstrumentsSearch { .. }
             | IpcCommand::QuoteGet { .. }
             | IpcCommand::QuotesBatch { .. }
@@ -223,7 +225,7 @@ impl AccountRuntime<'_> {
             | IpcCommand::HistoryHealth => Err(CommandError::new(
                 exit_codes::INVALID_INPUT,
                 "UNSUPPORTED_ACTOR_COMMAND",
-                "this command does not belong to an account",
+                "this command is not answered by an account's thread",
             )),
         }
     }

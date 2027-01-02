@@ -159,7 +159,7 @@ where
 fn render_positions<W: Write>(view: &PositionsReply, out: &mut W) {
     let _ = writeln!(
         out,
-        "Positions · {} [{}] ({} net)",
+        "Positions · {} [{:?}] ({} net)",
         view.account_id,
         view.mode,
         view.net.len()
@@ -193,7 +193,12 @@ fn render_positions<W: Write>(view: &PositionsReply, out: &mut W) {
         let _ = writeln!(
             out,
             "{:<18} {:<5} {:>7} {:>10} {:>10} {:>12}",
-            sym, row.product, row.quantity, row.average_price, row.last_price, row.total_pnl,
+            sym,
+            format!("{:?}", row.product),
+            row.quantity,
+            row.average_price.to_string(),
+            row.last_price.to_string(),
+            row.total_pnl.to_string(),
         );
     }
 }
@@ -241,7 +246,7 @@ fn order_state(row: &OrderRowReply) -> String {
 fn render_doctor<W: Write>(view: &DoctorReply, out: &mut W) {
     let _ = writeln!(
         out,
-        "OM Doctor · {} [{}] · halted={} · locked={}",
+        "OM Doctor · {} [{:?}] · halted={} · locked={}",
         view.account_id, view.mode, view.is_halted, view.trading_lock.is_locked
     );
     let _ = writeln!(

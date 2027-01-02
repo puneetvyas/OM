@@ -15,14 +15,14 @@ use super::halt::{
     cancel_or_block_in_memory_and_broker, persist_halt_batch_with_fallback, HaltController,
     HaltReason, HaltReport, StopOrderOutcome,
 };
-use super::StopControlError;
+use super::{SaveProblems, StopControlError, StopSnapshot, StopTime};
 use crate::execution::{
     AccountExecutor, CancelSave, ExecutionCommand, ExecutionError, ExecutionEvent,
     ExecutionStateProvider, SubmissionReceipt,
 };
 use crate::gate::{RiskAction, RiskEvaluationRequest, RiskGate, RiskOverrides, RuleId, RuleStatus};
 use chrono::{DateTime, Duration, Utc};
-use om_broker::{HoldingSnapshot, PositionEntry};
+use om_broker::PositionEntry;
 use om_domain::{
     Exchange, MarketProtection, Money, OmConfig, Order, OrderRole, OrderSource, OrderState,
     OrderType, Price, Product, Side, TradingMode, Validity,
@@ -242,26 +242,29 @@ pub struct FlattenSession {
     pub updated_utc: DateTime<Utc>,
 }
 
+/// What decides whether a close may be sent, and at what price.
+#[derive(Clone, Copy)]
+pub struct FlattenTerms<'a> {
+    pub state_provider: &'a dyn ExecutionStateProvider,
+    pub config: &'a OmConfig,
+    pub pricing: &'a FlattenPricing,
+}
+
 impl FlattenSession {
     /// Initiates a durable Flatten session:
     /// 1. Requires `confirmed = true` (`STP-2`).
     /// 2. Runs `HaltController::trigger_halt` ONCE.
     /// 3. Cancels ONLY the preserved protective stops on target symbols (NEVER double-cancelling
     ///    entries already cancelled by Halt, #11!).
-    ///    `last_known` has the meaning described on [`HaltController::trigger_halt`].
     /// 4. Creates one durable leg per `(Exchange, Symbol, Product)` and persists to SQLite
     ///    (surfacing persistence errors, `P0-D`).
-    #[allow(clippy::too_many_arguments)]
     pub fn initiate(
         confirmed: bool,
         target: FlattenTarget,
         executor: &mut AccountExecutor<'_>,
         ledger: &mut Ledger,
-        last_known: &[Order],
-        positions: &[PositionEntry],
-        holdings: &[HoldingSnapshot],
-        now_utc: DateTime<Utc>,
-        now_mono: Instant,
+        snapshot: StopSnapshot<'_>,
+        now: StopTime,
     ) -> Result<Self, StopControlError> {
         if !confirmed {
             return Err(StopControlError::ConfirmationRequired { action: "flatten" });
@@ -274,11 +277,8 @@ impl FlattenSession {
             HaltReason::ManualOperator {
                 note: Some("Initiated by Flatten (STP-2)".into()),
             },
-            last_known,
-            positions,
-            holdings,
-            now_utc,
-            now_mono,
+            snapshot,
+            now,
         );
 
         // Step 2: Cancel ONLY orders preserved by Halt (protective stops) on target symbols!
@@ -290,8 +290,7 @@ impl FlattenSession {
         let account_id = executor.account_id().to_string();
         let mode = executor.mode();
         let mut conflicting_exit_cancel_outcomes = Vec::new();
-        let mut ledger_errors = Vec::new();
-        let mut anchor_warnings = Vec::new();
+        let mut problems = SaveProblems::default();
         let mut mutated_specs: Vec<(usize, OrderState, String, String)> = Vec::new();
 
         for (idx, order) in orders.iter_mut().enumerate() {
@@ -308,10 +307,8 @@ impl FlattenSession {
                 order,
                 "FlattenCancelProtectedStop",
                 "Cancelled by Flatten prior to close (STP-2, ADR-11)",
-                now_utc,
-                now_mono,
-                &mut ledger_errors,
-                &mut anchor_warnings,
+                now,
+                &mut problems,
             );
             if let Some((label, detail)) = maybe_label {
                 mutated_specs.push((idx, from_before, label, detail));
@@ -322,14 +319,13 @@ impl FlattenSession {
             ledger,
             &mut orders,
             &mutated_specs,
-            now_utc,
-            &mut ledger_errors,
-            &mut anchor_warnings,
+            now.utc,
+            &mut problems,
         );
 
         // Step 3: Build per-(Exchange, Symbol, Product) legs from non-zero open positions!
         let mut legs: BTreeMap<String, FlattenLegState> = BTreeMap::new();
-        for pos in positions.iter().filter(|p| target.would_close(p)) {
+        for pos in snapshot.positions.iter().filter(|p| target.would_close(p)) {
             let key = leg_key(pos.exchange, &pos.tradingsymbol, pos.product);
             let pending_ids: Vec<Uuid> = orders
                 .iter()
@@ -369,10 +365,10 @@ impl FlattenSession {
             conflicting_exit_cancel_outcomes,
             pricing: FlattenPricing::default(),
             retries: BTreeMap::new(),
-            created_utc: now_utc,
-            updated_utc: now_utc,
+            created_utc: now.utc,
+            updated_utc: now.utc,
         };
-        session.persist(ledger, now_utc)?;
+        session.persist(ledger, now.utc)?;
         Ok(session)
     }
 
@@ -479,26 +475,27 @@ impl FlattenSession {
     ///
     /// Safe to call repeatedly. A leg refused by the same rules as last time is reported but gets
     /// no new order row, and a leg whose closes keep failing waits longer between attempts.
-    #[allow(clippy::too_many_arguments)]
     pub fn submit_ready_legs(
         &mut self,
         executor: &mut AccountExecutor<'_>,
         ledger: &mut Ledger,
         fresh_positions: &[PositionEntry],
-        state_provider: &dyn ExecutionStateProvider,
-        config: &OmConfig,
-        pricing: &FlattenPricing,
-        now_utc: DateTime<Utc>,
-        now_mono: Instant,
+        terms: FlattenTerms<'_>,
+        now: StopTime,
     ) -> Result<FlattenSubmitSummary, StopControlError> {
+        let FlattenTerms {
+            state_provider,
+            config,
+            pricing,
+        } = terms;
         if self.status == FlattenStatus::Completed {
             return Err(StopControlError::FlattenAlreadyCompleted {
                 flatten_id: self.flatten_id,
             });
         }
         executor.ensure_recovered()?;
-        self.set_pricing(ledger, pricing.clone(), now_utc)?;
-        self.sync_with_ledger(executor, ledger, now_utc)?;
+        self.set_pricing(ledger, pricing.clone(), now.utc)?;
+        self.sync_with_ledger(executor, ledger, now.utc)?;
 
         let mut queued_legs = Vec::new();
         let mut blocked_or_warn_legs = Vec::new();
@@ -515,13 +512,13 @@ impl FlattenSession {
                 continue;
             };
             if net_qty == 0 {
-                self.settle_flat_leg(&key, executor, ledger, now_utc, now_mono)?;
-                self.persist(ledger, now_utc)?;
+                self.settle_flat_leg(&key, executor, ledger, now)?;
+                self.persist(ledger, now.utc)?;
                 continue;
             }
-            let req = self.close_request(&key, &leg, net_qty, pricing, state_provider, now_utc)?;
+            let req = self.close_request(&key, &leg, net_qty, pricing, state_provider, now.utc)?;
             if let Some(reason) =
-                self.hold_reason(&key, net_qty, &req, state_provider, config, now_mono)
+                self.hold_reason(&key, net_qty, &req, state_provider, config, now.mono)
             {
                 blocked_or_warn_legs.push((key, reason));
                 continue;
@@ -537,14 +534,14 @@ impl FlattenSession {
                     quantity,
                 },
             );
-            self.persist(ledger, now_utc)?;
+            self.persist(ledger, now.utc)?;
 
             let result = executor.submit(
                 ledger,
                 ExecutionCommand::Place(Box::new(req)),
                 state_provider,
                 config,
-                now_mono,
+                now.mono,
             );
             match result {
                 Ok(SubmissionReceipt::Queued { .. }) => queued_legs.push((key.clone(), id)),
@@ -568,11 +565,11 @@ impl FlattenSession {
                 }
             }
             if let Some(leg) = self.legs.get_mut(&key) {
-                sync_leg(leg, executor, ledger, now_utc)?;
+                sync_leg(leg, executor, ledger, now.utc)?;
             }
-            self.persist(ledger, now_utc)?;
+            self.persist(ledger, now.utc)?;
         }
-        self.seal_if_complete(ledger, now_utc)?;
+        self.seal_if_complete(ledger, now.utc)?;
 
         Ok(FlattenSubmitSummary {
             flatten_id: self.flatten_id,
@@ -662,20 +659,18 @@ impl FlattenSession {
     ///
     /// With [`PositionSnapshotScope::Complete`], a missing row counts as zero for a leg whose close
     /// was sent.
-    #[allow(clippy::too_many_arguments)]
     pub fn reconcile_positions(
         &mut self,
         executor: &mut AccountExecutor<'_>,
         ledger: &mut Ledger,
         positions: &[PositionEntry],
         scope: PositionSnapshotScope,
-        now_utc: DateTime<Utc>,
-        now_mono: Instant,
+        now: StopTime,
     ) -> Result<FlattenStatus, StopControlError> {
         if self.status == FlattenStatus::Completed {
             return Ok(FlattenStatus::Completed);
         }
-        self.sync_with_ledger(executor, ledger, now_utc)?;
+        self.sync_with_ledger(executor, ledger, now.utc)?;
         let keys: Vec<String> = self.legs.keys().cloned().collect();
         for key in keys {
             let leg = &self.legs[&key];
@@ -687,9 +682,9 @@ impl FlattenSession {
             }
             let was_sent = matches!(leg.phase, FlattenLegPhase::Submitted { .. });
             match leg.net_quantity(positions) {
-                Some(0) => self.settle_flat_leg(&key, executor, ledger, now_utc, now_mono)?,
+                Some(0) => self.settle_flat_leg(&key, executor, ledger, now)?,
                 None if scope == PositionSnapshotScope::Complete && was_sent => {
-                    self.settle_flat_leg(&key, executor, ledger, now_utc, now_mono)?;
+                    self.settle_flat_leg(&key, executor, ledger, now)?;
                 }
                 Some(net) if was_sent && part_filled_remainder(leg, ledger)? == Some(net) => {
                     self.set_phase(&key, FlattenLegPhase::Ready);
@@ -697,8 +692,8 @@ impl FlattenSession {
                 _ => {}
             }
         }
-        self.persist(ledger, now_utc)?;
-        self.seal_if_complete(ledger, now_utc)?;
+        self.persist(ledger, now.utc)?;
+        self.seal_if_complete(ledger, now.utc)?;
         Ok(self.status)
     }
 
@@ -709,8 +704,7 @@ impl FlattenSession {
         key: &str,
         executor: &mut AccountExecutor<'_>,
         ledger: &mut Ledger,
-        now_utc: DateTime<Utc>,
-        now_mono: Instant,
+        now: StopTime,
     ) -> Result<(), StopControlError> {
         let leg = self.legs[key].clone();
         let own_close = leg.phase.intent_internal_id();
@@ -720,7 +714,7 @@ impl FlattenSession {
                 id,
                 "FlattenWithdrawn",
                 "Position is already flat",
-                now_utc,
+                now.utc,
             )?;
             if let Some(mut order) = order.filter(|o| !o.state.is_terminal()) {
                 if order.state.is_live_on_exchange() && !order.in_flight.pending_cancel {
@@ -729,8 +723,8 @@ impl FlattenSession {
                         &mut order,
                         "FlattenSurplusClose",
                         "Position is already flat",
-                        now_utc,
-                        now_mono,
+                        now.utc,
+                        now.mono,
                         CancelSave::BestEffort,
                     )?;
                 }

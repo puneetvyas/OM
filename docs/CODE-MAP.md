@@ -42,7 +42,7 @@ flowchart LR
 | [om-broker](../crates/om-broker/src/lib.rs) | Broker contracts, data and session checks | [Adapter contract](../crates/om-broker/src/adapter.rs), [Kite Connect](../crates/om-broker/src/kite_connect.rs), [Kite CLI](../crates/om-broker/src/kite_cli.rs), [Kite's rows and status words](../crates/om-broker/src/kite_rows.rs), [feed decoder](../crates/om-broker/src/kite_ws.rs), [sessions](../crates/om-broker/src/session.rs) |
 | [om-risk](../crates/om-risk/src/lib.rs) | Risk policy, order execution, emergency controls and simulation | [Gate](../crates/om-risk/src/gate/), [executor](../crates/om-risk/src/execution/), [controls](../crates/om-risk/src/controls/), [Paper](../crates/om-risk/src/paper/) |
 | [om-core](../crates/om-core/src/lib.rs) | The running service: one thread per account, reconciliation, live prices, OAuth, lock & local socket | [Account thread](../crates/om-core/src/actor/mod.rs), [trading lock](../crates/om-core/src/actor/lock_state.rs), [reconciler](../crates/om-core/src/reconciler/mod.rs), [accepted differences](../crates/om-core/src/reconciler/accepted.rs), [market data](../crates/om-core/src/market_data/mod.rs), [OAuth & feed supervisor](../crates/om-core/src/session_ctl.rs), [device auth](../crates/om-core/src/device_auth.rs), [server](../crates/om-core/src/server.rs), [history sink](../crates/om-core/src/history_sink.rs), [daemon assembly](../crates/om-core/src/daemon/mod.rs) |
-| [om-ipc](../crates/om-ipc/src/lib.rs) | Messages between the service and its clients, and where the socket is (`ADR-28`) | [Messages](../crates/om-ipc/src/lib.rs), [typed human replies](../crates/om-ipc/src/replies.rs), [folders and socket](../crates/om-ipc/src/location.rs) |
+| [om-ipc](../crates/om-ipc/src/lib.rs) | Messages between the service and its clients, and where the socket is (`ADR-28`) | [Messages](../crates/om-ipc/src/lib.rs), [typed replies](../crates/om-ipc/src/replies.rs), [lost-reply outcomes shared with the desktop](../crates/om-ipc/tests/lost_reply_fixture.rs), [folders and socket](../crates/om-ipc/src/location.rs) |
 | [tt](../crates/tt/src/lib.rs) | Thin companion CLI binary (`CLI-1..8`, preview-first, Paper-by-default, typed human views, `--json`, exit codes `0..7`) | [arguments](../crates/tt/src/args.rs), [commands](../crates/tt/src/commands.rs), [output](../crates/tt/src/render.rs), [CLI tests](../crates/tt/tests/cli.rs) |
 | [om-desktop](../desktop/src-tauri/src/lib.rs) | Tauri v2 shell and React terminal (`ADR-28`). Excluded from root `cargo` members so the service dev loop stays small | [shell](../desktop/src-tauri/src/lib.rs), [owner locks](../desktop/src-tauri/src/windows.rs), [order reservation](../desktop/src-tauri/src/reservation.rs), [popout windows](../desktop/src-tauri/src/popout.rs), [IPC bridge](../desktop/src-tauri/src/ipc_bridge.rs), [order dispatch](../desktop/src/services/orderDispatch.ts), [ticket](../desktop/src/components/panels/OrderTicketPanel.tsx), [window owners](../desktop/src/state/desktopWindows.ts) |
 
@@ -53,7 +53,8 @@ Calls go downwards only. Nothing below an account's thread calls back into it.
 ```mermaid
 flowchart TB
     CLIENT["tt"] --> SERVER["server<br/>socket, routing"]
-    SERVER --> MAIL["actor/mailbox<br/>Halts first"]
+    SERVER --> OFF["actor/off_thread<br/>sign-in, backup, device authentication"]
+    OFF --> MAIL["actor/mailbox<br/>Halts first"]
     SERVER --> HUB
     MAIL --> RUN["actor/runtime<br/>one thread per account"]
     RUN --> CMD["actor/commands<br/>account, orders, risk"]
@@ -69,11 +70,13 @@ flowchart TB
 
 | Module | Owns | Does not do |
 | --- | --- | --- |
+| [`actor/off_thread`](../crates/om-core/src/actor/off_thread.rs) | Which commands never reach the account's thread, and running them | Write the ledger. It posts an audit event for the account's thread to record |
 | `actor/mailbox` | Order in which commands run | Know what a command means, except that Halt goes first |
 | `actor/schedule` | When repeated work is due, and waits after failure | The work itself |
 | `actor/broker_view` | Last known positions, holdings and margins | Decide whether they are good enough |
 | `actor/snapshot`, `actor/pnl` | The figures the Risk Gate and the loss limit see | Read the broker |
 | `actor/commands` | One function per client command | Repeat background work |
+| [Prior-day settlement](../crates/om-core/src/actor/commands/prior_day.rs) | Closing, by hand, an order reconciliation could not settle | Decide which day an order belongs to. `OrderDay` in [reconciler/eod](../crates/om-core/src/reconciler/eod.rs) does, for both |
 | [Request replay](../crates/om-core/src/actor/commands/replay.rs) | Compare the original placement and report its current result | Decode private risk snapshots or submit another order |
 | [History writer](../crates/om-core/src/history_sink/writer.rs) | Batch queued writes and report failures at flush | Block order execution or choose a storage backend |
 | `reconciler/merge` | Applying broker orders and trades to the ledger | Read the broker or send orders |
@@ -101,9 +104,11 @@ The service recovers the account at startup. For each placement, [order commands
 | Change a session or holiday | [Calendar](../config/holidays.toml) and [pre-market logic](../crates/om-broker/src/premarket.rs) or [market hours](../crates/om-broker/src/market_hours.rs) | [Pre-market contract](PREMARKET-CHECKS.md) |
 | Add a risk rule | [Configuration](../crates/om-domain/src/config.rs), [defaults](../config/defaults.toml) and [rules](../crates/om-risk/src/gate/rules.rs) | Admission, queued rechecks and restart under changed policy |
 | Modify an order attribute | [Modification terms](../crates/om-risk/src/execution/modification.rs) and [mutations](../crates/om-risk/src/execution/mutations.rs) | Saved terms, adapter request and reconciliation after a lost reply |
-| Change emergency behaviour | [Halt](../crates/om-risk/src/controls/halt.rs) and [Flatten](../crates/om-risk/src/controls/flatten.rs) | Queued exits, partial fills and restarts in the [recovery matrix](RECOVERY-MATRIX.md) |
+| Change emergency behaviour | [Halt](../crates/om-risk/src/controls/halt.rs) and [Flatten](../crates/om-risk/src/controls/flatten.rs). Their shared inputs are in [controls](../crates/om-risk/src/controls/mod.rs) | Queued exits, partial fills and restarts in the [recovery matrix](RECOVERY-MATRIX.md) |
 | Change placement fields | [IPC parameters](../crates/om-ipc/src/lib.rs) and [replay equality](../crates/om-core/src/actor/commands/replay.rs) | [Original, modified and conflicting requests](../crates/om-core/tests/account_behaviour/identity.rs) |
-| Add a client command | [IPC contract](../crates/om-ipc/src/lib.rs) and [commands](../crates/om-core/src/actor/commands/mod.rs) | `may_change_orders`, which decides exit 7, the [CLI](../crates/tt/src/commands.rs), and a [typed reply](../crates/om-ipc/src/replies.rs) when the command has a human view |
+| Add a client command | [IPC contract](../crates/om-ipc/src/lib.rs) and [commands](../crates/om-core/src/actor/commands/mod.rs), or [off_thread](../crates/om-core/src/actor/off_thread.rs) if it is slow or waits for a person | `may_change_orders`, which decides exit 7, its sample in the [shared fixture](../crates/om-ipc/tests/lost_reply_fixture.rs), the [CLI](../crates/tt/src/commands.rs), and a [typed reply](../crates/om-ipc/src/replies.rs) when the command has a human view |
+| Change a Doctor or Positions field | [Typed replies](../crates/om-ipc/src/replies.rs), which the service and `tt` both use | [Reply contents](../crates/om-core/tests/account_behaviour/replies.rs) and the [CLI tests](../crates/tt/tests/cli.rs) |
+| Change prior-day settlement | [Settlement](../crates/om-core/src/actor/commands/prior_day.rs) and [`OrderDay`](../crates/om-core/src/reconciler/eod.rs) | [Broker-listed refusal](../crates/om-core/tests/account_behaviour/prior_day.rs) and the operator flow in [phase_1f_features.rs](../crates/om-core/tests/phase_1f_features.rs) |
 | Add a broker | [Adapter contract](../crates/om-broker/src/adapter.rs), then [daemon assembly](../crates/om-core/src/daemon/mod.rs) | Nothing in `actor` or `reconciler` should need to change |
 | Change reconciliation | [Cycle](../crates/om-core/src/reconciler/cycle.rs), [merge](../crates/om-core/src/reconciler/merge.rs), or [accepted differences](../crates/om-core/src/reconciler/accepted.rs) | [Recovery matrix](RECOVERY-MATRIX.md) and [account tests](../crates/om-core/tests/account_behaviour.rs) |
 | Add repeated work to an account | [Schedule](../crates/om-core/src/actor/schedule.rs) and [runtime](../crates/om-core/src/actor/runtime.rs) | Give it its own timer, back off on failure, and give way to a waiting Halt |

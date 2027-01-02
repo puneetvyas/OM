@@ -12,19 +12,50 @@ mod recovery;
 
 pub use flatten::{
     leg_key, FlattenApplyResult, FlattenLegPhase, FlattenLegState, FlattenPricing, FlattenSession,
-    FlattenStatus, FlattenSubmitSummary, FlattenTarget, PositionSnapshotScope,
+    FlattenStatus, FlattenSubmitSummary, FlattenTarget, FlattenTerms, PositionSnapshotScope,
 };
 pub use halt::{
-    classify_fsm_auto_halt, holdings_to_risk_summaries, ConsecutiveRejectTracker, HaltController,
-    HaltReason, HaltReport, StopOrderAction, StopOrderOutcome,
+    classify_fsm_auto_halt, holdings_to_risk_summaries, AcceptedDiffs, ConsecutiveRejectTracker,
+    HaltController, HaltReason, HaltReport, StopOrderAction, StopOrderOutcome,
 };
 pub use recovery::{recover_account, AccountRecovery};
 
 use crate::execution::ExecutionError;
-use om_domain::TransitionError;
+use chrono::{DateTime, Utc};
+use om_broker::{HoldingSnapshot, PositionEntry};
+use om_domain::{Order, TransitionError};
 use om_storage::StorageError;
+use std::time::Instant;
 use thiserror::Error;
 use uuid::Uuid;
+
+/// The account as the caller last saw it. Halt uses it to tell a stop that protects a position
+/// from an order that adds risk, and Flatten to decide what has to be closed.
+#[derive(Debug, Clone, Copy)]
+pub struct StopSnapshot<'a> {
+    /// A safety net: orders the caller still holds in memory. Used only where the ledger cannot
+    /// answer (it is unreadable, fails its audit check, or never saved a broker order ID that the
+    /// caller received). Empty if there are none.
+    pub last_known: &'a [Order],
+    pub positions: &'a [PositionEntry],
+    pub holdings: &'a [HoldingSnapshot],
+}
+
+/// One moment on the wall clock, for records, and the monotonic clock, for rate limits and
+/// freshness. Read both together, after anything slow.
+#[derive(Debug, Clone, Copy)]
+pub struct StopTime {
+    pub utc: DateTime<Utc>,
+    pub mono: Instant,
+}
+
+/// Save failures met while stopping orders. They never stop a cancel. Halt returns them in its
+/// report. Starting a Flatten does not report them yet.
+#[derive(Debug, Default)]
+struct SaveProblems {
+    ledger_errors: Vec<String>,
+    anchor_warnings: Vec<String>,
+}
 
 #[derive(Debug, Error)]
 pub enum StopControlError {

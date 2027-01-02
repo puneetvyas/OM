@@ -1,0 +1,422 @@
+[
+  {
+    "command": {
+      "op": "ping"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "op": "doctor"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "op": "session_status"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "op": "session_login",
+      "timeout_secs": 120
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "op": "session_premarket"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "op": "session_logout"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "exchange": null,
+      "expiry": null,
+      "instrument_type": null,
+      "limit": 10,
+      "op": "instruments_search",
+      "query": "INFY",
+      "strike": null
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "exchange": "NSE",
+      "include_depth": false,
+      "op": "quote_get",
+      "tradingsymbol": "INFY"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "include_depth": false,
+      "instruments": [
+        [
+          "NSE",
+          "INFY"
+        ]
+      ],
+      "op": "quotes_batch"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "from_utc": "2027-01-04T03:45:00Z",
+      "instrument_token": 408065,
+      "limit": null,
+      "op": "history_ticks",
+      "to_utc": "2027-01-04T10:00:00Z"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "from_utc": "2027-01-04T03:45:00Z",
+      "include_incomplete": false,
+      "instrument_token": 408065,
+      "interval": "Minute1",
+      "limit": null,
+      "op": "history_candles",
+      "to_utc": "2027-01-04T10:00:00Z"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "op": "history_health"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "limit": 50,
+      "mode": "Paper",
+      "op": "order_list",
+      "open_only": true
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "internal_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+      "mode": "Paper",
+      "op": "order_show"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "op": "positions"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "op": "holdings"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "op": "funds"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "op": "risk_status"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "note": null,
+      "op": "risk_halt"
+    },
+    "may_change_orders": true
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "note": null,
+      "op": "risk_lock"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "op": "backup_create",
+      "out_path": "/tmp/a.ombackup"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "op": "backup_verify",
+      "path": "/tmp/a.ombackup"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "mode": "Paper",
+      "op": "reconcile_now"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": false,
+      "confirm_warnings": false,
+      "exchange": "NSE",
+      "market_protection": null,
+      "mode": "Paper",
+      "op": "order_place",
+      "order_type": "Limit",
+      "override_note": null,
+      "planned_stop_price": null,
+      "price": "1500.00",
+      "product": "MIS",
+      "quantity": 10,
+      "request_id": "r-1",
+      "role": "Entry",
+      "side": "Buy",
+      "tradingsymbol": "INFY",
+      "trigger_price": null,
+      "validity": "Day"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": false,
+      "internal_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+      "mode": "Paper",
+      "op": "order_confirm_draft",
+      "override_note": null
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": false,
+      "confirm_warnings": false,
+      "internal_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+      "mode": "Paper",
+      "new_market_protection": null,
+      "new_order_type": null,
+      "new_price": null,
+      "new_quantity": 5,
+      "new_trigger_price": null,
+      "new_validity": null,
+      "op": "order_modify",
+      "override_note": null
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": false,
+      "internal_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+      "mode": "Paper",
+      "op": "order_cancel",
+      "reason": "test"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": false,
+      "final_filled_qty": 0,
+      "internal_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+      "mode": "Paper",
+      "note": "checked",
+      "op": "order_resolve_prior_day"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": false,
+      "mode": "Paper",
+      "note": "checked",
+      "op": "risk_resume"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "bounded_limit_prices": null,
+      "confirm": false,
+      "mode": "Paper",
+      "note": null,
+      "op": "risk_flatten",
+      "symbols": null
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": false,
+      "mode": "Paper",
+      "note": "back",
+      "op": "risk_unlock"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": true,
+      "confirm_warnings": false,
+      "exchange": "NSE",
+      "market_protection": null,
+      "mode": "Paper",
+      "op": "order_place",
+      "order_type": "Limit",
+      "override_note": null,
+      "planned_stop_price": null,
+      "price": "1500.00",
+      "product": "MIS",
+      "quantity": 10,
+      "request_id": "r-1",
+      "role": "Entry",
+      "side": "Buy",
+      "tradingsymbol": "INFY",
+      "trigger_price": null,
+      "validity": "Day"
+    },
+    "may_change_orders": true
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": true,
+      "internal_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+      "mode": "Paper",
+      "op": "order_confirm_draft",
+      "override_note": null
+    },
+    "may_change_orders": true
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": true,
+      "confirm_warnings": false,
+      "internal_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+      "mode": "Paper",
+      "new_market_protection": null,
+      "new_order_type": null,
+      "new_price": null,
+      "new_quantity": 5,
+      "new_trigger_price": null,
+      "new_validity": null,
+      "op": "order_modify",
+      "override_note": null
+    },
+    "may_change_orders": true
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": true,
+      "internal_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+      "mode": "Paper",
+      "op": "order_cancel",
+      "reason": "test"
+    },
+    "may_change_orders": true
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": true,
+      "final_filled_qty": 0,
+      "internal_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+      "mode": "Paper",
+      "note": "checked",
+      "op": "order_resolve_prior_day"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": true,
+      "mode": "Paper",
+      "note": "checked",
+      "op": "risk_resume"
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "bounded_limit_prices": null,
+      "confirm": true,
+      "mode": "Paper",
+      "note": null,
+      "op": "risk_flatten",
+      "symbols": null
+    },
+    "may_change_orders": true
+  },
+  {
+    "command": {
+      "account_id": "A",
+      "confirm": true,
+      "mode": "Paper",
+      "note": "back",
+      "op": "risk_unlock"
+    },
+    "may_change_orders": false
+  }
+]

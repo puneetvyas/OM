@@ -5,7 +5,7 @@
 //! them. All changed orders are then saved in one transaction, falling back to one save per order
 //! if the batch fails.
 
-use super::StopControlError;
+use super::{SaveProblems, StopControlError, StopSnapshot, StopTime};
 use crate::execution::{AccountExecutor, CancelSave};
 use crate::gate::HoldingPositionSummary;
 use chrono::{DateTime, Utc};
@@ -16,8 +16,7 @@ use om_domain::{
 };
 use om_storage::{Ledger, WriteOutcome};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::time::Instant;
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 /// Typed cause of an account Halt persisted in SQLite `accounts.halt_reason` and `audit_log` (`STP-1`, `STP-4`).
@@ -198,6 +197,13 @@ impl HaltReport {
     }
 }
 
+/// Position differences the operator accepts on Resume, and the only IST day they count for.
+#[derive(Debug, Clone, Copy)]
+pub struct AcceptedDiffs<'a> {
+    pub by_instrument: &'a BTreeMap<String, i64>,
+    pub ist_date: &'a str,
+}
+
 /// Controller orchestrating fast batched Halt and confirmed Resume (`STP-1`, `STP-4`, `STP-5`, `STP-6`).
 pub struct HaltController;
 
@@ -210,54 +216,40 @@ impl HaltController {
     ///    position they protect.
     /// 4. Saves every changed order in one transaction, or one by one if that fails.
     ///
-    /// `last_known` is a safety net: orders the caller still holds in memory. It is used only where
-    /// the ledger cannot answer (it is unreadable, fails its audit check, or never saved a broker
-    /// order ID that the caller received). Pass an empty slice if there are none.
-    #[allow(clippy::too_many_arguments)]
+    /// The ledger decides which orders are open; see [`StopSnapshot::last_known`] for the exception.
     pub fn trigger_halt(
         executor: &mut AccountExecutor<'_>,
         ledger: &mut Ledger,
         reason: HaltReason,
-        last_known: &[Order],
-        positions: &[PositionEntry],
-        holdings: &[HoldingSnapshot],
-        now_utc: DateTime<Utc>,
-        now_mono: Instant,
+        snapshot: StopSnapshot<'_>,
+        now: StopTime,
     ) -> HaltReport {
-        Self::halt_orders(
-            executor, ledger, reason, last_known, positions, holdings, now_utc, now_mono,
-        )
-        .0
+        Self::halt_orders(executor, ledger, reason, snapshot, now).0
     }
 
     /// As [`Self::trigger_halt`], and also returns the orders it considered, as they are now.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn halt_orders(
         executor: &mut AccountExecutor<'_>,
         ledger: &mut Ledger,
         reason: HaltReason,
-        last_known: &[Order],
-        positions: &[PositionEntry],
-        holdings: &[HoldingSnapshot],
-        now_utc: DateTime<Utc>,
-        now_mono: Instant,
+        snapshot: StopSnapshot<'_>,
+        now: StopTime,
     ) -> (HaltReport, Vec<Order>) {
-        let mut ledger_errors = Vec::new();
-        let mut anchor_warnings = Vec::new();
+        let mut problems = SaveProblems::default();
         let reason_text = reason.summary();
         let account_id = executor.account_id().to_string();
         let mode = executor.mode();
 
         // 1. Persist Halt first (best-effort so audit/disk failure never blocks broker cancels).
         let halt_persisted =
-            match ledger.set_account_halted(&account_id, true, Some(&reason_text), now_utc) {
+            match ledger.set_account_halted(&account_id, true, Some(&reason_text), now.utc) {
                 Ok(WriteOutcome::Committed) => true,
                 Ok(WriteOutcome::CommittedAnchorPending { anchor_error }) => {
-                    anchor_warnings.push(anchor_error);
+                    problems.anchor_warnings.push(anchor_error);
                     true
                 }
                 Err(err) => {
-                    ledger_errors.push(format!(
+                    problems.ledger_errors.push(format!(
                         "set_account_halted failed (continuing cancels): {err}"
                     ));
                     false
@@ -267,11 +259,18 @@ impl HaltController {
         // 2. Queued entries lose their place in the queue first, then are closed with the rest.
         let purged = executor.purge_entries_on_halt();
         let purged_queued_order_ids: Vec<Uuid> = purged.iter().map(|o| o.internal_id).collect();
-        let mut orders = orders_to_stop(executor, ledger, last_known, purged, &mut ledger_errors);
+        let mut orders = orders_to_stop(
+            executor,
+            ledger,
+            snapshot.last_known,
+            purged,
+            &mut problems.ledger_errors,
+        );
         let mut order_outcomes = Vec::with_capacity(orders.len());
 
         // 3. Dispatch ALL broker cancels FIRST, recording mutated indices for ONE batched SQLite save!
-        let mut remaining_coverage = build_inventory_coverage_map(positions, holdings);
+        let mut remaining_coverage =
+            build_inventory_coverage_map(snapshot.positions, snapshot.holdings);
         let mut preserved_protective_stop_ids = Vec::new();
         let mut preserved_flatten_close_ids = Vec::new();
         // (index into `orders`, from_state, event_label, detail_json)
@@ -283,8 +282,10 @@ impl HaltController {
                 && purged_queued_order_ids.contains(&order.internal_id)
             {
                 let reason = format!("Purged from rate queue by Halt: {reason_text}");
-                if let Err(err) = order.apply(OrderEvent::RiskBlocked { reason }, now_utc) {
-                    ledger_errors.push(format!("purge FSM error for {}: {err}", order.internal_id));
+                if let Err(err) = order.apply(OrderEvent::RiskBlocked { reason }, now.utc) {
+                    problems
+                        .ledger_errors
+                        .push(format!("purge FSM error for {}: {err}", order.internal_id));
                     continue;
                 }
                 mutated_order_specs.push((
@@ -357,10 +358,8 @@ impl HaltController {
                 order,
                 "HaltSweep",
                 &reason_text,
-                now_utc,
-                now_mono,
-                &mut ledger_errors,
-                &mut anchor_warnings,
+                now,
+                &mut problems,
             );
             if let Some((label, detail)) = maybe_label {
                 mutated_order_specs.push((idx, from_before, label, detail));
@@ -373,9 +372,8 @@ impl HaltController {
             ledger,
             &mut orders,
             &mutated_order_specs,
-            now_utc,
-            &mut ledger_errors,
-            &mut anchor_warnings,
+            now.utc,
+            &mut problems,
         );
 
         let report = HaltReport {
@@ -388,9 +386,9 @@ impl HaltController {
             preserved_protective_stop_ids,
             preserved_flatten_close_ids,
             order_outcomes,
-            ledger_errors,
-            anchor_warnings,
-            halted_utc: now_utc,
+            ledger_errors: problems.ledger_errors,
+            anchor_warnings: problems.anchor_warnings,
+            halted_utc: now.utc,
         };
         (report, orders)
     }
@@ -419,13 +417,11 @@ impl HaltController {
 
     /// Resumes from Halt AND saves IST-date-scoped accepted position differences in ONE atomic
     /// SQLite transaction (`STP-5`, `ADR-25`).
-    #[allow(clippy::too_many_arguments)]
     pub fn resume_from_halt_with_accepted_diffs(
         ledger: &mut Ledger,
         account_id: &str,
         mode: om_domain::TradingMode,
-        diffs: &std::collections::BTreeMap<String, i64>,
-        ist_date: &str,
+        accepted: AcceptedDiffs<'_>,
         confirmed: bool,
         operator_note: &str,
         now_utc: DateTime<Utc>,
@@ -444,8 +440,8 @@ impl HaltController {
         Ok(ledger.resume_account_with_accepted_diffs(
             account_id,
             mode,
-            diffs,
-            ist_date,
+            accepted.by_instrument,
+            accepted.ist_date,
             operator_note.trim(),
             now_utc,
         )?)
@@ -453,7 +449,7 @@ impl HaltController {
 }
 
 /// Every order Halt must consider. The ledger decides, except where it cannot know better than an
-/// in-memory copy; see [`HaltController::trigger_halt`].
+/// in-memory copy; see [`StopSnapshot::last_known`].
 fn orders_to_stop(
     executor: &AccountExecutor<'_>,
     ledger: &Ledger,
@@ -553,23 +549,20 @@ fn consume_coverage(map: &mut HashMap<InventoryKey, i64>, key: InventoryKey, sid
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn cancel_or_block_in_memory_and_broker(
     executor: &mut AccountExecutor<'_>,
     ledger: &mut Ledger,
     order: &mut Order,
     event_prefix: &str,
     reason_text: &str,
-    now_utc: DateTime<Utc>,
-    now_mono: Instant,
-    ledger_errors: &mut Vec<String>,
-    anchor_warnings: &mut Vec<String>,
+    now: StopTime,
+    problems: &mut SaveProblems,
 ) -> (StopOrderOutcome, Option<(String, String)>) {
     let mut persist_spec = None;
     let action = match order.state {
         OrderState::Draft => {
-            if let Err(err) = order.apply(OrderEvent::DiscardDraft, now_utc) {
-                ledger_errors.push(format!(
+            if let Err(err) = order.apply(OrderEvent::DiscardDraft, now.utc) {
+                problems.ledger_errors.push(format!(
                     "DiscardDraft FSM error for {}: {err}",
                     order.internal_id
                 ));
@@ -587,9 +580,9 @@ pub(super) fn cancel_or_block_in_memory_and_broker(
                 OrderEvent::RiskBlocked {
                     reason: reason_text.to_string(),
                 },
-                now_utc,
+                now.utc,
             ) {
-                ledger_errors.push(format!(
+                problems.ledger_errors.push(format!(
                     "RiskBlocked FSM error for {}: {err}",
                     order.internal_id
                 ));
@@ -603,8 +596,8 @@ pub(super) fn cancel_or_block_in_memory_and_broker(
         }
         OrderState::Submitting | OrderState::Unknown { .. } => {
             if !order.cancel_requested {
-                if let Err(err) = order.apply(OrderEvent::RequestCancel, now_utc) {
-                    ledger_errors.push(format!(
+                if let Err(err) = order.apply(OrderEvent::RequestCancel, now.utc) {
+                    problems.ledger_errors.push(format!(
                         "RequestCancel latch FSM error for {}: {err}",
                         order.internal_id
                     ));
@@ -624,13 +617,13 @@ pub(super) fn cancel_or_block_in_memory_and_broker(
                 order,
                 event_prefix,
                 reason_text,
-                now_utc,
-                now_mono,
+                now.utc,
+                now.mono,
                 CancelSave::Deferred,
             ) {
                 Ok(res) => {
-                    ledger_errors.extend(res.ledger_errors);
-                    anchor_warnings.extend(res.anchor_warnings);
+                    problems.ledger_errors.extend(res.ledger_errors);
+                    problems.anchor_warnings.extend(res.anchor_warnings);
                     if res.broker_accepted {
                         let bid = broker_id.unwrap_or_default();
                         persist_spec = Some((
@@ -690,8 +683,7 @@ pub(super) fn persist_halt_batch_with_fallback(
     orders: &mut [Order],
     mutated_specs: &[(usize, OrderState, String, String)],
     now_utc: DateTime<Utc>,
-    ledger_errors: &mut Vec<String>,
-    anchor_warnings: &mut Vec<String>,
+    problems: &mut SaveProblems,
 ) {
     if mutated_specs.is_empty() {
         return;
@@ -713,7 +705,7 @@ pub(super) fn persist_halt_batch_with_fallback(
         match ledger.save_order_transitions_batch(&mut refs, now_utc) {
             Ok(WriteOutcome::Committed) => true,
             Ok(WriteOutcome::CommittedAnchorPending { anchor_error }) => {
-                anchor_warnings.push(anchor_error);
+                problems.anchor_warnings.push(anchor_error);
                 true
             }
             Err(_) => false,
@@ -729,10 +721,10 @@ pub(super) fn persist_halt_batch_with_fallback(
         match ledger.save_order_transition(&mut orders[*idx], Some(*from), label, detail, now_utc) {
             Ok(WriteOutcome::Committed) => {}
             Ok(WriteOutcome::CommittedAnchorPending { anchor_error }) => {
-                anchor_warnings.push(anchor_error);
+                problems.anchor_warnings.push(anchor_error);
             }
             Err(err) => {
-                ledger_errors.push(format!(
+                problems.ledger_errors.push(format!(
                     "ledger transition '{label}' failed for {}: {err}",
                     orders[*idx].internal_id
                 ));

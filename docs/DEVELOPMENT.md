@@ -72,6 +72,7 @@ cargo check -p om-core --features duckdb-history --locked --offline
 | [`om-broker/tests/feed_properties.rs`](../crates/om-broker/tests/feed_properties.rs) | Random bytes never crash the feed decoder |
 | [`om-risk/tests/execution_invariants.rs`](../crates/om-risk/tests/execution_invariants.rs) | The rules in [EXECUTION-INVARIANTS.md](EXECUTION-INVARIANTS.md) |
 | [`om-risk/tests/risk/`](../crates/om-risk/tests/risk/main.rs) | Risk rules, execution, Halt and Flatten, paper trading |
+| [`om-ipc/tests/lost_reply_fixture.rs`](../crates/om-ipc/tests/lost_reply_fixture.rs), [`lostReply.test.ts`](../desktop/src/__tests__/lostReply.test.ts) | Rust and the desktop agree on which commands may have changed an order when the reply is lost |
 | `om-risk` doctests | Other crates cannot reach the queue. These tests pass by failing to compile |
 | [`om-core/tests/daemon.rs`](../crates/om-core/tests/daemon.rs) | Socket permissions and messages, startup, history writer |
 | [`om-core/tests/account_safety.rs`](../crates/om-core/tests/account_safety.rs), [`account_behaviour.rs`](../crates/om-core/tests/account_behaviour.rs) | One account under slow, failing and contradictory broker replies |

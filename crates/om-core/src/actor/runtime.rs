@@ -20,7 +20,7 @@ use om_domain::Exchange;
 use om_risk::{
     AccountExecutionContext, AccountExecutor, CancelOrderCommand, ConsecutiveRejectTracker,
     DispatchBatch, ExecutionCommand, ExecutionError, ExecutionEvent, FlattenSession,
-    HaltController, HaltReason, HaltReport, RiskConfigManager, SubmissionReceipt,
+    HaltController, HaltReason, HaltReport, RiskConfigManager, StopSnapshot, SubmissionReceipt,
 };
 use om_storage::{Ledger, StorageError, WriteOutcome};
 use std::sync::mpsc::SyncSender;
@@ -441,11 +441,12 @@ impl AccountRuntime<'_> {
             &mut self.executor,
             &mut self.ledger,
             reason,
-            &self.known_orders.to_vec(),
-            self.view.positions(),
-            self.view.holdings(),
-            now.utc,
-            now.mono,
+            StopSnapshot {
+                last_known: &self.known_orders.to_vec(),
+                positions: self.view.positions(),
+                holdings: self.view.holdings(),
+            },
+            now.into(),
         )
     }
 

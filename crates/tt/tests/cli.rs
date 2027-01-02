@@ -591,9 +591,11 @@ async fn tt_cli_phase_1f_lock_unlock_backup_verify_and_human_tables() {
     };
 
     // 1) Human-readable formatting (without --json) renders compact tables & banners.
-    let (code, out, _) = call(vec!["doctor".into()]).await;
+    // A warning on stderr would mean the daemon's reply no longer fits the CLI's view of it.
+    let (code, out, err) = call(vec!["doctor".into()]).await;
     assert_eq!(code, exit_codes::OK);
     assert!(out.contains("OM Doctor"), "{out}");
+    assert_eq!(err, "");
 
     let (code, out, _) = call(vec!["quote".into(), "NSE:INFY".into(), "--depth".into()]).await;
     assert_eq!(code, exit_codes::OK);
@@ -605,9 +607,10 @@ async fn tt_cli_phase_1f_lock_unlock_backup_verify_and_human_tables() {
         "expected LTP and 5-level depth ladder in human output: {out}"
     );
 
-    let (code, out, _) = call(vec!["positions".into()]).await;
+    let (code, out, err) = call(vec!["positions".into()]).await;
     assert_eq!(code, exit_codes::OK);
     assert!(out.contains("Positions") && out.contains("flat"), "{out}");
+    assert_eq!(err, "");
 
     // 2) `tt risk lock` blocks confirmed orders (exit 3); `tt risk unlock --confirm` restores them.
     let (code, out, _) = call(vec![
@@ -716,6 +719,44 @@ fn positions_human_output_warns_instead_of_claiming_flat_when_unsupported_rows_e
 }
 
 #[test]
+fn positions_table_lines_up_under_its_headings() {
+    let cli = Cli::try_parse_from(["tt", "--account", "A", "positions"]).unwrap();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    execute_cli_with_typed_sender(cli, &mut stdout, &mut stderr, |_| {
+        Ok(om_ipc::IpcResponse::ok(
+            "req-pos",
+            serde_json::json!({
+                "account_id": "A",
+                "mode": "Paper",
+                "net": [{
+                    "exchange": "NSE",
+                    "tradingsymbol": "INFY",
+                    "instrument_token": 408065,
+                    "product": "MIS",
+                    "quantity": -7,
+                    "overnight_quantity": 0,
+                    "average_price": "1500.05",
+                    "last_price": "1499.50",
+                    "realised_pnl": "0.00",
+                    "unrealised_pnl": "3.85",
+                    "total_pnl": "3.85"
+                }],
+                "day": [],
+                "unsupported_count": 0
+            }),
+        ))
+    });
+    assert_eq!(
+        String::from_utf8(stdout).unwrap(),
+        "Positions · A [Paper] (1 net)\n\
+         INSTRUMENT         PROD      QTY        AVG        LTP          PNL\n\
+         NSE:INFY           MIS        -7    1500.05    1499.50         3.85\n"
+    );
+    assert!(stderr.is_empty());
+}
+
+#[test]
 fn positions_reply_with_a_missing_quantity_prints_json_and_a_warning() {
     let cli = Cli::try_parse_from(["tt", "--account", "A", "positions"]).unwrap();
     let payload = serde_json::json!({
@@ -724,9 +765,13 @@ fn positions_reply_with_a_missing_quantity_prints_json_and_a_warning() {
         "net": [{
             "exchange": "NSE",
             "tradingsymbol": "INFY",
+            "instrument_token": 408065,
             "product": "CNC",
+            "overnight_quantity": 0,
             "average_price": "1500.00",
             "last_price": "1505.00",
+            "realised_pnl": "0.00",
+            "unrealised_pnl": "25.00",
             "total_pnl": "25.00"
         }],
         "unsupported_count": 0

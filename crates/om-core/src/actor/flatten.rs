@@ -6,7 +6,7 @@
 use super::runtime::AccountRuntime;
 use om_risk::{
     FlattenPricing, FlattenSession, FlattenStatus, FlattenSubmitSummary, FlattenTarget,
-    StopControlError,
+    FlattenTerms, StopControlError, StopSnapshot,
 };
 use std::time::Instant;
 
@@ -24,11 +24,12 @@ impl AccountRuntime<'_> {
             target,
             &mut self.executor,
             &mut self.ledger,
-            &self.known_orders.to_vec(),
-            self.view.positions(),
-            self.view.holdings(),
-            now.utc,
-            now.mono,
+            StopSnapshot {
+                last_known: &self.known_orders.to_vec(),
+                positions: self.view.positions(),
+                holdings: self.view.holdings(),
+            },
+            now.into(),
         )?;
         session.set_pricing(&mut self.ledger, pricing, now.utc)?;
         let id = session.flatten_id;
@@ -85,8 +86,7 @@ impl AccountRuntime<'_> {
                     &mut self.ledger,
                     self.view.positions(),
                     self.view.position_scope(),
-                    now.utc,
-                    now.mono,
+                    now.into(),
                 )
                 .and_then(|status| {
                     if status == FlattenStatus::Completed {
@@ -99,11 +99,12 @@ impl AccountRuntime<'_> {
                             &mut self.executor,
                             &mut self.ledger,
                             self.view.positions(),
-                            &snapshot,
-                            self.config_mgr.active(),
-                            &pricing,
-                            now.utc,
-                            now.mono,
+                            FlattenTerms {
+                                state_provider: &snapshot,
+                                config: self.config_mgr.active(),
+                                pricing: &pricing,
+                            },
+                            now.into(),
                         )
                         .map(Some)
                 });
