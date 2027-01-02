@@ -296,3 +296,18 @@ The next review covers only the fixes for `M2-1` and `M2-2`, and any of the othe
 | --- | --- | --- | --- | --- |
 | **M3-1** | `desktop/src/components/panels/OrderTicketPanel.tsx` (`runConfirm`) | The new `catch` block discards the error. If a step throws, the ticket is released but shows no message and logs nothing. The local reservation still blocks a second order, and the current native client does not throw here, so this is not a duplicate-order risk. | Show an error that says the order state is unknown, must not be resent, and should be checked in Orders. Assert that text in the existing "releases the ticket when confirm throws" test. | Closed. A thrown confirm shows `UNKNOWN ORDER STATE: … — DO NOT resend. Check Orders.` That test asserts the text. Commit `a1ed150`. |
 | **M3-2** | `docs/IMPLEMENTATION-STATUS.md` | The page says the operator signed off Phase 1E-1 on 2027-01-02. This review found no record of that sign-off; a merged pull request is not one. | The operator confirms it, and the confirmation is recorded in this file. Otherwise restore "awaiting sign-off". | Closed. The operator confirmed in this session that they signed off Phase 1E-1 on 2027-01-02. The status page stays as signed off. |
+
+## 8. Codex review of pull request 18
+
+- **Date:** 2027-01-02
+- **Scope:** pull request 18, branch `maintainability-m1` at `e1416ed`, against `origin/main` (`efec7ab`).
+- **Verdict:** changes requested. `blocking_count` is 1. Codex did not approve this tree.
+- **Summary:** At `e1416ed`, the thrown-confirm path displays an unknown-outcome warning but can lose the reservation when the sending window closes. A read-only probe reproduced the latch loss.
+
+### Blocking
+
+| ID | Severity | Where | Finding | Required fix | Status |
+| --- | --- | --- | --- | --- | --- |
+| **X1-1** | P1, correctness | `desktop/src/services/orderDispatch.ts:373-391` | If placement rejects after native code accepts the order and removes its reservation, the ticket shows an unknown-outcome warning while the persisted latch remains `in_flight`. Once the sending window closes, an empty native read deletes that latch and allows the operator to submit the same trade under a fresh request ID. | Handle placement rejection in `confirmPreviewedOrder` through the same durable unknown-outcome path as exit 7. Extend the throw test to reopen the ticket with an empty native store and verify that confirmation stays blocked until the operator clears the latch. | Open |
+
+Codex reported no resolved or unresolved prior finding IDs. The pull request is not merged.
