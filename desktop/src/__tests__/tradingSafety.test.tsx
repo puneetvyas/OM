@@ -1823,15 +1823,34 @@ describe("trading safety & emergency controls (STP-1..6, CLI-6, EXIT-7, POS-1)",
     expect(screen.getByRole("button", { name: /Preview \(Dry-Run\)/i })).not.toBeDisabled();
   });
 
-  it("releases the ticket when confirm throws", async () => {
+  it("keeps a thrown confirm latched through live and empty native reads until the operator clears it", async () => {
     const requestIds: string[] = [];
+    let native: OrderLatchWire | null = null;
+    let live = false;
+    let reads = 0;
     const client = makeStubClient({
-      getOrderLatch: async () => null,
-      clearOrderLatch: async () => ({ outcome: "not_found" }),
+      getOrderLatch: async () => {
+        reads += 1;
+        return native;
+      },
+      clearOrderLatch: async () => {
+        if (live) {
+          throw new Error("cannot clear reservation while order dispatch is still actively in flight");
+        }
+        native = null;
+        return { outcome: "not_found" };
+      },
       onOrderPlace: (cmd) => {
         if (cmd.op === "order_place" && !cmd.confirm) return previewResponse();
         if (cmd.op !== "order_place") throw new Error(`unexpected ${cmd.op}`);
         requestIds.push(cmd.request_id || "");
+        native = {
+          request_id: cmd.request_id || "",
+          summary: `${cmd.side} ${cmd.quantity} ${cmd.exchange}:${cmd.tradingsymbol}`,
+          status: "in_flight",
+          latched_utc: new Date().toISOString(),
+        };
+        live = true;
         throw new Error("confirm transport failed");
       },
     });
@@ -1845,7 +1864,21 @@ describe("trading safety & emergency controls (STP-1..6, CLI-6, EXIT-7, POS-1)",
     const latched = JSON.parse(localStorage.getItem(LATCH_KEY) || "{}");
     expect(latched.status).toBe("unknown");
     expect(latched.requestId).toBe(requestIds[0]);
+    const readsBeforeRefresh = reads;
+    fireEvent.focus(window);
+    await waitFor(() => expect(reads).toBeGreaterThan(readsBeforeRefresh));
+    const afterLiveRead = JSON.parse(localStorage.getItem(LATCH_KEY) || "{}");
+    expect(afterLiveRead.status).toBe("unknown");
+    expect(afterLiveRead.nativeAck).not.toBe(true);
+    expect(afterLiveRead.requestId).toBe(requestIds[0]);
+    fireEvent.click(screen.getByRole("button", { name: /Clear Latch/i }));
+    await waitFor(() =>
+      expect(screen.getByText(/still actively in flight/i)).toBeInTheDocument(),
+    );
+    expect(JSON.parse(localStorage.getItem(LATCH_KEY) || "{}").requestId).toBe(requestIds[0]);
     view.unmount();
+    native = null;
+    live = false;
     render(<App clientOverride={client} />);
     await waitFor(() => expect(screen.getByText(/TICKET LATCHED — UNKNOWN OUTCOME/i)).toBeInTheDocument());
     expect(JSON.parse(localStorage.getItem(LATCH_KEY) || "{}").requestId).toBe(requestIds[0]);
@@ -1858,6 +1891,60 @@ describe("trading safety & emergency controls (STP-1..6, CLI-6, EXIT-7, POS-1)",
     await previewThenConfirm();
     await waitFor(() => expect(requestIds).toHaveLength(2));
     expect(requestIds[1]).not.toBe(requestIds[0]);
+  });
+
+  it("keeps an unknown latch when a rejected confirm reconciles a live reservation", async () => {
+    const pending = makeDeferred<OrderLatchWire | null>();
+    let reads = 0;
+    let native: OrderLatchWire | null = null;
+    const client = makeStubClient({
+      getOrderLatch: async () => {
+        reads += 1;
+        if (reads === 1) return null;
+        if (reads === 2) return pending.promise;
+        return native;
+      },
+      clearOrderLatch: async () => ({ outcome: "not_found" }),
+      onOrderPlace: (cmd) => {
+        if (cmd.op === "order_place" && !cmd.confirm) return previewResponse();
+        if (cmd.op !== "order_place") throw new Error(`unexpected ${cmd.op}`);
+        return {
+          schema_version: IPC_SCHEMA_VERSION,
+          id: "reconcile-unknown",
+          ok: false,
+          exit_code: EXIT_CODES.BLOCKED,
+          error: {
+            code: "ORDER_DISPATCH_IN_FLIGHT",
+            message: "owned by the same request",
+            exit_code: EXIT_CODES.BLOCKED,
+          },
+        };
+      },
+    });
+    render(<App clientOverride={client} />);
+    await waitFor(() => expect(reads).toBe(1));
+    await previewThenConfirm();
+    await waitFor(() => expect(reads).toBe(2));
+    const acquired = JSON.parse(localStorage.getItem(LATCH_KEY) || "{}");
+    expect(acquired.status).toBe("in_flight");
+    localStorage.setItem(LATCH_KEY, JSON.stringify({ ...acquired, status: "unknown" }));
+    pending.resolve({
+      request_id: acquired.requestId,
+      summary: acquired.summary,
+      status: "in_flight",
+      latched_utc: acquired.latchedUtc,
+    });
+    await waitFor(() => expect(screen.getByText(/owned by the same request/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/TICKET LATCHED — UNKNOWN OUTCOME/i)).toBeInTheDocument());
+    const preserved = JSON.parse(localStorage.getItem(LATCH_KEY) || "{}");
+    expect(preserved.status).toBe("unknown");
+    expect(preserved.nativeAck).not.toBe(true);
+    expect(preserved.requestId).toBe(acquired.requestId);
+    native = null;
+    fireEvent.focus(window);
+    await waitFor(() => expect(reads).toBeGreaterThan(2));
+    expect(JSON.parse(localStorage.getItem(LATCH_KEY) || "{}").status).toBe("unknown");
+    expect(screen.getByRole("button", { name: /Confirm BUY/i })).toBeDisabled();
   });
 
   function hangingNativeRead() {

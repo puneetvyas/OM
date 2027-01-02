@@ -88,6 +88,23 @@ function sameStoredLatch(a: UnknownLatchEntry | null, b: UnknownLatchEntry | nul
   return sameLatch(a, b);
 }
 
+// A local unknown outcome for this request stays until the operator clears it.
+// A still-live native reservation must not turn that latch back into `in_flight`.
+function preservedUnknownLatch(
+  current: UnknownLatchEntry | null,
+  mapped: UnknownLatchEntry,
+): UnknownLatchEntry | null {
+  if (
+    current &&
+    current.requestId === mapped.requestId &&
+    current.status === "unknown" &&
+    mapped.status === "in_flight"
+  ) {
+    return current;
+  }
+  return null;
+}
+
 function publishLatch(accountId: string, latched: boolean): void {
   if (!isTauriRuntime()) return;
   void emit("om://unknown-latch", { accountId, latched });
@@ -162,7 +179,8 @@ export function forceUnknownLatch(
 }
 
 // Replaces a rejected optimistic local latch with the authoritative native holder,
-// never erasing an unrelated request's latch.
+// never erasing an unrelated request's latch. A local unknown outcome for the same
+// request is kept, same as a native refresh.
 export async function reconcileRejectedLatch(
   accountId: string,
   rejectedRequestId: string,
@@ -177,6 +195,11 @@ export async function reconcileRejectedLatch(
         const local = loadLatchForAccount(accountId);
         const ownerWindowId = local?.requestId === nativeLatch.request_id ? local.ownerWindowId : undefined;
         const mapped = mapNativeLatch(nativeLatch, ownerWindowId);
+        const preserved = preservedUnknownLatch(local, mapped);
+        if (preserved) {
+          show(preserved);
+          return;
+        }
         saveLatchForAccount(accountId, mapped);
         show(mapped);
         return;
@@ -248,9 +271,12 @@ export function noteDispatchSettled(
   show(updated);
 }
 
-// Native record wins when present. A read error keeps the local latch. A null store releases
+// Native record wins when present, except a locally recorded `unknown` outcome for the same
+// request. A live native reservation must not turn that latch back into `in_flight`: the next
+// empty read would then drop it. A read error keeps the local latch. A null store releases
 // `in_flight` only when this window already saw that native record, the dispatch result was
 // recorded, or the owner window is gone. `unknown` and `abandoned` stay until the operator clears them.
+// Operator clear still asks native first, so a live dispatch lease is refused.
 export async function refreshLatchFromNative(
   accountId: () => string,
   readNative: ((accountId: string) => Promise<OrderLatchWire | null>) | undefined,
@@ -277,6 +303,11 @@ export async function refreshLatchFromNative(
   if (nativeLatch) {
     const ownerWindowId = current?.requestId === nativeLatch.request_id ? current.ownerWindowId : undefined;
     const mapped = mapNativeLatch(nativeLatch, ownerWindowId);
+    const preserved = preservedUnknownLatch(current, mapped);
+    if (preserved) {
+      show(preserved);
+      return;
+    }
     if (!current || !sameLatch(current, mapped)) {
       saveLatchForAccount(id, mapped);
       publishLatch(id, true);
