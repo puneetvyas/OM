@@ -1,8 +1,11 @@
 //! One full reconciliation cycle: at start, on reconnect and at a set interval (`INT-4`).
 
+use super::accepted::AcceptedDifferences;
 use super::eod::flag_if_prior_day_unverified;
 use super::merge::{KnownOrders, Merge, MergeFindings};
-use super::positions::{comparison_window_start, detect_position_mismatches, PositionMismatch};
+use super::positions::{
+    comparison_window_start, detect_position_mismatches, position_instrument_key, PositionMismatch,
+};
 use super::report::{FillShortfallSummary, ReconciliationReport};
 use crate::market_data::MarketHub;
 use chrono::{DateTime, Duration, Utc};
@@ -18,7 +21,7 @@ use om_risk::{
     FlattenSession, HaltController, HaltReason, PositionSnapshotScope, ReplaceReconciliation,
 };
 use om_storage::Ledger;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -32,11 +35,9 @@ pub(crate) struct ReconcileContext<'c, 'a> {
     pub(crate) ledger: &'c mut Ledger,
     pub(crate) flatten_sessions: &'c mut Vec<FlattenSession>,
     pub(crate) known_orders: &'c mut KnownOrders,
-    /// Position differences the operator accepted by resuming, by instrument. Entries whose
-    /// difference has changed or gone are removed, and entries expire across IST date rollover.
-    pub(crate) accepted_differences: &'c mut BTreeMap<String, i64>,
-    pub(crate) accepted_differences_date: &'c mut String,
-    pub(crate) accepted_differences_dirty: &'c mut bool,
+    /// Position differences the operator accepted by resuming. Entries whose difference has
+    /// changed or gone are removed, and entries expire across IST date rollover.
+    pub(crate) accepted_differences: &'c mut AcceptedDifferences,
     pub(crate) hub: &'c MarketHub,
     pub(crate) state: &'c dyn ExecutionStateProvider,
     pub(crate) config: &'c OmConfig,
@@ -249,11 +250,10 @@ impl Cycle<'_, '_> {
             if p.quantity == 0 {
                 return false;
             }
-            let key = format!(
-                "{:?}:{}:{:?}",
+            let key = position_instrument_key(
                 p.exchange,
-                p.tradingsymbol.to_ascii_uppercase(),
-                p.product
+                &p.tradingsymbol.to_ascii_uppercase(),
+                p.product,
             );
             let intraday = p.quantity - p.overnight_quantity;
             self.ctx.accepted_differences.get(&key) != Some(&intraday)
@@ -442,13 +442,7 @@ impl Cycle<'_, '_> {
             .with_timezone(&om_broker::ist_offset())
             .date_naive()
             .to_string();
-        if *self.ctx.accepted_differences_date != today_ist {
-            if !self.ctx.accepted_differences.is_empty() {
-                self.ctx.accepted_differences.clear();
-                *self.ctx.accepted_differences_dirty = true;
-            }
-            *self.ctx.accepted_differences_date = today_ist.clone();
-        }
+        self.ctx.accepted_differences.expire_to(&today_ist);
 
         // Without these there is nothing sound to compare.
         if self.report.cold_boot_halted || reading.unsupported_rows > 0 {
@@ -476,31 +470,16 @@ impl Cycle<'_, '_> {
                 detail: detail.join("; "),
             });
         }
-        let before_len = self.ctx.accepted_differences.len();
-        self.ctx.accepted_differences.retain(|name, diff| {
-            latest
-                .iter()
-                .any(|m| m.instrument == *name && m.difference() == *diff)
-        });
-        if self.ctx.accepted_differences.len() != before_len {
-            *self.ctx.accepted_differences_dirty = true;
-        }
-        if *self.ctx.accepted_differences_dirty {
-            match self.ctx.ledger.save_accepted_position_diffs(
-                self.ctx.executor.account_id(),
-                self.ctx.executor.mode(),
-                self.ctx.accepted_differences,
-                &today_ist,
-                "reconciliation_pruned_resolved_diffs",
-                self.ctx.now_utc,
-            ) {
-                Ok(_) => *self.ctx.accepted_differences_dirty = false,
-                Err(e) => {
-                    self.report
-                        .warnings
-                        .push(format!("cannot persist pruned accepted differences: {e}"));
-                }
-            }
+        self.ctx.accepted_differences.retain_open(&latest);
+        if let Err(e) = self.ctx.accepted_differences.persist_if_unsaved(
+            self.ctx.ledger,
+            self.ctx.executor.account_id(),
+            self.ctx.executor.mode(),
+            self.ctx.now_utc,
+        ) {
+            self.report
+                .warnings
+                .push(format!("cannot persist pruned accepted differences: {e}"));
         }
         self.report.position_mismatches = confirmed;
         Ok(())

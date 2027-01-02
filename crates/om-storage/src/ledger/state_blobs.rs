@@ -10,6 +10,13 @@ use rusqlite::{params, OptionalExtension};
 use std::collections::BTreeMap;
 use uuid::Uuid;
 
+/// Differences loaded for one IST date, plus whether that save marked a clean exit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedAcceptedDiffs {
+    pub diffs: BTreeMap<String, i64>,
+    pub clean_exit: bool,
+}
+
 impl Ledger {
     /// First decision, including a warning or refusal. A later modify must never redefine
     /// the original placement associated with a request ID.
@@ -320,6 +327,8 @@ impl Ledger {
     /// Persists operator-accepted intraday position differences scoped to `ist_date` (Migration 005).
     ///
     /// Replaces the account+mode's accepted set atomically in one transaction with an audit entry.
+    /// `clean_exit` is stored in its own column, not as an instrument in `diffs`.
+    #[allow(clippy::too_many_arguments)]
     pub fn save_accepted_position_diffs(
         &mut self,
         account_id: &str,
@@ -328,6 +337,7 @@ impl Ledger {
         ist_date: &str,
         note: &str,
         now_utc: DateTime<Utc>,
+        clean_exit: bool,
     ) -> Result<WriteOutcome, StorageError> {
         let (_, outcome) = self.audited_write("ACCEPTED_DIFFS_SAVED", now_utc, |session| {
             write_accepted_diffs_tx(
@@ -338,16 +348,19 @@ impl Ledger {
                 ist_date,
                 note,
                 now_utc,
+                clean_exit,
             )?;
-            let payload = serde_json::json!({
+            let mut payload = serde_json::json!({
                 "account_id": account_id,
                 "mode": mode.as_db_str(),
                 "ist_date": ist_date,
                 "accepted_diffs": diffs,
                 "note": note,
-            })
-            .to_string();
-            Ok(AuditedBody::seal((), payload))
+            });
+            if clean_exit {
+                payload["clean_exit"] = serde_json::Value::Bool(true);
+            }
+            Ok(AuditedBody::seal((), payload.to_string()))
         })?;
         Ok(outcome)
     }
@@ -380,6 +393,7 @@ impl Ledger {
                 ist_date,
                 operator_note,
                 now_utc,
+                false,
             )?;
             let payload = serde_json::json!({
                 "account_id": account_id,
@@ -402,22 +416,30 @@ impl Ledger {
         account_id: &str,
         mode: TradingMode,
         today_ist_date: &str,
-    ) -> Result<BTreeMap<String, i64>, StorageError> {
+    ) -> Result<LoadedAcceptedDiffs, StorageError> {
         let mut stmt = self.conn.prepare(
-            "SELECT instrument, accepted_diff
+            "SELECT instrument, accepted_diff, clean_exit
              FROM accepted_position_diffs
              WHERE account_id = ?1 AND mode = ?2 AND ist_date = ?3
              ORDER BY instrument ASC",
         )?;
         let rows = stmt.query_map(params![account_id, mode.as_db_str(), today_ist_date], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })?;
-        let mut out = BTreeMap::new();
+        let mut diffs = BTreeMap::new();
+        let mut clean_exit = false;
         for row in rows {
-            let (inst, diff) = row?;
-            out.insert(inst, diff);
+            let (inst, diff, flag) = row?;
+            if flag != 0 {
+                clean_exit = true;
+            }
+            diffs.insert(inst, diff);
         }
-        Ok(out)
+        Ok(LoadedAcceptedDiffs { diffs, clean_exit })
     }
 
     /// Persists durable trading lock state (`SEC-2`, Migration 005) atomically with an audit row
@@ -536,6 +558,7 @@ impl Ledger {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_accepted_diffs_tx(
     tx: &rusqlite::Transaction<'_>,
     account_id: &str,
@@ -544,6 +567,7 @@ fn write_accepted_diffs_tx(
     ist_date: &str,
     note: &str,
     now_utc: DateTime<Utc>,
+    clean_exit: bool,
 ) -> Result<(), StorageError> {
     tx.execute(
         "DELETE FROM accepted_position_diffs WHERE account_id = ?1 AND mode = ?2",
@@ -552,8 +576,8 @@ fn write_accepted_diffs_tx(
     for (instrument, diff) in diffs {
         tx.execute(
             "INSERT INTO accepted_position_diffs
-             (account_id, mode, instrument, accepted_diff, ist_date, note, accepted_utc)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             (account_id, mode, instrument, accepted_diff, ist_date, note, accepted_utc, clean_exit)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 account_id,
                 mode.as_db_str(),
@@ -562,6 +586,7 @@ fn write_accepted_diffs_tx(
                 ist_date,
                 note,
                 now_utc.to_rfc3339(),
+                i32::from(clean_exit),
             ],
         )?;
     }

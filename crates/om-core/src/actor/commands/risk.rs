@@ -33,7 +33,7 @@ impl AccountRuntime<'_> {
             "pending_next_day_risk_update": self.config_mgr.pending_next_day(),
             "queue_stats": self.executor.queue_stats(now.mono),
             "held_unknown_symbols": self.held_unknown_symbols,
-            "accepted_differences": self.accepted_differences,
+            "accepted_differences": self.accepted_differences.as_map(),
             "consecutive_rejects": self.reject_tracker.count(),
             "active_flatten_sessions": self.flatten_sessions,
             "flatten_error": self.flatten_error,
@@ -179,9 +179,7 @@ impl AccountRuntime<'_> {
             now.utc,
         )
         .map_err(|e| stop_error("RESUME_FAILED", &e))?;
-        self.accepted_differences = next_diffs;
-        self.accepted_differences_date = today_ist;
-        self.accepted_differences_dirty = false;
+        self.accepted_differences.replace(next_diffs, today_ist);
         self.trading_lock.touch(now.mono);
         Ok(json!({
             "account_id": self.cfg.account_id,

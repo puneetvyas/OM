@@ -203,6 +203,26 @@ CREATE TABLE IF NOT EXISTS trading_lock_state (
 );
 "#;
 
+/// The clean-exit mark used to be a false instrument named `__SESSION_CLEAN__` in the same table.
+/// Migration 006 stores that mark in `clean_exit` and removes the false instrument.
+const MIGRATION_006_CLEAN_EXIT_COLUMN: &str = r#"
+ALTER TABLE accepted_position_diffs
+    ADD COLUMN clean_exit INTEGER NOT NULL DEFAULT 0 CHECK (clean_exit IN (0, 1));
+
+UPDATE accepted_position_diffs
+SET clean_exit = 1
+WHERE EXISTS (
+    SELECT 1 FROM accepted_position_diffs AS sentinel
+    WHERE sentinel.account_id = accepted_position_diffs.account_id
+      AND sentinel.mode = accepted_position_diffs.mode
+      AND sentinel.ist_date = accepted_position_diffs.ist_date
+      AND sentinel.instrument = '__SESSION_CLEAN__'
+      AND sentinel.accepted_diff = 1
+);
+
+DELETE FROM accepted_position_diffs WHERE instrument = '__SESSION_CLEAN__';
+"#;
+
 pub fn configure_connection(conn: &Connection) -> rusqlite::Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "FULL")?;
@@ -305,5 +325,94 @@ pub fn run_migrations(conn: &mut Connection) -> rusqlite::Result<()> {
         tx.commit()?;
     }
 
+    // Migration 006: clean-exit mark moves out of the instrument map into its own column.
+    {
+        let tx = conn.transaction()?;
+        let v6_applied: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM schema_migrations WHERE version = 6",
+            [],
+            |r| r.get(0),
+        )?;
+        if v6_applied == 0 {
+            tx.execute_batch(MIGRATION_006_CLEAN_EXIT_COLUMN)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, applied_utc) VALUES (6, ?1)",
+                [chrono::Utc::now().to_rfc3339()],
+            )?;
+        }
+        tx.commit()?;
+    }
+
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clean_exit_column_replaces_the_false_instrument() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE accepted_position_diffs (
+                account_id TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                instrument TEXT NOT NULL,
+                accepted_diff INTEGER NOT NULL,
+                ist_date TEXT NOT NULL,
+                note TEXT NOT NULL,
+                accepted_utc TEXT NOT NULL,
+                PRIMARY KEY (account_id, mode, instrument)
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO accepted_position_diffs
+             (account_id, mode, instrument, accepted_diff, ist_date, note, accepted_utc)
+             VALUES ('A', 'paper', 'NSE:INFY:MIS', 5, '2027-01-02', 'clean', 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO accepted_position_diffs
+             (account_id, mode, instrument, accepted_diff, ist_date, note, accepted_utc)
+             VALUES ('A', 'paper', '__SESSION_CLEAN__', 1, '2027-01-02', 'clean', 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO accepted_position_diffs
+             (account_id, mode, instrument, accepted_diff, ist_date, note, accepted_utc)
+             VALUES ('B', 'paper', 'NSE:TCS:MIS', 2, '2027-01-02', 'open', 't')",
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(MIGRATION_006_CLEAN_EXIT_COLUMN).unwrap();
+
+        let infy: (i64, i64) = conn
+            .query_row(
+                "SELECT accepted_diff, clean_exit FROM accepted_position_diffs
+                 WHERE account_id = 'A' AND instrument = 'NSE:INFY:MIS'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(infy, (5, 1));
+        let sentinel: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM accepted_position_diffs WHERE instrument = '__SESSION_CLEAN__'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(sentinel, 0);
+        let tcs_clean: i64 = conn
+            .query_row(
+                "SELECT clean_exit FROM accepted_position_diffs WHERE instrument = 'NSE:TCS:MIS'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(tcs_clean, 0);
+    }
 }

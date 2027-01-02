@@ -3,6 +3,7 @@ mod fills;
 mod instruments;
 mod orders;
 pub use orders::RecentSubmission;
+pub use state_blobs::LoadedAcceptedDiffs;
 mod state_blobs;
 #[cfg(test)]
 mod tests;

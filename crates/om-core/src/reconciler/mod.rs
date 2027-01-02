@@ -10,12 +10,14 @@
 //! Live updates between reconciliations go through the same `merge` code, so an order ends in the
 //! same state whether its fill arrived by WebSocket, from the Paper Engine or in a later read.
 
+mod accepted;
 mod cycle;
 mod eod;
 mod merge;
 mod positions;
 mod report;
 
+pub(crate) use accepted::AcceptedDifferences;
 pub(crate) use cycle::{
     position_scope, reconcile, ReconcileContext, ReconcileError, ReconciledState,
 };

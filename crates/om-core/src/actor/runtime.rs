@@ -11,8 +11,8 @@ use crate::clock::Now;
 use crate::history_sink::OffPathHistorySink;
 use crate::market_data::MarketHub;
 use crate::reconciler::{
-    reconcile, KnownOrders, Merge, MergeFindings, ReconcileContext, ReconcileError,
-    ReconciliationReport,
+    reconcile, AcceptedDifferences, KnownOrders, Merge, MergeFindings, ReconcileContext,
+    ReconcileError, ReconciliationReport,
 };
 use om_broker::{BrokerAdapter, BrokerError, BrokerExecutionUpdate, SubscriptionPriority};
 use om_domain::Exchange;
@@ -22,7 +22,6 @@ use om_risk::{
     HaltController, HaltReason, HaltReport, RiskConfigManager, SubmissionReceipt,
 };
 use om_storage::{Ledger, StorageError};
-use std::collections::BTreeMap;
 use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -53,12 +52,8 @@ pub(super) struct AccountRuntime<'a> {
     pub(super) known_orders: KnownOrders,
     pub(super) reject_tracker: ConsecutiveRejectTracker,
     pub(super) held_unknown_symbols: Vec<(Exchange, String)>,
-    /// Position differences the operator accepted by resuming, by instrument.
-    pub(super) accepted_differences: BTreeMap<String, i64>,
-    /// IST date (`YYYY-MM-DD`) to which `accepted_differences` apply.
-    pub(super) accepted_differences_date: String,
-    /// True when a prune/rollover DB write failed and must be retried on the next cycle.
-    pub(super) accepted_differences_dirty: bool,
+    /// Position differences the operator accepted by resuming, and whether they still need saving.
+    pub(super) accepted_differences: AcceptedDifferences,
     pub(super) trading_lock: TradingLockState,
     /// True when persisting an idle-lock transition failed and must be retried.
     pub(super) trading_lock_dirty: bool,
@@ -71,11 +66,6 @@ pub(super) struct AccountRuntime<'a> {
     position_reads: FollowUp,
     pub(super) flatten_steps: FollowUp,
 }
-
-/// Reserved sentinel key persisted alongside `accepted_position_diffs` ONLY on a clean shutdown
-/// with zero pending prune failures. Removed immediately while a session is active so an
-/// unclean exit or failed prune fails closed on next startup.
-const ACCEPTED_DIFFS_CLEAN_SENTINEL: &str = "__SESSION_CLEAN__";
 
 const MAX_RECENT_WARNINGS: usize = 20;
 
@@ -513,8 +503,6 @@ impl AccountRuntime<'_> {
                 flatten_sessions: &mut self.flatten_sessions,
                 known_orders: &mut self.known_orders,
                 accepted_differences: &mut self.accepted_differences,
-                accepted_differences_date: &mut self.accepted_differences_date,
-                accepted_differences_dirty: &mut self.accepted_differences_dirty,
                 hub: &self.hub,
                 state: &snapshot,
                 config: self.config_mgr.active(),
@@ -570,25 +558,15 @@ pub(super) fn run_account_thread(
 }
 
 impl AccountRuntime<'_> {
-    /// Seals `accepted_position_diffs` with the clean-shutdown sentinel on graceful exit ONLY when
-    /// no prune/rollover DB write failed during this session.
+    /// Marks a clean exit only when today's accepted differences are saved and non-empty.
     fn persist_clean_shutdown_state(&mut self) {
-        if self.accepted_differences_dirty || self.accepted_differences.is_empty() {
-            return;
-        }
         let now = self.now();
         let today_ist = self.today_ist_date(now);
-        if self.accepted_differences_date != today_ist {
-            return;
-        }
-        let mut with_sentinel = self.accepted_differences.clone();
-        with_sentinel.insert(ACCEPTED_DIFFS_CLEAN_SENTINEL.to_string(), 1);
-        let _ = self.ledger.save_accepted_position_diffs(
+        self.accepted_differences.save_clean_exit(
+            &mut self.ledger,
             &self.cfg.account_id,
             self.cfg.mode,
-            &with_sentinel,
             &today_ist,
-            "clean_shutdown_accepted_diffs",
             now.utc,
         );
     }
@@ -623,31 +601,16 @@ fn build_runtime<'a>(
         .with_timezone(&om_broker::ist_offset())
         .date_naive()
         .to_string();
-    // Only trust persisted accepted differences if the prior session recorded a clean shutdown
-    // sentinel for today's IST date. Immediately strip the sentinel in DB while this
-    // session is live so any failed prune or crash fails closed on the next restart.
-    let mut loaded_diffs = ledger
-        .load_accepted_position_diffs(&cfg.account_id, cfg.mode, &today_ist)
-        .map_err(|e| format!("cannot load accepted position differences: {e}"))?;
-    let clean_prior = loaded_diffs.remove(ACCEPTED_DIFFS_CLEAN_SENTINEL) == Some(1);
-    let accepted_differences = if clean_prior {
-        // Require the sentinel-clear transaction to succeed before trusting loaded acceptances
-        // if the sentinel cannot be cleared, fail startup closed rather than
-        // leaving an obsolete clean sentinel in SQLite!
-        ledger
-            .save_accepted_position_diffs(
-                &cfg.account_id,
-                cfg.mode,
-                &loaded_diffs,
-                &today_ist,
-                "session_active_clear_clean_sentinel",
-                now.utc,
-            )
-            .map_err(|e| format!("cannot clear clean-shutdown accepted-diff sentinel: {e}"))?;
-        loaded_diffs
-    } else {
-        BTreeMap::new()
-    };
+    // Only trust persisted accepted differences if the prior session recorded a clean exit for
+    // today's IST date. Clear that mark before trusting them, so a crash or a failed prune
+    // fails closed on the next restart.
+    let accepted_differences = AcceptedDifferences::load_for_today(
+        &mut ledger,
+        &cfg.account_id,
+        cfg.mode,
+        &today_ist,
+        now.utc,
+    )?;
     let reconcile_interval = Duration::from_secs(cfg.periodic_reconcile_secs.max(1));
     let trading_lock = match ledger
         .load_trading_lock_state(&cfg.account_id, cfg.mode)
@@ -719,8 +682,6 @@ fn build_runtime<'a>(
         reject_tracker: ConsecutiveRejectTracker::default(),
         held_unknown_symbols: Vec::new(),
         accepted_differences,
-        accepted_differences_date: today_ist,
-        accepted_differences_dirty: false,
         trading_lock,
         trading_lock_dirty: false,
         last_reconciliation: ReconciliationReport::default(),
