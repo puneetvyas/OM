@@ -93,6 +93,7 @@ function publishLatch(accountId: string, latched: boolean): void {
   void emit("om://unknown-latch", { accountId, latched });
 }
 
+// Atomic fail-closed reservation: refuses if storage fails OR another request already holds it.
 export function tryAcquireLatch(
   accountId: string,
   windowId: string,
@@ -146,6 +147,7 @@ export function updateLatchStatus(
   publishLatch(accountId, true);
 }
 
+// Unconditionally persists an exit-7 unknown-outcome latch even if localStorage was overwritten.
 export function forceUnknownLatch(
   accountId: string,
   windowId: string,
@@ -159,6 +161,8 @@ export function forceUnknownLatch(
   publishLatch(accountId, true);
 }
 
+// Replaces a rejected optimistic local latch with the authoritative native holder,
+// never erasing an unrelated request's latch.
 export async function reconcileRejectedLatch(
   accountId: string,
   rejectedRequestId: string,
@@ -190,6 +194,9 @@ export async function reconcileRejectedLatch(
   }
 }
 
+// Clears the matching local latch when native confirms `cleared` or `not_found`.
+// `not_found` is success: a definite finish already removed the reservation.
+// Refuses `owned_by_other`, a live dispatch, and read/write errors.
 export async function clearLatch(
   accountId: string,
   expectedRequestId: string | undefined,
@@ -225,6 +232,8 @@ export async function clearLatch(
   return { ok: true };
 }
 
+// Records the daemon's definite result before cleanup. A later empty native read can then
+// release this latch even while this window is still open.
 export function noteDispatchSettled(
   accountId: string,
   requestId: string,
@@ -239,6 +248,9 @@ export function noteDispatchSettled(
   show(updated);
 }
 
+// Native record wins when present. A read error keeps the local latch. A null store releases
+// `in_flight` only when this window already saw that native record, the dispatch result was
+// recorded, or the owner window is gone. `unknown` and `abandoned` stay until the operator clears them.
 export async function refreshLatchFromNative(
   accountId: () => string,
   readNative: ((accountId: string) => Promise<OrderLatchWire | null>) | undefined,
@@ -246,6 +258,7 @@ export async function refreshLatchFromNative(
 ): Promise<void> {
   const id = accountId();
   if (!id || !readNative) return;
+  // A read that started against an older latch must not clobber a reservation written while it was in flight.
   const observed = loadLatchForAccount(id);
   let nativeLatch: OrderLatchWire | null;
   try {
@@ -291,6 +304,8 @@ export type ConfirmResult =
       success: string | null;
       clearPreview: boolean;
       rotateRequestId: boolean;
+      /** The caller shows this outcome, then reads the native reservation. */
+      readNative: boolean;
     };
 
 export interface ConfirmDispatch {
@@ -309,7 +324,6 @@ export interface ConfirmDispatch {
   reconcileRejected(requestId: string): Promise<void>;
   noteSettled(requestId: string, outcome: "accepted" | "refused"): void;
   clear(requestId: string): Promise<{ ok: boolean; error?: string }>;
-  refreshNative(): Promise<void>;
   refreshHeader(): void;
 }
 
@@ -321,12 +335,14 @@ export async function confirmPreviewedOrder(dispatch: ConfirmDispatch): Promise<
     clearPreview = false,
     rotateRequestId = false,
     success: string | null = null,
+    readNative = false,
   ): ConfirmResult => ({
     state: "settled",
     error: { text, isUnknown },
     success,
     clearPreview,
     rotateRequestId,
+    readNative,
   });
 
   try {
@@ -338,6 +354,7 @@ export async function confirmPreviewedOrder(dispatch: ConfirmDispatch): Promise<
       true,
     );
   }
+  // The click's ticket may have unmounted, or the linked symbol may have changed without a draft edit.
   if (!dispatch.isMounted()) return { state: "unmounted" };
   const params = dispatch.previewedParams();
   if (!params || dispatch.previewedKey() == null || dispatch.previewedKey() !== dispatch.draftKey()) {
@@ -352,6 +369,7 @@ export async function confirmPreviewedOrder(dispatch: ConfirmDispatch): Promise<
   }
   const reqId = params.request_id || dispatch.fallbackRequestId;
   const summary = `${params.side} ${params.quantity} ${params.exchange}:${params.tradingsymbol}`;
+  // Atomically acquire durable per-account reservation BEFORE dispatch; refuse send if acquisition fails.
   const acquired = dispatch.tryAcquire({
     requestId: reqId,
     summary,
@@ -364,6 +382,7 @@ export async function confirmPreviewedOrder(dispatch: ConfirmDispatch): Promise<
   if (!resp.ok) {
     const isUnknown = resp.exit_code === EXIT_CODES.UNKNOWN_ORDER;
     if (isUnknown) {
+      // ALWAYS latch exit-7 outcomes even if another window overwrote or cleared localStorage.
       dispatch.forceUnknown({
         requestId: reqId,
         summary,
@@ -371,17 +390,20 @@ export async function confirmPreviewedOrder(dispatch: ConfirmDispatch): Promise<
         status: "unknown",
       });
     } else if (resp.error?.code === "ORDER_DISPATCH_IN_FLIGHT" || resp.error?.code === "ORDER_LATCH_STORE_ERROR") {
+      // Replace rejected optimistic latch with authoritative native holder without touching unrelated locks.
       await dispatch.reconcileRejected(reqId);
     } else {
       dispatch.noteSettled(reqId, "refused");
       const cleared = await dispatch.clear(reqId);
       const outcome = `[exit ${resp.exit_code}] ${resp.error?.message || "Order refused"}`;
-      if (!cleared.ok) await dispatch.refreshNative();
+      // Definite refusal (2/3/4/5): rotate request_id so retries start a fresh intent.
       return blocked(
         cleared.ok ? outcome : `${outcome} — ${cleared.error || "Failed to clear native order latch"}`,
         !cleared.ok,
         true,
         cleared.ok && resp.exit_code !== EXIT_CODES.INFRA_ERROR,
+        null,
+        !cleared.ok,
       );
     }
     return blocked(
@@ -392,9 +414,10 @@ export async function confirmPreviewedOrder(dispatch: ConfirmDispatch): Promise<
       true,
     );
   }
+  // The daemon already accepted the order. Report that and drop the used preview even if
+  // cleanup fails; a remaining reservation keeps the ticket blocked until a native read agrees.
   dispatch.noteSettled(reqId, "accepted");
   const cleared = await dispatch.clear(reqId);
-  if (!cleared.ok) await dispatch.refreshNative();
   dispatch.refreshHeader();
   return {
     state: "settled",
@@ -402,5 +425,6 @@ export async function confirmPreviewedOrder(dispatch: ConfirmDispatch): Promise<
     success: `Order submitted (${dispatch.mode}): ${summary} (req=${reqId})`,
     clearPreview: true,
     rotateRequestId: true,
+    readNative: !cleared.ok,
   };
 }

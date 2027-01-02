@@ -280,37 +280,46 @@ export function OrderTicketPanel({ linkGroup }: { linkGroup: LinkGroup }) {
     };
     // Lock the ticket before registration resolves. A later edit must not ride the click's preview.
     setConfirmInFlight(true);
-    const result = await confirmPreviewedOrder({
-      isMounted: () => ticketMountedRef.current,
-      linkedAtClick,
-      linkedNow: () => linkedScopeRef.current,
-      draftKey: () => draftKeyRef.current,
-      previewedKey: () => previewedKeyRef.current,
-      previewedParams: () => previewedParamsRef.current,
-      fallbackRequestId: requestId,
-      mode: ws.mode,
-      awaitWindowRegistration: () => ws.awaitWindowRegistration(),
-      tryAcquire: (entry) => ws.tryAcquireUnknownLatch(entry),
-      place: (params) => ws.client.call({ op: "order_place", ...params, confirm: true }),
-      forceUnknown: (entry) => ws.forceLatchUnknownOrder(entry),
-      reconcileRejected: (id) => ws.reconcileRejectedLatch(id),
-      noteSettled: (id, outcome) => ws.noteDispatchSettled(id, outcome),
-      clear: (id) => ws.clearUnknownLatch(id),
-      refreshNative: () => ws.refreshNativeOrderLatch(),
-      refreshHeader: () => {
-        void ws.refreshHeaderStatus();
-      },
-    });
-    if (result.state === "unmounted") return;
-    if (result.clearPreview) {
-      setPreviewedKey(null);
-      setPreviewedParams(null);
-      setPreviewResult(null);
+    let releaseTicket = true;
+    try {
+      const result = await confirmPreviewedOrder({
+        isMounted: () => ticketMountedRef.current,
+        linkedAtClick,
+        linkedNow: () => linkedScopeRef.current,
+        draftKey: () => draftKeyRef.current,
+        previewedKey: () => previewedKeyRef.current,
+        previewedParams: () => previewedParamsRef.current,
+        fallbackRequestId: requestId,
+        mode: ws.mode,
+        awaitWindowRegistration: () => ws.awaitWindowRegistration(),
+        tryAcquire: (entry) => ws.tryAcquireUnknownLatch(entry),
+        place: (params) => ws.client.call({ op: "order_place", ...params, confirm: true }),
+        forceUnknown: (entry) => ws.forceLatchUnknownOrder(entry),
+        reconcileRejected: (id) => ws.reconcileRejectedLatch(id),
+        noteSettled: (id, outcome) => ws.noteDispatchSettled(id, outcome),
+        clear: (id) => ws.clearUnknownLatch(id),
+        refreshHeader: () => {
+          void ws.refreshHeaderStatus();
+        },
+      });
+      if (result.state === "unmounted") {
+        releaseTicket = false;
+        return;
+      }
+      if (result.clearPreview) {
+        setPreviewedKey(null);
+        setPreviewedParams(null);
+        setPreviewResult(null);
+      }
+      if (result.success) setSuccessMsg(result.success);
+      if (result.error) setErrorMsg(result.error);
+      if (result.rotateRequestId) setRequestId(crypto.randomUUID());
+      if (result.readNative) await ws.refreshNativeOrderLatch();
+    } catch {
+      // A thrown step returns no outcome. The finally below still releases the ticket.
+    } finally {
+      if (releaseTicket && ticketMountedRef.current) setConfirmInFlight(false);
     }
-    if (result.success) setSuccessMsg(result.success);
-    if (result.error) setErrorMsg(result.error);
-    if (result.rotateRequestId) setRequestId(crypto.randomUUID());
-    setConfirmInFlight(false);
   };
 
   const startNewOrderAfterLatch = async () => {

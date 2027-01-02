@@ -229,3 +229,41 @@ Recovered from `.om/dev-loop/rounds`. Each row is the finding as it was filed. A
 | 1D sign-off r1 Codex | `X1-3` | P1 | The README-linked blueprint still calls Phase 1D untagged and presents 1E ahead of 1F. Its roadmap navigation and phase cards repeat the old sequence, so readers see conflicting release plans. |
 
 6 findings recovered. Rounds with an empty finding list are the rounds that approved, or that filed nothing new.
+
+## 6. Maintainability re-review (Claude, senior reviewer)
+
+- **Date:** 2027-01-02
+- **Scope:** the fixes for `M1-1` to `M1-4`, commits `efec7ab..20192a5` on the local branch `maintainability-m1`. The branch was not on GitHub and had no pull request when it was reviewed.
+- **Verdict:** not approved. `M1-2` and `M1-4` are closed. `M1-1` and `M1-3` are mostly done, but two blocking findings remain, both from moving the confirm sequence. Both are small.
+
+### Checks run on `20192a5`
+
+- Root workspace: `cargo fmt`, `cargo clippy -D warnings`, `cargo doc -D warnings`, the blueprint, traceability and link checks pass. `cargo test`: 234 passed, 9 ignored tests not run.
+- Desktop: `tsc --noEmit`, `cargo fmt` and `cargo clippy -D warnings` pass. `vitest`: 64 passed. `cargo test`: 11 passed.
+
+### Earlier findings
+
+| ID | Result | Evidence |
+| --- | --- | --- |
+| **M1-1** | Partly closed, see `M2-1` | The provider file went from 1,237 to 450 lines and `lib.rs` is now 237 lines. Comparing the Rust lines before and after the moves shows only module headers, imports and reformatted signatures. The confirm sequence is in `services/orderDispatch.ts` without React. Its behaviour changed in two places. |
+| **M1-2** | Closed | Both new tests fail on `e76f714` and pass on `20192a5`. |
+| **M1-3** | Partly closed, see `M2-2` | No finding numbers remain in `crates/` or `desktop/` source. Apart from comments, commit `3c4c69e` changed only test names and labels. Earlier findings are recorded in section 5 and in `phase-1f-review.md`. |
+| **M1-4** | Closed | The test passes under the default macOS `$TMPDIR`. The desktop checks are in `DEVELOPMENT.md` section 2. |
+
+### Blocking
+
+| ID | Where | Finding | Required fix | Status |
+| --- | --- | --- | --- | --- |
+| **M2-1** | `desktop/src/components/panels/OrderTicketPanel.tsx` (`runConfirm`), `desktop/src/services/orderDispatch.ts` (`confirmPreviewedOrder`) | **The move changed behaviour in the order path. Both changes were reproduced by running one temporary test on `e76f714` and on `20192a5`.** (a) The old code released the ticket in a `finally` block. The new code has none, so if any step throws, the ticket stays on "CONFIRM IN FLIGHT" until it is reopened. The current native client turns call errors into replies, so this is a lost safeguard and not a fault seen in use. (b) When the daemon accepts an order but clearing the reservation fails, the old ticket showed "Order submitted" and dropped the used preview before it read the native reservation again. The new code waits for that read first. While the read is slow or blocked, the operator is not told that the order was accepted. The refused-order path has the same delay. | Put `finally` back around the call. Return the outcome before the native read, or start the read without waiting for it, so the result is shown first. Add a test for each case that fails on `20192a5`. | Open |
+| **M2-2** | `desktop/src/services/orderDispatch.ts` | About 20 comment lines that explained the reservation rules were deleted in the move, not only their finding numbers. Examples: why an exit `7` is always latched even if another window cleared storage; why `not_found` counts as success; why a read that started against an older latch must not overwrite a newer one; when an empty native read may release the latch; why the request ID changes only after a definite refusal. `M1-3` asked for the rule to stay. This is the file where a wrong edit can send an order twice. | Restore each rule beside the code it explains, without finding numbers. `git show 6b18527:desktop/src/state/workspaceStore.tsx` and the ticket at the same commit have the text. | Open |
+
+### Not blocking
+
+| ID | Where | Finding | Suggested fix | Status |
+| --- | --- | --- | --- | --- |
+| **M2-3** | `desktop/src/__tests__/` | `orderDispatch.ts` can now be tested without rendering the application, but no test calls it directly. | Test `confirmPreviewedOrder` and `refreshLatchFromNative` directly, one case per outcome. The `M2-1` tests can start this file. | Open |
+| **M2-4** | `desktop/src/services/orderDispatch.ts:2` | A service imports from `state/` (`ownerWindowIsAlive`), while `state/` imports from `services/`. The two folders now depend on each other. | Move `desktopWindows.ts` to `services/`. It has no React state. | Open |
+| **M2-5** | `desktop/src/state/workspaceStore.tsx`, `orderReservation.ts` | The split hooks return raw setters and timer references, and the provider still holds every effect. `updateUnknownLatch` has no caller outside the provider. | Delete `updateUnknownLatch` and `updateLatchStatus`. Move each effect to its hook when that hook is next changed, with a test. | Open |
+| **M2-6** | `docs/CODE-MAP.md:47`, `docs/IMPLEMENTATION-STATUS.md` | The code map still sends readers to `lib.rs` for owner locks and does not list `reservation.rs`, `windows.rs`, `popout.rs` or `orderDispatch.ts`. The status page says Phase 1E-1 is approved and awaiting sign-off, but pull request 17 is merged and this review is open. | Update both in the fix commit. | Open |
+
+The next review covers only the fixes for `M2-1` and `M2-2`, and any of the other items that are changed with them.

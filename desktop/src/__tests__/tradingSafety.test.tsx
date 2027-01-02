@@ -1823,6 +1823,92 @@ describe("trading safety & emergency controls (STP-1..6, CLI-6, EXIT-7, POS-1)",
     expect(screen.getByRole("button", { name: /Preview \(Dry-Run\)/i })).not.toBeDisabled();
   });
 
+  it("releases the ticket when confirm throws", async () => {
+    const client = makeStubClient({
+      getOrderLatch: async () => null,
+      clearOrderLatch: async () => ({ outcome: "not_found" }),
+      onOrderPlace: (cmd) => {
+        if (cmd.op === "order_place" && !cmd.confirm) return previewResponse();
+        throw new Error("confirm transport failed");
+      },
+    });
+    render(<App clientOverride={client} />);
+    await previewThenConfirm();
+    await waitFor(() => expect(screen.getByText(/CONFIRM IN FLIGHT/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(/CONFIRM IN FLIGHT/i)).not.toBeInTheDocument());
+  });
+
+  function hangingNativeRead() {
+    let reads = 0;
+    const slowRead = makeDeferred<OrderLatchWire | null>();
+    const client = {
+      getOrderLatch: async () => {
+        reads += 1;
+        if (reads === 1) return null;
+        return slowRead.promise;
+      },
+      clearOrderLatch: async () => {
+        throw new Error("latch disk full");
+      },
+    };
+    return { reads: () => reads, slowRead, client };
+  }
+
+  it("shows a submitted order before the native read when latch cleanup fails", async () => {
+    const native = hangingNativeRead();
+    const client = makeStubClient({
+      ...native.client,
+      onOrderPlace: (cmd) => {
+        if (cmd.op === "order_place" && !cmd.confirm) return previewResponse();
+        return {
+          schema_version: IPC_SCHEMA_VERSION,
+          id: "ok-before-read",
+          ok: true,
+          exit_code: EXIT_CODES.OK,
+          data: { preview: false, broker_order_id: "kept-off-screen" },
+        };
+      },
+    });
+    render(<App clientOverride={client} />);
+    try {
+      await waitFor(() => expect(native.reads()).toBe(1));
+      await previewThenConfirm();
+      await waitFor(() => expect(screen.getByText(/Order submitted/i)).toBeInTheDocument());
+      expect(screen.getByText(/latch disk full/i)).toBeInTheDocument();
+      expect(screen.queryByText(/risk_verdict/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/kept-off-screen/i)).not.toBeInTheDocument();
+    } finally {
+      native.slowRead.resolve(null);
+    }
+  });
+
+  it("shows a refusal before the native read when latch cleanup fails", async () => {
+    const native = hangingNativeRead();
+    const client = makeStubClient({
+      ...native.client,
+      onOrderPlace: (cmd) => {
+        if (cmd.op === "order_place" && !cmd.confirm) return previewResponse();
+        return {
+          schema_version: IPC_SCHEMA_VERSION,
+          id: "refused-before-read",
+          ok: false,
+          exit_code: EXIT_CODES.BROKER_REJECTED,
+          error: { code: "BROKER_REJECTED", message: "margin", exit_code: EXIT_CODES.BROKER_REJECTED },
+        };
+      },
+    });
+    render(<App clientOverride={client} />);
+    try {
+      await waitFor(() => expect(native.reads()).toBe(1));
+      await previewThenConfirm();
+      await waitFor(() => expect(screen.getByText(/\[exit 4\] margin/i)).toBeInTheDocument());
+      expect(screen.getByText(/latch disk full/i)).toBeInTheDocument();
+      expect(screen.queryByText(/risk_verdict/i)).not.toBeInTheDocument();
+    } finally {
+      native.slowRead.resolve(null);
+    }
+  });
+
   it("does not clear the ticket when the native reservation belongs to another request", async () => {
     localStorage.setItem(
       LATCH_KEY,
