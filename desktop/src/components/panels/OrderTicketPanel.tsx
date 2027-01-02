@@ -315,8 +315,15 @@ export function OrderTicketPanel({ linkGroup }: { linkGroup: LinkGroup }) {
       if (result.error) setErrorMsg(result.error);
       if (result.rotateRequestId) setRequestId(crypto.randomUUID());
       if (result.readNative) await ws.refreshNativeOrderLatch();
-    } catch {
-      // A thrown step returns no outcome. The finally below still releases the ticket.
+    } catch (err) {
+      // A thrown step has no reply. The order may have reached the daemon, so say so, and finally still releases the ticket.
+      if (ticketMountedRef.current) {
+        const detail = err instanceof Error ? err.message : String(err);
+        setErrorMsg({
+          text: `UNKNOWN ORDER STATE: ${detail} — DO NOT resend. Check Orders.`,
+          isUnknown: true,
+        });
+      }
     } finally {
       if (releaseTicket && ticketMountedRef.current) setConfirmInFlight(false);
     }

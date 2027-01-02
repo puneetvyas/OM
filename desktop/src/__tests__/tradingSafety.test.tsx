@@ -1836,6 +1836,9 @@ describe("trading safety & emergency controls (STP-1..6, CLI-6, EXIT-7, POS-1)",
     await previewThenConfirm();
     await waitFor(() => expect(screen.getByText(/CONFIRM IN FLIGHT/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.queryByText(/CONFIRM IN FLIGHT/i)).not.toBeInTheDocument());
+    expect(
+      screen.getByText("UNKNOWN ORDER STATE: confirm transport failed — DO NOT resend. Check Orders."),
+    ).toBeInTheDocument();
   });
 
   function hangingNativeRead() {
