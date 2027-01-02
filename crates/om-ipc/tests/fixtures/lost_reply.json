@@ -130,6 +130,16 @@
   {
     "command": {
       "account_id": "A",
+      "internal_id": "01890a5d-ac96-774b-bcce-b302099a8057",
+      "mode": "Paper",
+      "op": "order_settle_modify",
+      "sent_version": 3
+    },
+    "may_change_orders": false
+  },
+  {
+    "command": {
+      "account_id": "A",
       "mode": "Paper",
       "op": "positions"
     },
@@ -243,6 +253,7 @@
       "account_id": "A",
       "confirm": false,
       "confirm_warnings": false,
+      "expected_version": null,
       "internal_id": "01890a5d-ac96-774b-bcce-b302099a8057",
       "mode": "Paper",
       "new_market_protection": null,
@@ -351,6 +362,7 @@
       "account_id": "A",
       "confirm": true,
       "confirm_warnings": false,
+      "expected_version": null,
       "internal_id": "01890a5d-ac96-774b-bcce-b302099a8057",
       "mode": "Paper",
       "new_market_protection": null,

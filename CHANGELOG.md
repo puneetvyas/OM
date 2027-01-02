@@ -2,9 +2,37 @@
 
 Milestones are Git tags. Crate versions stay at `0.1.0` until Release 1. Each phase has a [review record](docs/history/README.md).
 
+## Desktop order handling and layout · 2 January 2027
+
+Awaiting operator sign-off. Not tagged. Paper trading only. [Review record](docs/history/2027-01-02-desktop-ui-review.md).
+
+### Added
+- Orders can be modified in the desktop: quantity, limit price and trigger price, preview first. If the outcome is unknown, the order cannot be modified again until the service says the change is settled. That holds across windows, copies of the app and restarts
+- A modify can name the order version that was reviewed (`expected_version`). The service refuses it with `ORDER_CHANGED` if the order has changed since
+- A new service command, `order_settle_modify`, tells a client whether a modify with a lost reply is over. A modify that never arrived is withdrawn, so a late copy is refused
+
+### Fixed
+- A modify is refused if its order fills while it is being checked. If anything else in the account is reported meanwhile, positions and margins are read again before it is judged
+- A Halt waits for at most one margin estimate of a modify, not two
+- A saved draft is checked against the current tick size when it is previewed and confirmed
+- The per-second order cap could be exceeded by one order, as the broker counts it, when a request was slow to leave. A request that times out can still arrive late, which OM cannot see. A slot is now counted from the time the broker call returns, for placements, modifies and cancels, including each cancel of a Halt or Flatten. A sustained burst is slower by about one call's duration each second
+- An order the broker refuses at once is marked `Rejected`. An order that was rate limited or never sent is not
+
+### Changed
+- A limit or trigger price between ticks is refused before the order is saved or sent, in the preview too, for new orders and modifies (`PRICE_NOT_ON_TICK`, exit 2). Before, the preview passed it and the broker rejected it
+- An order that has ended keeps the broker's final status, such as `Cancelled`, instead of the last open one. Orders that ended before this change keep what was saved
+- The desktop names order states in words and shows the reason an order ended
+- The desktop shows every digit of a price. Before, a currency future at 83.1225 was shown as 83.12
+- Desktop tables adapt to the width of their panel, and the order buttons stay in view. The narrowest depth panel has room for seven-digit quantities
+- The browser preview cancels and modifies its sample orders, and refuses what it cannot do, including Flatten
+
+### Known limits
+- OM does not take in a price, trigger, quantity or order type changed at the broker, for example in Kite. This is not new, but it must be solved before live trading ([what can go wrong](docs/RECOVERY-MATRIX.md#known-limit-terms-changed-at-the-broker))
+- A price near 10^28 rupees overflows a calculation and stops the account thread, and Halt with it. This is not new either, and must also be solved before live trading ([what can go wrong](docs/RECOVERY-MATRIX.md#known-limit-a-value-too-large-to-calculate))
+
 ## Maintainability, second round · 2 January 2027
 
-Awaiting operator sign-off. Not tagged. Behaviour is unchanged. [Review record](docs/history/2027-01-02-codex-maintainability-review.md).
+Operator signed off on 2027-01-02. Merged in [pull request 20](https://github.com/puneetvyas/OM/pull/20). Not tagged. Behaviour is unchanged. [Review record](docs/history/2027-01-02-codex-maintainability-review.md).
 
 ### Changed
 - The service builds the Doctor and Positions replies from the same types `tt` reads

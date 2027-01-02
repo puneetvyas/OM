@@ -51,6 +51,10 @@ fn samples() -> Vec<Value> {
         json!({ "op": "history_health" }),
         scoped("order_list", json!({ "open_only": true, "limit": 50 })),
         scoped("order_show", json!({ "internal_id": id })),
+        scoped(
+            "order_settle_modify",
+            json!({ "internal_id": id, "sent_version": 3 }),
+        ),
         scoped("positions", json!({})),
         scoped("holdings", json!({})),
         scoped("funds", json!({})),
@@ -80,7 +84,7 @@ fn samples() -> Vec<Value> {
                 "order_modify",
                 json!({ "internal_id": id, "new_order_type": null, "new_validity": null,
                         "new_quantity": 5, "new_price": null, "new_trigger_price": null,
-                        "new_market_protection": null, "confirm": confirm,
+                        "new_market_protection": null, "expected_version": null, "confirm": confirm,
                         "confirm_warnings": false, "override_note": null }),
             ),
             scoped(

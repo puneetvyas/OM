@@ -99,21 +99,39 @@ pub fn ledger() -> Ledger {
     ledger
 }
 
+type Action = Box<dyn FnOnce() + Send>;
+
 pub struct FaultyBroker {
     pub paper: PaperBrokerAdapter,
     pub fail_positions: AtomicBool,
+    pub fail_margins: AtomicBool,
     pub fail_orders: AtomicBool,
     pub read_delay_ms: AtomicU64,
     pub reads: AtomicU64,
     /// This many order and trade reads still return nothing, as if the broker lagged.
     pub lagging_reads: AtomicU64,
     pub positions: Mutex<Option<Vec<PositionEntry>>>,
+    /// Every placement is refused at once, without a broker order ID.
+    pub reject_places: AtomicBool,
+    /// This many placements still reach the broker 30 ms after OM sends them.
+    pub slow_places: AtomicU64,
     /// Recorded `(instant, client_tag, side)` for every `place_order` call reaching the broker.
     pub place_log: Mutex<Vec<(Instant, String, Side)>>,
     /// Extra unsupported order rows injected into `fetch_orders` for fail-closed tests.
     pub extra_unsupported_orders: Mutex<Vec<om_broker::UnsupportedBrokerRow>>,
     /// Extra orders `fetch_orders` lists, as if the broker still held them.
     pub extra_orders: Mutex<Vec<BrokerOrderSnapshot>>,
+    /// Extra trades `fetch_trades` lists.
+    pub extra_trades: Mutex<Vec<BrokerTradeSnapshot>>,
+    /// Extra trade rows that OM cannot represent.
+    pub extra_unsupported_trades: Mutex<Vec<om_broker::UnsupportedBrokerRow>>,
+    /// Extra position rows that OM cannot represent.
+    pub extra_unsupported_positions: Mutex<Vec<om_broker::UnsupportedBrokerRow>>,
+    /// Happens once, just after the broker has answered the next position read.
+    pub after_position_read: Mutex<Option<Action>>,
+    /// Happens once, while the broker works on the next margin estimate.
+    pub during_margin_estimate: Mutex<Option<Action>>,
+    pub margin_estimates: AtomicU64,
 }
 
 impl FaultyBroker {
@@ -125,11 +143,15 @@ impl FaultyBroker {
     }
 
     fn lags(&self) -> bool {
-        let left = self.lagging_reads.load(Ordering::Relaxed);
-        self.lagging_reads
-            .store(left.saturating_sub(1), Ordering::Relaxed);
-        left > 0
+        take_one(&self.lagging_reads)
     }
+}
+
+/// Uses up one of `left`, if any remain.
+fn take_one(left: &AtomicU64) -> bool {
+    let n = left.load(Ordering::Relaxed);
+    left.store(n.saturating_sub(1), Ordering::Relaxed);
+    n > 0
 }
 
 fn empty<T>() -> FetchBatch<T> {
@@ -151,6 +173,15 @@ impl BrokerAdapter for FaultyBroker {
         self.paper.session_info(now_utc)
     }
     fn place_order(&self, req: &PlaceOrderRequest) -> Result<PlaceOrderAck, BrokerError> {
+        if self.reject_places.load(Ordering::Relaxed) {
+            return Err(BrokerError::Rejected {
+                plain_reason: "Not allowed".into(),
+                raw_reason: "simulated".into(),
+            });
+        }
+        if take_one(&self.slow_places) {
+            std::thread::sleep(Duration::from_millis(30));
+        }
         self.place_log.lock().unwrap().push((
             Instant::now(),
             req.client_tag.as_str().to_string(),
@@ -169,10 +200,11 @@ impl BrokerAdapter for FaultyBroker {
         if self.fail_orders.load(Ordering::Relaxed) {
             return Err(down());
         }
-        if self.lags() {
-            return Ok(empty());
-        }
-        let mut batch = self.paper.fetch_orders()?;
+        let mut batch = if self.lags() {
+            empty()
+        } else {
+            self.paper.fetch_orders()?
+        };
         batch
             .items
             .extend(self.extra_orders.lock().unwrap().clone());
@@ -186,7 +218,14 @@ impl BrokerAdapter for FaultyBroker {
         if self.lags() {
             return Ok(empty());
         }
-        self.paper.fetch_trades()
+        let mut batch = self.paper.fetch_trades()?;
+        batch
+            .items
+            .extend(self.extra_trades.lock().unwrap().clone());
+        batch
+            .unsupported
+            .extend(self.extra_unsupported_trades.lock().unwrap().clone());
+        Ok(batch)
     }
     fn fetch_positions(&self, now_utc: DateTime<Utc>) -> Result<PositionsFetchResult, BrokerError> {
         self.before_read();
@@ -197,6 +236,11 @@ impl BrokerAdapter for FaultyBroker {
         if let Some(net) = self.positions.lock().unwrap().clone() {
             read.positions.net = net;
         }
+        read.unsupported
+            .extend(self.extra_unsupported_positions.lock().unwrap().clone());
+        if let Some(action) = self.after_position_read.lock().unwrap().take() {
+            action();
+        }
         Ok(read)
     }
     fn fetch_holdings(&self) -> Result<FetchBatch<HoldingSnapshot>, BrokerError> {
@@ -205,12 +249,19 @@ impl BrokerAdapter for FaultyBroker {
     }
     fn fetch_margins(&self, now_utc: DateTime<Utc>) -> Result<MarginsSnapshot, BrokerError> {
         self.before_read();
+        if self.fail_margins.load(Ordering::Relaxed) {
+            return Err(down());
+        }
         self.paper.fetch_margins(now_utc)
     }
     fn drain_execution_updates(&self) -> Vec<BrokerExecutionUpdate> {
         self.paper.drain_execution_updates()
     }
     fn estimate_margin(&self, query: &MarginQuery<'_>) -> Option<Money> {
+        self.margin_estimates.fetch_add(1, Ordering::Relaxed);
+        if let Some(action) = self.during_margin_estimate.lock().unwrap().take() {
+            action();
+        }
         self.paper.estimate_margin(query)
     }
 }
@@ -279,14 +330,23 @@ impl Rig {
         let broker = Arc::new(FaultyBroker {
             paper,
             fail_positions: AtomicBool::new(false),
+            fail_margins: AtomicBool::new(false),
             fail_orders: AtomicBool::new(false),
             read_delay_ms: AtomicU64::new(0),
             reads: AtomicU64::new(0),
             lagging_reads: AtomicU64::new(0),
             positions: Mutex::new(None),
+            reject_places: AtomicBool::new(false),
+            slow_places: AtomicU64::new(0),
             place_log: Mutex::new(Vec::new()),
             extra_unsupported_orders: Mutex::new(Vec::new()),
             extra_orders: Mutex::new(Vec::new()),
+            extra_trades: Mutex::new(Vec::new()),
+            extra_unsupported_trades: Mutex::new(Vec::new()),
+            extra_unsupported_positions: Mutex::new(Vec::new()),
+            after_position_read: Mutex::new(None),
+            during_margin_estimate: Mutex::new(None),
+            margin_estimates: AtomicU64::new(0),
         });
         let engine = Arc::clone(&broker);
         hub.register_tick_observer(Arc::new(move |t| {
@@ -324,6 +384,16 @@ impl Rig {
     pub fn quote(&self, last_price: &str) {
         self.hub
             .ingest_tick(tick(INFY, last_price, Utc::now()), Instant::now());
+    }
+
+    /// Runs `action` once, just after the broker has answered the next position read.
+    pub fn after_position_read(&self, action: impl FnOnce() + Send + 'static) {
+        *self.broker.after_position_read.lock().unwrap() = Some(Box::new(action));
+    }
+
+    /// Runs `action` once, while the broker works on the next margin estimate.
+    pub fn during_margin_estimate(&self, action: impl FnOnce() + Send + 'static) {
+        *self.broker.during_margin_estimate.lock().unwrap() = Some(Box::new(action));
     }
 
     pub async fn send(&self, command: IpcCommand) -> IpcResponse {

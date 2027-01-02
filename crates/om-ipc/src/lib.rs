@@ -170,6 +170,10 @@ pub struct ModifyOrderParams {
     pub new_price: Option<Price>,
     pub new_trigger_price: Option<Price>,
     pub new_market_protection: Option<MarketProtection>,
+    /// The order version the operator reviewed. If the order has changed since, the modify is
+    /// refused. `None` applies the change to whatever the order is now.
+    #[serde(default)]
+    pub expected_version: Option<u64>,
     pub confirm: bool,
     pub confirm_warnings: bool,
     pub override_note: Option<String>,
@@ -267,6 +271,15 @@ pub enum IpcCommand {
         final_filled_qty: u64,
         confirm: bool,
         note: String,
+    },
+    /// Asks whether a modify whose reply was lost is over (`ADR-30`). If it never reached
+    /// `om-core`, it is withdrawn, so a copy that arrives late is refused.
+    OrderSettleModify {
+        account_id: String,
+        mode: TradingMode,
+        internal_id: Uuid,
+        /// The `expected_version` the modify was sent with.
+        sent_version: u64,
     },
     OrderList {
         account_id: String,
@@ -391,6 +404,9 @@ impl IpcCommand {
                 account_id, mode, ..
             }
             | Self::OrderResolvePriorDay {
+                account_id, mode, ..
+            }
+            | Self::OrderSettleModify {
                 account_id, mode, ..
             }
             | Self::OrderList {

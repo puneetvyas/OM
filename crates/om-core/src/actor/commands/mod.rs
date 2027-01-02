@@ -7,6 +7,7 @@ mod orders;
 mod prior_day;
 mod replay;
 mod risk;
+mod settle_modify;
 
 use super::broker_view::Interrupted;
 use super::mailbox::{Envelope, InternalAuditEvent};
@@ -192,6 +193,11 @@ impl AccountRuntime<'_> {
                 confirm,
                 ..
             } => self.cancel_order(internal_id, reason, confirm),
+            IpcCommand::OrderSettleModify {
+                internal_id,
+                sent_version,
+                ..
+            } => self.settle_modify(internal_id, sent_version),
             IpcCommand::OrderResolvePriorDay {
                 internal_id,
                 final_filled_qty,

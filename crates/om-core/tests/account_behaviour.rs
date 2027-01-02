@@ -2,12 +2,18 @@
 
 #[path = "account_behaviour/identity.rs"]
 mod identity;
+#[path = "account_behaviour/modify_news.rs"]
+mod modify_news;
 #[path = "account_behaviour/off_thread.rs"]
 mod off_thread;
+#[path = "account_behaviour/order_terms.rs"]
+mod order_terms;
 #[path = "account_behaviour/prior_day.rs"]
 mod prior_day;
 #[path = "account_behaviour/replies.rs"]
 mod replies;
+#[path = "account_behaviour/settle_modify.rs"]
+mod settle_modify;
 mod support;
 
 use chrono::{DateTime, Duration, TimeZone, Utc};

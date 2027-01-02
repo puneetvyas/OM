@@ -159,6 +159,11 @@ impl RateLimitQueue {
     }
 
     /// Counts one broker mutation: a placement, modify or cancel.
+    ///
+    /// Pass the time the call *returned*. A broker that answered had received the request by then,
+    /// so the cap also holds as the broker counts it. A time read before the call frees the slot
+    /// too early whenever the request is slow to arrive. After a timeout the request may still
+    /// arrive later, and nothing here can tell.
     pub fn record_mutation(&mut self, now_mono: Instant) {
         self.prune(now_mono);
         self.spent.push_back(now_mono);
@@ -185,8 +190,8 @@ impl RateLimitQueue {
         sec.min(min)
     }
 
-    /// Takes the next order by priority. It spends no capacity until the caller sends it and calls
-    /// [`Self::record_mutation`].
+    /// Takes the next order by priority. It spends no capacity until the caller has sent it and
+    /// called [`Self::record_mutation`].
     pub fn pop_next(&mut self) -> Option<AdmittedOrder> {
         self.flatten_queue
             .pop_front()

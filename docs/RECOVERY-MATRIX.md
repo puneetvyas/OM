@@ -55,6 +55,62 @@ work. A retry does not list again what the failed attempt already queued or clos
 | Old terms, 30 s or more after the last update | `NotApplied`; reservation released |
 | `MODIFY PENDING`, terms matching neither side, or a change visible only in validity or market protection | `StillPending` |
 
+The desktop's native app reserves an order before it sends a modify (`ADR-30`). The reservation is in
+`desktop-modify-reservations.json` beside the service's socket, not in the ledger.
+
+| Event | The reservation |
+| --- | --- |
+| The form, panel or window is closed, or the desktop restarts | Kept. The order shows "Modify outcome unknown" and cannot be modified from any window |
+| The desktop stops while the modify is being sent | Kept as unknown, because its dispatch lock is free |
+| `om-core` restarts | Kept. The ledger recovers the pending modify separately, as above |
+| A definite reply to this modify, whether accepted or refused | Released |
+| Another window's modify is refused or settled | Kept. Only the owner's token releases it |
+| The service answers `order_settle_modify` with `settled` | Released, and the order's current terms are shown |
+| That command fails or answers that the outcome is still unknown | Kept |
+| The order ends | No longer shown, because an ended order cannot be modified |
+| The file cannot be read or written | No modify is sent |
+
+`order_settle_modify` reconciles, then decides:
+
+| After the reconciliation | Answer |
+| --- | --- |
+| The order has ended | `settled` |
+| Anything failed in any of its reads: a broker read, an order or trade row that OM cannot read, or a ledger write. It need not be about this order | Still unknown, until a clean reconciliation |
+| The last order list does not show the order, or OM did not use that read because a position row was unreadable | Still unknown |
+| A modify is pending | Still unknown |
+| The order has the version the modify was sent against | The modify never arrived. A new version is saved so that a late copy is refused, then `settled` |
+| The order has a newer version | `settled`. The modify was resolved, or will be refused |
+
+## Known limit: terms changed at the broker
+
+**OM does not take in a price, trigger, quantity or order type changed at the broker, for example in
+Kite.** It keeps the terms it saved itself, also after a reconciliation or a restart. Nothing tells
+the operator that the terms differ. `main` behaves the same way today. It must be solved before live trading
+([`L-6`](DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live)).
+
+OM takes only the state and the filled quantity from a broker row. After such a change:
+
+| What uses the saved terms | What can go wrong |
+| --- | --- |
+| A later modify that leaves a term out | It sends OM's old value and so undoes the change at the broker |
+| `expected_version` | It does not notice the change, because the saved version is the same |
+| The Risk Gate | It reserves too little if the order was made larger or dearer. Another exit could then reverse a position |
+| Halt and Flatten | They may keep a stop that is now larger than the position, or no longer a stop |
+| A fill of the saved quantity | The order is saved as `Filled`, although a larger order is still open at the broker |
+| A fill beyond the saved quantity | Halt, as for any fill that cannot be right |
+
+Until this is solved, change orders only through OM. If one was changed elsewhere, cancel it and
+place it again. The findings of the first attempt are kept as
+[input for the next one](history/2027-01-02-desktop-ui-review.md#input-for-the-phase-on-terms-changed-at-the-broker).
+
+## Known limit: a value too large to calculate
+
+**A price near 10^28 rupees overflows a calculation and stops the account thread.** Until the service
+is restarted, that account takes no commands, and that includes Halt. `main` behaves the same way
+today. It must be solved before live trading
+([`L-7`](DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live)). No real order has
+such a price, but a typing mistake, a script or a damaged broker row could carry one.
+
 ## Flatten legs
 
 Orders are recovered first. Each leg then takes its phase from the row of its close order.

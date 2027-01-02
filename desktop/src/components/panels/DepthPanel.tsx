@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { decimalChange, formatIst, formatMoney, formatSignedPnl } from "../../services/format";
+import { decimalChange, formatIst, formatPrice, formatSignedPnl } from "../../services/format";
 import { useWorkspace } from "../../state/workspaceStore";
 import type { QuoteSnapshot } from "../../types/ipc";
 import type { LinkGroup } from "../../types/workspace";
@@ -77,7 +77,7 @@ export function DepthPanel({ linkGroup }: { linkGroup: LinkGroup }) {
 
       {isStale && quote && (
         <div className="alert warn" role="alert">
-          STALE / UNCERTAIN PRICE ({quote.freshness}) — Market &amp; automated orders are blocked by RSK-10.
+          STALE / UNCERTAIN PRICE ({quote.freshness}) — Market &amp; automated orders are blocked.
         </div>
       )}
       {err && <div className="alert warn">{err}</div>}
@@ -85,7 +85,7 @@ export function DepthPanel({ linkGroup }: { linkGroup: LinkGroup }) {
       {matchesCurrent && quote && (
         <>
           <div className="kv-grid">
-            <div className="kv-card"><div className="k">LTP</div><div className="v mono">{formatMoney(quote.last_price)}</div></div>
+            <div className="kv-card"><div className="k">LTP</div><div className="v mono">{formatPrice(quote.last_price)}</div></div>
             <div className="kv-card"><div className="k">Change</div><div className={`v mono tone-${changeFmt.tone}`}>{changeFmt.text}</div></div>
             <div className="kv-card"><div className="k">OHLC</div><div className="v mono">{quote.open ?? "—"} / {quote.high ?? "—"} / {quote.low ?? "—"} / {quote.close ?? "—"}</div></div>
             <div className="kv-card"><div className="k">Vol / OI</div><div className="v mono">{quote.volume_traded ?? "—"} / {quote.oi ?? "—"}</div></div>
@@ -93,14 +93,14 @@ export function DepthPanel({ linkGroup }: { linkGroup: LinkGroup }) {
 
           <div className="depth-grid">
             <div>
-              <div className="muted" style={{ marginBottom: 3 }}>BID (Click to fill SELL)</div>
+              <div className="muted" style={{ marginBottom: 3 }}>BID (prefill sell)</div>
               <table className="grid-table">
-                <thead><tr><th>Orders</th><th className="num">Qty</th><th className="num">Price</th></tr></thead>
+                <thead><tr><th className="from-460">Orders</th><th className="num">Qty</th><th className="num">Price</th></tr></thead>
                 <tbody>
                   {quote.depth_buy && quote.depth_buy.length > 0 ? (
                     quote.depth_buy.map((lvl, i) => (
                       <tr key={i} className="clickable" onClick={() => fillPrice(lvl.price, "Sell")}>
-                        <td className="mono">{lvl.orders}</td>
+                        <td className="mono from-460">{lvl.orders}</td>
                         <td className="num mono">{lvl.quantity}</td>
                         <td className="num mono tone-pos">{lvl.price}</td>
                       </tr>
@@ -112,16 +112,16 @@ export function DepthPanel({ linkGroup }: { linkGroup: LinkGroup }) {
               </table>
             </div>
             <div>
-              <div className="muted" style={{ marginBottom: 3 }}>ASK (Click to fill BUY)</div>
+              <div className="muted" style={{ marginBottom: 3 }}>ASK (prefill buy)</div>
               <table className="grid-table">
-                <thead><tr><th>Price</th><th className="num">Qty</th><th className="num">Orders</th></tr></thead>
+                <thead><tr><th>Price</th><th className="num">Qty</th><th className="num from-460">Orders</th></tr></thead>
                 <tbody>
                   {quote.depth_sell && quote.depth_sell.length > 0 ? (
                     quote.depth_sell.map((lvl, i) => (
                       <tr key={i} className="clickable" onClick={() => fillPrice(lvl.price, "Buy")}>
                         <td className="mono tone-neg">{lvl.price}</td>
                         <td className="num mono">{lvl.quantity}</td>
-                        <td className="num mono">{lvl.orders}</td>
+                        <td className="num mono from-460">{lvl.orders}</td>
                       </tr>
                     ))
                   ) : (

@@ -10,7 +10,7 @@ use super::{
 };
 use chrono::{DateTime, Utc};
 use om_broker::{BrokerError, MutationFailure};
-use om_domain::{OmConfig, OrderEvent};
+use om_domain::{BrokerOrderStatus, OmConfig, OrderEvent};
 use om_storage::Ledger;
 use serde_json::json;
 use std::time::Instant;
@@ -107,15 +107,18 @@ impl AccountExecutor<'_> {
         latency.submitting_write_us = t_write.elapsed().as_micros() as u64;
         let mut anchor_warnings: Vec<String> = anchor_warning(saved).into_iter().collect();
 
-        let (_, now_mono) = clock.now();
-        self.queue.record_mutation(now_mono);
         let t_broker = Instant::now();
         let reply = self.ctx.adapter().place_order(&admitted.place_request());
         latency.broker_call_us = t_broker.elapsed().as_micros() as u64;
 
+        self.count_broker_call(clock);
         let (now_utc, _) = clock.now();
         let t_outcome = Instant::now();
         let (event, label, detail) = classify_reply(&reply);
+        if matches!(reply, Err(BrokerError::Rejected { .. })) {
+            // Tells a broker's refusal apart from an order that never reached the broker.
+            order.broker_sub_status = Some(format!("{:?}", BrokerOrderStatus::Rejected));
+        }
         let saved = record_outcome(ledger, &mut order, event, label, &detail, now_utc);
         latency.outcome_write_us = t_outcome.elapsed().as_micros() as u64;
         anchor_warnings.extend(saved.anchor_warning);

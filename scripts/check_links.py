@@ -25,7 +25,8 @@ def anchors(path):
 
 
 def problems():
-    skipped = {"target", "node_modules", ".git"}
+    # `.om` holds local data that Git ignores, such as review prompts that quote these documents.
+    skipped = {"target", "node_modules", ".git", ".om"}
     for source in sorted(ROOT.rglob("*.md")):
         if skipped & set(source.relative_to(ROOT).parts):
             continue

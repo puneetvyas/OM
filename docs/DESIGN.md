@@ -1,7 +1,7 @@
 # OM — Technical Architecture & Design
 
 > Derived from [Business & Functional Specification](spec/functional-specification.md) (Dec 25, 2026).
-> Status: **Active — Phases 1A–1D and 1F are tagged through `v0.6`. Phase 1E-1 (desktop terminal core) is signed off. Chart indicators and alerts remain planned. Ledger, trading-lock, and CLI-view maintainability is merged in pull request 19. A second maintainability round awaits operator sign-off.** (updated 2 Jan 2027).
+> Status: **Active — Phases 1A–1D and 1F are tagged through `v0.6`. Phase 1E-1 (desktop terminal core) is signed off. Chart indicators and alerts remain planned. Ledger, trading-lock, and CLI-view maintainability is merged in pull request 19. A second maintainability round is merged in pull request 20. Desktop order handling and layout fixes await operator sign-off.** (updated 2 Jan 2027).
 > New to OM? Start with [Architecture in ten minutes](ARCHITECTURE.md). This document has the detail, including parts that are planned.
 
 [Home](../README.md) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Order transitions](#complete-state-transition-matrix) · [Requirements](spec/functional-specification.md)
@@ -68,7 +68,7 @@ flowchart TD
 | --- | --- | --- |
 | **`om-core`** | Rust | Headless service managing sessions, market subscriptions, order FSM, risk gate, rate limits, reconciliation, SQLite ledger, and Parquet writers. |
 | **`tt` CLI** | Rust | Thin client to `om-core`. Preview-by-default order commands, `--confirm` / `--live`, typed human views, versioned `--json` output, deterministic exit codes, shell completions. |
-| **`om-desktop`** | Tauri + TypeScript (React) | Phase 1E-1 terminal: layouts, command palette, watchlists, depth, Paper order ticket, blotter, and health. Holds no secrets. Chart indicators and alerts remain planned. |
+| **`om-desktop`** | Tauri + TypeScript (React) | Phase 1E-1 terminal: layouts, command palette, watchlists, depth, Paper order ticket, blotter with modify and cancel, and health. Holds no secrets. Chart indicators and alerts remain planned. |
 | **`om-strategies`** | Python | Isolated child processes per strategy (R3) communicating over scoped local tokens; backtesting engine over DuckDB/Parquet. |
 
 ---
@@ -84,7 +84,7 @@ OM/
 ├── docs/
 │   ├── ARCHITECTURE.md               # Ten-minute overview and glossary
 │   ├── DESIGN.md                     # This technical design document
-│   ├── DECISIONS.md                  # Settled ADRs (ADR-01..29), owner decisions, Zerodha API checks
+│   ├── DECISIONS.md                  # Settled ADRs (ADR-01..30), owner decisions, Zerodha API checks
 │   ├── IMPLEMENTATION-STATUS.md      # Live implemented vs. planned capability inventory
 │   ├── DEVELOPMENT.md                # Verified build/lint/test/doc commands & Phase 1D contracts
 │   ├── EXECUTION-INVARIANTS.md       # Rules the execution pipeline must always keep, with tests
@@ -199,21 +199,21 @@ Open [the interactive blueprint](https://puneetvyas.github.io/OM/design-visual.h
 
 | From | To | Trigger | Guards & Preconditions | Ledger / System Side Effects | Spec / Exit |
 | --- | --- | --- | --- | --- | --- |
-| `[*]` | `Draft` | User, CLI, basket, alert, or strategy creates order | Valid instrument, lot/tick size, unique `(account_id, request_id)` | Persist `ORDERS` (`Draft`) + unique 20-char alphanumeric `client_tag` (`OM<role><17-id>`); child splits get distinct tags | `INT-1..2`, `CLI-6`, `ORD-7` |
+| `[*]` | `Draft` | User, CLI, basket, alert, or strategy creates order | Valid instrument; limit and trigger price on a tick (`PRICE_NOT_ON_TICK`, exit `2`, nothing saved); unique `(account_id, request_id)` | Persist `ORDERS` (`Draft`) + unique 20-char alphanumeric `client_tag` (`OM<role><17-id>`); child splits get distinct tags | `INT-1..2`, `CLI-6`, `ORD-7` |
 | `Draft` | `RiskCheck` | Order submitted (`--confirm` or UI confirm) | Not dry-run preview; live requires `--live` | Log `ORDER_EVENTS`; capture portfolio & market snapshot | `CLI-1`, `CLI-2` |
 | `Draft` | `NotFilled` | User cancels ticket or preview ends | Never sent to broker | Mark draft discarded locally; exit `0` for preview | `CLI-1` |
 | `RiskCheck` | `Blocked` | Any `RSK-1..11` fails, `is_halted`, `ACT-12`, or **dequeue re-check / queue TTL fails** | Fail-closed (gate error or `Halt` purge while queued also blocks) | Insert `RISK_DECISIONS` + HMAC-SHA256 `AUDIT_LOG`; zero network calls | `RSK-1..11`, `ACT-12`, Exit `3` |
 | `RiskCheck` | `Submitting` | Risk checks pass + `RSK-8` rate slot acquired + **dequeue re-validation OK** | Re-check `is_halted`, `RSK-10` staleness, `RSK-5` margin & queue TTL at dequeue; exits prioritized; non-zero market protection | Persist `Submitting` in SQLite **before** HTTP request fires | `INT-1`, `RSK-8`, `NFR-2` |
 | `Submitting` | `Acknowledged` | Synchronous broker `200` ACK (or Paper ACK) | Valid `broker_order_id`; **monotonic check** (ignored if WS already advanced state) | Bind `broker_order_id`; fire `DELETE /orders` immediately if `cancel_requested == true` | `INT-2`, `ADR-08`, `ADR-12` |
 | `Submitting` | `PartiallyFilled` / `Filled` / `PartiallyCancelled` | Domain transition for an identified fill before acknowledgement | Proven order identity and monotonic fill quantity | Apply the fill and ignore stale acknowledgements. The service defers tag-only evidence to reconciliation | `ADR-12`, `INT-5` |
-| `Submitting` | `NotFilled` | Synchronous broker `4xx` rejection | Zero fills | Store raw + plain-language reason (`ORD-13`), bump consecutive-reject counter (`STP-4`) | `ORD-13`, `STP-4`, Exit `4` |
+| `Submitting` | `NotFilled` | Synchronous broker `4xx` rejection | Zero fills | Store raw + plain-language reason (`ORD-13`), save `broker_sub_status = Rejected`, bump consecutive-reject counter (`STP-4`). An adapter refusal before anything is sent also ends here and bumps that counter, without the status. HTTP 429 also ends here, without the status and without bumping the reject counter. Like every broker call, it still uses a rate slot | `ORD-13`, `STP-4`, Exit `4`; HTTP 429: Exit `6` |
 | `Submitting` | `Unknown` | HTTP timeout, socket reset, `5xx`, or **crash boot promotion** | Reply absent/ambiguous (all persisted `Submitting` rows promote here on boot) | Start 3-tier `client_tag` reconciliation (WS + `GET /orders`); **never auto-resend**; preserve `cancel_requested` latch | `ACT-1`, `ACT-5`, Exit `7` |
 | `Submitting` / `Unknown` | `Submitting` / `Unknown` *(Cancel Latched)* | User or `Halt` triggers cancel **before** `broker_order_id` exists | Order still in-flight (no `broker_order_id` yet) | Persist `cancel_requested = true` in SQLite + audit log (`ADR-08`); auto-fire `DELETE /orders` the instant `broker_order_id` lands | `ADR-08`, `STP-1` |
 | `Unknown` | `Unknown` *(Escalated · Symbol Held)* | `30s` elapsed with no Tier-1 exact `client_tag` match | Non-terminal! Absence at 30s ≠ dead order (09:15 IST queue lag) | Raise critical alert, **hold symbol**, surface any Tier-3 heuristic candidates for manual confirmation only—never auto-bind or auto-close | `ADR-10`, `ACT-1`, Exit `7` |
 | `Unknown` | `Acknowledged` | Tier-1 exact `client_tag` match found open (`filled_qty == 0`) | Single exact tag match (`count == 1`) | Bind `broker_order_id`, clear symbol hold, fire `DELETE` immediately if `cancel_requested == true` | `ADR-10`, `ADR-08`, `INT-4` |
 | `Unknown` | `PartiallyFilled` / `Filled` / `PartiallyCancelled` | Tier-1 exact `client_tag` match with `filled_qty > 0` | Single exact tag match (`count == 1`) | Bind `broker_order_id`, import deduplicated fills (`INT-5`), auto-cancel remainder if `PartiallyFilled` & latched | `ADR-10`, `ACT-5`, `INT-5` |
 | `Unknown` | `NotFilled` | Tier-1 matched rejected/cancelled (`filled_qty == 0`) **or** explicit operator/EOD resolution | Never triggered by 30s timer alone | Clear symbol hold & deferred cancel latch; record resolution source in audit log | `ADR-10`, `ACT-1` |
-| `Acknowledged` | `Acknowledged` *(PendingReplace / PendingCancel)* | Modify (`PUT`) or Cancel (`DELETE`) dispatched | Modify: re-passes Risk Gate reserving **`max(old, new)` exposure** + `mod_count < 25` (warn `>= 20`). Cancel: blocks duplicate cancel/modify | Set `in_flight.pending_replace` or `in_flight.pending_cancel` flag independently. If modify is rejected by exchange, order stays live at **old** price/qty and `in_flight.pending_replace` clears without disturbing any concurrent `pending_cancel` | `ADR-11`, `ORD-8` |
+| `Acknowledged` | `Acknowledged` *(PendingReplace / PendingCancel)* | Modify (`PUT`) or Cancel (`DELETE`) dispatched | Modify: `expected_version`, if given, equals the saved version (`ORDER_CHANGED`, exit `3`); prices on a tick; re-passes Risk Gate reserving **`max(old, new)` exposure** + `mod_count < 25` (warn `>= 20`). Cancel: blocks duplicate cancel/modify | Set `in_flight.pending_replace` or `in_flight.pending_cancel` flag independently. If modify is rejected by exchange, order stays live at **old** price/qty and `in_flight.pending_replace` clears without disturbing any concurrent `pending_cancel` | `ADR-11`, `ORD-8` |
 | `Acknowledged` | `PartiallyFilled` | First partial trade fill arrives | `0 < filled_qty < qty`; deduplicated by `(broker_order_id, broker_trade_id)` | Insert `FILLS`; update `filled_qty`, `remaining_qty`, positions & P&L; order stays **live** | `INT-5`, `POS-1` |
 | `Acknowledged` | `Filled` | Single fill completes entire order quantity | `filled_qty == qty`, `remaining_qty == 0`; monotonic check | Insert `FILLS`; clear `in_flight` flags; finalize avg price, charges & position | `INT-5`, `POS-1` |
 | `Acknowledged` | `PartiallyCancelled` | IOC partial fill + instant remainder cancel arrives in single event | `0 < filled_qty < qty`, `pending_quantity == 0` | Insert `FILLS`, preserve executed fills & release margin on cancelled remainder | `ADR-12`, `INT-5` |
@@ -264,6 +264,26 @@ Work that reads the broker checks for a waiting Halt between reads and gives way
 
 - **Cancel before ACK (`Submitting` / `Unknown`):** Because `DELETE /orders/{variety}/{order_id}` requires `broker_order_id`, cancelling in-flight persists **`cancel_requested = true`** in SQLite + audit log. Once an acknowledgement or unique order-book match establishes the broker ID, `om-core` automatically dispatches `DELETE /orders`—resolving cleanly to `NotFilled`, `PartiallyCancelled`, or `Filled` (if execution beat cancel).
 - **Modify in-flight (`PendingReplace`):** Risk checks reserve **`max(old_exposure, new_exposure)`** until replace ACK/reject. Exchange rejection of a modify clears `in_flight.pending_replace = None` (leaving any concurrent `in_flight.pending_cancel` untouched) and keeps the order live at its **old** price/qty (never `NotFilled`).
+- **Reviewed modify (`ADR-30`):** The preview returns the order as `current`, including its `version`, and the terms as `proposed`. A confirm that carries that version as `expected_version` is refused with `ORDER_CHANGED` if the order has moved on. If the client gets no answer (exit `7`), the desktop's native app keeps its reservation of the order and refuses another modify of it from any window, until the service answers `order_settle_modify` with `settled`.
+
+  ```mermaid
+  flowchart LR
+      P["Preview: current, proposed"] --> H{"Reserve the order<br/>with a new owner token"}
+      H -->|Already reserved, or cannot write| N["Send nothing"]
+      H -->|Reserved| C["Confirm with expected_version"]
+      C -->|Order has moved on| X["ORDER_CHANGED<br/>release, preview again"]
+      C -->|Accepted or refused| D["Release, if the token matches"]
+      C -->|No answer| U["Blocked: outcome unknown"]
+      U --> R{"order_settle_modify:<br/>reconcile, then decide"}
+      R -->|Any fault, order not listed,<br/>or modify pending| U
+      R -->|Never arrived| W["Save a new version,<br/>so a late copy is refused"]
+      R -->|No modify pending,<br/>or order ended| D
+      W --> D
+  ```
+
+  A modify is checked again just before it is sent, because updates can arrive while positions and margins are read. If the order changed, it is refused. If anything else was reported, OM reads them again and builds and judges the modify again.
+- **Known limit (`ADR-30`, `L-6`):** OM does not take in a price, trigger, quantity or order type changed at the broker, outside OM. It keeps its own saved terms. This blocks live trading ([what can go wrong](RECOVERY-MATRIX.md#known-limit-terms-changed-at-the-broker)).
+- **Known limit (`L-7`):** a price near 10^28 rupees overflows a calculation and stops the account thread, and Halt with it. This blocks live trading ([what can go wrong](RECOVERY-MATRIX.md#known-limit-a-value-too-large-to-calculate)).
 - **Cancel in-flight (`PendingCancel`) & `Flatten` Barrier:** Duplicate cancels and concurrent modifies are blocked while `PendingCancel` is active. **`Flatten` (`STP-2`, `ACT-7`) barrier-waits** until every conflicting exit order reaches a confirmed terminal state (`NotFilled`, `PartiallyCancelled`, or `Filled`), then recalculates open net quantity (`INT-7`) before submitting the close order—preventing position reversal.
 
 ### Full State Machine Rebuild from Kite (`ADR-09`, `ADR-13`)
@@ -282,6 +302,7 @@ Work that reads the broker checks for a waiting Halt between reads and gives way
    - `COMPLETE` (`filled_quantity == quantity`) → **`Filled`**
    - `CANCELLED` (`filled_quantity > 0`) → **`PartiallyCancelled`**
    - `CANCELLED` / `REJECTED` (`filled_quantity == 0`) → **`NotFilled`**
+   - Save the broker's latest status in `broker_sub_status`, including the final one (`Complete`, `Cancelled`, `Rejected`), so the different endings of `NotFilled` can be told apart. Orders that ended before 2 January 2027 keep the last open status
    - Always run **Tier-1 `client_tag` matching BEFORE classifying unrecognized broker orders as `EXTERNAL`** (prevents double-counting `Unknown` orders). Drain buffered WS postbacks monotonically, import deduplicated `trades` into `FILLS`, and immediately fire any persisted `cancel_requested = true` latches.
 5. **Verify & Unlock Policy (Empty-DB Boundary):**
    - Cross-check computed positions & P&L against Kite's `positions` and `margins`; any unexplained discrepancy forces **`HALTED`** (`STP-4`).
@@ -326,13 +347,13 @@ Every order enters `RiskGate::evaluate(req, portfolio, market, config)` and logs
   recover()         ledger -> queue again | close | reconcile | monitor
   ```
 
-  `submit()` returns a receipt for that command only. `dispatch_ready()` returns a `DispatchBatch`: every event, keyed by `internal_id`, plus the reason if it stopped early. Once the broker has been called, a failed save is reported on the event (`ledger_error`) and never hides the result. HTTP 429 means not accepted (`NotFilled`); a lost reply means `Unknown`.
+  `submit()` returns a receipt for that command only. `dispatch_ready()` returns a `DispatchBatch`: every event, keyed by `internal_id`, plus the reason if it stopped early. Once the broker has been called, a failed save is reported on the event (`ledger_error`) and never hides the result. HTTP 429, or an adapter refusal before anything is sent, means not accepted (`NotFilled`); a definite broker refusal is `NotFilled` with the broker status `Rejected`; a lost reply means `Unknown`.
 - **Measured latency (`NFR-2`, release, 3 runs of 200 orders on an idle machine, WAL + `FULL` + signed anchor, [January 2027](history/2027-01-readiness.md#results)):** confirmation to broker entry 15–16 ms median, 17–22 ms p99; end to end with the paper broker 22–24 ms median, 27–40 ms p99. Two durable commits account for nearly all of the time before the broker; the second gate pass takes about 0.12 ms. IPC and live HTTPS are not included.
 - **Modify and cancel:** A modify needs a free rate slot beyond those queued exits need, otherwise nothing is saved or sent. If its reply is lost, the order keeps the pending change and the larger exposure until `reconcile_replace` settles it. A cancel never waits for capacity. Cancelling an unsent order withdraws it without a broker call.
 - **Admission constraints:** The first approval fixes the exact terms, approval time, expiry and whether the order must reduce risk, and saves them with the decision. Dispatch and restart both call `check_eligible`, which requires those constraints **and** a fresh pass of the whole Risk Gate. Later checks can only be stricter.
 - **Restart (`recover_account`):** Required: an executor refuses placements, modifies and dispatch until it succeeds, while cancels and Halt always work. See [RECOVERY-MATRIX.md](RECOVERY-MATRIX.md).
 - **Limit change asymmetry & durability (`RiskConfigManager`, `ADR-19`):** Mixed updates are split field-by-field (`OmConfig::split_risk_change`): tightened fields take effect immediately while ONLY loosened fields queue for the next IST trading day, persisted with `baseline_default` in SQLite `risk_config_state` (Migration 003) so newly tightened `defaults.toml` bounds merge immediately on reload (`OmConfig::apply_tightened_defaults`) without clobbering approved next-day loosenings.
-- **Dequeue safety & dual rate budgets (`RateLimitQueue`, `RSK-8`, `ADR-20`):** Owned per-account by `AccountExecutor`. Enforces BOTH `8/s` AND `400/min` (`max_orders_per_min`) with monotonic sliding windows (immune to backward wall-clock steps and macOS sleep bursts), isolates a dedicated reserved exit lane (`128` slots) from the entry lane (`256` slots). It decides capacity and priority only; `AccountExecutor` checks each order it takes, including the deadline on both clocks, before and after the gate. Refused orders do not use a slot. Changed caps apply to orders already queued, and a changed TTL can only shorten their deadline.
+- **Dequeue safety & dual rate budgets (`RateLimitQueue`, `RSK-8`, `ADR-20`):** Owned per-account by `AccountExecutor`. Enforces BOTH `8/s` AND `400/min` (`max_orders_per_min`) with monotonic sliding windows (immune to backward wall-clock steps and macOS sleep bursts), isolates a dedicated reserved exit lane (`128` slots) from the entry lane (`256` slots). It decides capacity and priority only; `AccountExecutor` checks each order it takes, including the deadline on both clocks, before and after the gate. A placement waits in the queue for a free slot, and a modify is refused without one. Cancels bypass the check, so a run of them can exceed the caps. Every call to the broker is counted when it returns, whether the broker accepted it, refused it, answered HTTP `429` or gave no clear answer. After a timeout the request may still arrive, so the broker's own count is certain only for calls with a definite answer (`E14`). An order OM refuses before calling the broker uses no slot. Changed caps apply to orders already queued, and a changed TTL can only shorten their deadline.
 - **Replace exposure rule (`ADR-11`):** While `PendingReplace` is in-flight, risk reserves `max(old_exposure, new_exposure)` until replace ACK or rejection.
 - **Connection policy (`ACT-12`):** `KiteCliAdapter` explicitly rejects any order whose `source` is `Strategy`, `Schedule`, or `AlertRule`. When a `PolicyBlockRecorder` is configured (`LedgerPolicyBlockRecorder`), it writes a standalone HMAC-chained `POLICY_BLOCK` row to `audit_log` and also inserts a `BLOCK` `risk_decisions` row if the referenced `orders` row already exists; if no recorder is configured or auditing fails, `audit_error` is surfaced on `BrokerError::AutomatedOrderBlockedOnKiteCli`.
 
@@ -482,6 +503,7 @@ erDiagram
 For a repeated placement, [replay](../crates/om-core/src/actor/commands/replay.rs) compares the requested instrument, side, product, role, terms, planned stop and effective protection with the **first** saved risk request. Later changes affect the returned order but never redefine the original command. A mismatch or missing original cannot authorise a new placement. The risk crate owns snapshot decoding. The CLI service owns response codes.
 
 - **Preview-first:** All mutating commands (`tt order buy ...`) print a dry-run preview (including margin, charges, and risk check outcome) unless `--confirm` is passed. Live execution additionally requires `--live` (default mode is `paper`).
+- **Modify:** `tt order modify` sends no `expected_version`, so it changes the order as it is now. After exit `7`, run `tt reconcile` before trying again.
 - **Structured output:** `--json` emits versioned envelopes (`{"schema_version": 1, "ok": true, "data": ...}`) on `stdout`; diagnostics and warnings always go to `stderr`.
 - **Human views:** `positions`, `order list`, `doctor`, `risk status`, `quote`, and `session login` each deserialize a typed reply in [`crates/om-ipc/src/replies.rs`](../crates/om-ipc/src/replies.rs). A reply that does not match, including a missing body, prints pretty JSON on stdout and `warning: reply did not match the {view} view` on stderr (`positions`, `orders`, `doctor`, `risk status`, `quote`, or `session login`). Extra JSON fields are ignored. A doctor reply must include `unverified_prior_day_orders`. Preview output, and commands without a typed view, pretty-print with no mismatch warning.
 - **Exit codes (`CLI-5`):**
@@ -489,8 +511,8 @@ For a repeated placement, [replay](../crates/om-core/src/actor/commands/replay.r
 | Code | Meaning (`CLI-5`, `BrokerError::cli_exit_code`) |
 | --- | --- |
 | `0` | Success (including dry-run preview) |
-| `2` | Invalid input / usage error |
-| `3` | Blocked by Risk Gate, Halted state, Paper-mode live-order block, or `ACT-12` CLI automation block |
+| `2` | Invalid input / usage error, including a price between ticks (`PRICE_NOT_ON_TICK`) |
+| `3` | Blocked by Risk Gate, Halted state, an order that changed since it was reviewed (`ORDER_CHANGED`), Paper-mode live-order block, or `ACT-12` CLI automation block |
 | `4` | Broker rejection |
 | `5` | Expired or missing Zerodha session |
 | `6` | Network / connectivity, rate-limit, parse, or storage failure |
@@ -513,4 +535,5 @@ R1 exit criterion: **10 trading days of live monitoring and paper trading with z
 | **1F** | ✅ Done (`v0.6` / `phase1F`) | R1 Exit, Operational Hardening & Pre-Live Gate | `SEC-2`, `SEC-3`, `ACT-1..5`, `ACT-7..12`, `NFR-1..9` | Safe EOD order flagging + `resolve-eod`, durable `ist_date`-scoped accepted diffs, Paper delta journal, OS device-authenticated trading lock (`SEC-2`), off-actor AES-256-GCM backups & recoverable `--restore` (`SEC-3`), non-blocking OAuth + feed supervision, exact-decimal margin estimate, `tt` CLI polish, `ACT-1..5` & `ACT-7..12` drills (`ACT-6` deferred to R2 alongside `ORD-9`/`ORD-10`), 10-day clock-advancing soak, and full-session `NFR-3` RSS endurance check |
 | **1E-1** | ✅ Signed off on 2027-01-02, merged in pull request 17 | Desktop terminal core (Tauri + TS) | `WSP-1..6`, `MKT-2..4`, `POS-5` | Backwards-compatible IPC (`QuotesBatch`, expiry/strike search, `include_incomplete` candles), Tauri v2 shell with no credentials, layouts, themes, link groups, command palette, shortcuts, watchlists, 5-level depth, preview-first Paper ticket, blotter, health, and a fail-closed order latch. [Review](history/phase-1e-1-review.md) |
 | **Maintainability** | Merged in [pull request 19](https://github.com/puneetvyas/OM/pull/19). Not tagged | Ledger, trading lock, and CLI views | `SEC-2`, `SEC-7`, `CLI-4` | Migration 006 stores the clean-exit mark in `accepted_position_diffs.clean_exit`. Sealing ledger writes share `audited_write`. Trading-lock restore and lock share one path. `tt` human views are typed replies; a mismatch prints JSON and a warning. [Section 11](history/phase-1e-1-review.md#11-whole-codebase-maintainability-review-claude-senior-reviewer) |
+| **Desktop order handling** | Awaiting operator sign-off. Not tagged | Modify in the desktop, order states, tick check, layout | `ORD-8`, `ORD-13`, `RSK-8` | Modify form with reviewed version and a durable reservation for unanswered ones (`ADR-30`), `PRICE_NOT_ON_TICK`, final broker status, and rate slots counted from the broker's reply. [Review](history/2027-01-02-desktop-ui-review.md) |
 | **1E rest** | Planned | Charts, indicators, alerts | `CHT-1..3`, `ALT-1..2`, `ALT-4` | Price charts with indicators, and alerts. The 1E-1 chart slot is a preview shell only |

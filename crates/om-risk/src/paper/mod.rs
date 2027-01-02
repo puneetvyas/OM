@@ -95,6 +95,8 @@ pub enum PaperFault {
     AmbiguousLostInTransit(String),
     AmbiguousAcceptedOnExchange(String),
     RateLimited(String),
+    /// The adapter refuses for certain before anything reaches the broker.
+    NotSent(String),
 }
 
 /// Detailed record of a simulated fill including exact Indian statutory charge breakdown.
@@ -1102,6 +1104,7 @@ fn take_fault(faults: &mut VecDeque<PaperFault>) -> Result<Option<String>, Broke
         Some(PaperFault::AmbiguousAcceptedOnExchange(msg)) => Ok(Some(msg)),
         Some(PaperFault::AmbiguousLostInTransit(msg)) => Err(BrokerError::AmbiguousNetwork(msg)),
         Some(PaperFault::RateLimited(msg)) => Err(BrokerError::RateLimited(msg)),
+        Some(PaperFault::NotSent(msg)) => Err(BrokerError::Connectivity(msg)),
         Some(PaperFault::Reject {
             plain_reason,
             raw_reason,

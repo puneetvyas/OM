@@ -89,7 +89,20 @@ impl Price {
         if tick_size <= Decimal::ZERO {
             return false;
         }
-        (self.0 % tick_size).is_zero()
+        self.0
+            .checked_rem(tick_size)
+            .is_some_and(|rest| rest.is_zero())
+    }
+
+    /// The multiples of `tick_size` just below and above a price that is between two of them. One
+    /// that a [`Price`] cannot hold exactly is `None`.
+    pub fn neighbouring_ticks(&self, tick_size: Decimal) -> (Option<Self>, Option<Self>) {
+        let rest = self.0.checked_rem(tick_size);
+        let below = rest.and_then(|rest| self.0.checked_sub(rest));
+        let above = rest.and_then(|rest| self.0.checked_add(tick_size.checked_sub(rest)?));
+        // Near the largest decimal, a sum is rounded instead of refused.
+        let exact = |price: &Self| price != self && price.is_aligned_to_tick(tick_size);
+        (below.map(Self).filter(exact), above.map(Self).filter(exact))
     }
 
     /// Computes notional value (`price * qty`) in exact decimal arithmetic.
@@ -117,5 +130,22 @@ mod tests {
 
         let bad = Price::from_str_exact("1500.03").unwrap();
         assert!(!bad.is_aligned_to_tick(tick));
+    }
+
+    #[test]
+    fn neighbouring_ticks_are_exact_or_absent() {
+        let price = |raw: &str| Price::from_str_exact(raw).unwrap();
+        let tick = |raw: &str| raw.parse::<Decimal>().unwrap();
+        assert_eq!(
+            price("1480.03").neighbouring_ticks(tick("0.05")),
+            (Some(price("1480.00")), Some(price("1480.05")))
+        );
+        let huge = price("10000000000000000000000000000");
+        assert!(!huge.is_aligned_to_tick(tick("0.03")));
+        assert_eq!(huge.neighbouring_ticks(tick("0.03")), (None, None));
+        let largest = Price::new(Decimal::MAX).unwrap();
+        let (below, above) = largest.neighbouring_ticks(tick("2"));
+        assert_eq!(below, Some(price("79228162514264337593543950334")));
+        assert_eq!(above, None);
     }
 }

@@ -76,7 +76,45 @@ export interface OrderWireRow {
   price?: string | null;
   trigger_price?: string | null;
   state: OrderStateWire;
+  /** Goes up with every saved change to the order. */
+  version?: number;
+  /** The broker's latest status word, such as `"Cancelled"`. */
+  broker_sub_status?: string | null;
+  /** Why the order ended without filling, in plain words. */
+  reject_reason_plain?: string | null;
+  in_flight?: { pending_cancel: boolean; pending_replace: unknown };
   updated_utc?: string;
+}
+
+/** The service's answer to an unconfirmed modify: the order as it is, and as it would be. */
+export interface ModifyPreview {
+  current: OrderWireRow;
+  proposed: Pick<OrderWireRow, "quantity" | "price" | "trigger_price">;
+}
+
+/** What to show for an order's state. `NotFilled` covers several endings, told apart by the broker status. */
+export function describeOrderState(order: OrderWireRow): string {
+  const brokerStatus = order.broker_sub_status?.toUpperCase();
+  switch (order.state) {
+    case "NotFilled":
+      if (brokerStatus === "CANCELLED") return "Cancelled";
+      if (brokerStatus === "REJECTED") return "Rejected";
+      return "Not filled";
+    case "PartiallyCancelled":
+      return "Part filled, rest cancelled";
+    case "PartiallyFilled":
+      return "Part filled";
+    case "Acknowledged":
+      return "Open";
+    default:
+      return normalizeOrderState(order.state).label;
+  }
+}
+
+/** Whether a modify can be sent: the order rests at the broker and no other change is pending. */
+export function isModifiable(order: OrderWireRow): boolean {
+  const resting = order.state === "Acknowledged" || order.state === "PartiallyFilled";
+  return resting && !order.in_flight?.pending_cancel && !order.in_flight?.pending_replace;
 }
 
 export interface PositionWireRow {
@@ -266,9 +304,18 @@ export interface ModifyOrderParams {
   new_price: string | null;
   new_trigger_price: string | null;
   new_market_protection: MarketProtection | null;
+  /** The reviewed order version. The service refuses the modify if the order has changed since. */
+  expected_version: number | null;
   confirm: boolean;
   confirm_warnings: boolean;
   override_note: string | null;
+}
+
+/** Whether a modify with a lost reply is over, and why. */
+export interface SettleModifyReply {
+  settled: boolean;
+  message: string;
+  order: OrderWireRow;
 }
 
 export type IpcCommand =
@@ -317,6 +364,14 @@ export type IpcCommand =
       final_filled_qty: number;
       confirm: boolean;
       note: string;
+    }
+  | {
+      op: "order_settle_modify";
+      account_id: string;
+      mode: TradingMode;
+      internal_id: string;
+      /** The native app replaces this with the version in its own record. */
+      sent_version: number;
     }
   | {
       op: "order_list";

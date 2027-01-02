@@ -93,7 +93,15 @@ pub fn apply_broker_snapshot_to_order(
             sub_status: Some(format!("{:?}", snapshot.status)),
         },
     };
-    order.apply(event, now_utc)
+    let outcome = order.apply(event, now_utc)?;
+    if matches!(
+        outcome,
+        TransitionOutcome::Transitioned | TransitionOutcome::TransitionedFireLatchedCancel
+    ) {
+        // Otherwise a finished order would keep the status it had while it was open.
+        order.broker_sub_status = Some(format!("{:?}", snapshot.status));
+    }
+    Ok(outcome)
 }
 
 /// Writes a run of broker news for one account, collecting what the caller must act on afterwards.
@@ -112,6 +120,8 @@ pub(crate) struct MergeFindings {
     pub(crate) halt: Option<HaltReason>,
     /// Orders whose cancel was requested before the broker's ID was known, and can now be sent.
     pub(crate) cancels_to_send: Vec<Uuid>,
+    /// Some broker news was refused or not saved.
+    pub(crate) had_fault: bool,
     pub(crate) fills_recorded: usize,
     pub(crate) warnings: Vec<String>,
 }
@@ -142,11 +152,19 @@ impl<'m> Merge<'m> {
         self.now_utc
     }
 
+    /// Warns that some broker news did not reach the ledger.
+    pub(super) fn fault(&mut self, warning: String) {
+        self.findings.had_fault = true;
+        self.warn(warning);
+    }
+
     pub(super) fn warn(&mut self, warning: String) {
         self.findings.warnings.push(warning);
     }
 
+    /// For news that cannot be right, and was therefore not saved.
     pub(super) fn request_halt(&mut self, reason: HaltReason) {
+        self.findings.had_fault = true;
         self.findings.halt.get_or_insert(reason);
     }
 
@@ -164,7 +182,7 @@ impl<'m> Merge<'m> {
             Ok(None) => return,
             Err(e) => {
                 let id = &update.order.broker_order_id;
-                self.warn(format!("cannot look up order for update {id}: {e}"));
+                self.fault(format!("cannot look up order for update {id}: {e}"));
                 return;
             }
         };
@@ -192,6 +210,7 @@ impl<'m> Merge<'m> {
         }
         let Ok(outcome) = result else {
             // Not an anomaly: for example an acknowledgement of an order that already finished.
+            self.findings.had_fault = true;
             return true;
         };
         if outcome != TransitionOutcome::IgnoredStale && has_news(&before, order) {
@@ -218,7 +237,7 @@ impl<'m> Merge<'m> {
             self.ledger
                 .save_order_transition(order, Some(from), label, detail, self.now_utc)
         {
-            self.warn(format!(
+            self.fault(format!(
                 "cannot save {label} for {}: {e}",
                 order.internal_id
             ));
@@ -237,7 +256,7 @@ impl<'m> Merge<'m> {
                 true
             }
             Err(e) => {
-                self.warn(format!(
+                self.fault(format!(
                     "cannot save {label} for {}: {e}",
                     order.internal_id
                 ));
@@ -257,7 +276,7 @@ impl<'m> Merge<'m> {
             Ok(None) => return,
             Err(e) => {
                 let id = &trade.broker_trade_id;
-                self.warn(format!("cannot look up order for trade {id}: {e}"));
+                self.fault(format!("cannot look up order for trade {id}: {e}"));
                 return;
             }
         };
@@ -305,7 +324,7 @@ impl<'m> Merge<'m> {
                     "conflicting duplicate fill {broker_order_id}/{broker_trade_id}: {detail}"
                 ),
             }),
-            Err(e) => self.warn(format!(
+            Err(e) => self.fault(format!(
                 "cannot record trade {} for order {}: {e}",
                 trade.broker_trade_id, trade.broker_order_id
             )),

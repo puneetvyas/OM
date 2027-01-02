@@ -29,6 +29,7 @@ const SENT_BY_DESKTOP: Record<IpcCommand["op"], true> = {
   order_modify: true,
   order_cancel: true,
   order_resolve_prior_day: true,
+  order_settle_modify: true,
   order_list: true,
   positions: true,
   holdings: true,

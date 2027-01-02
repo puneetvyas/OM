@@ -19,15 +19,24 @@ function addIndianCommas(intPart: string): string {
   return `${rest},${lastThree}`;
 }
 
-export function formatMoney(raw: string | number | null | undefined): string {
+function formatRupees(raw: string | number | null | undefined, decimals: (frac: string) => string): string {
   if (raw === null || raw === undefined || raw === "") return "—";
   const text = String(raw).trim();
   if (!DECIMAL_RE.test(text)) return text;
   const negative = text.startsWith("-");
   const abs = negative ? text.slice(1) : text;
   const [intRaw, fracRaw = ""] = abs.split(".");
-  const frac = (fracRaw + "00").slice(0, 2);
-  return `${negative ? "−" : ""}₹${addIndianCommas(intRaw)}.${frac}`;
+  return `${negative ? "−" : ""}₹${addIndianCommas(intRaw)}.${decimals(fracRaw)}`;
+}
+
+/** An amount in rupees and paise. Anything finer is cut off, so use `formatPrice` for a price. */
+export function formatMoney(raw: string | number | null | undefined): string {
+  return formatRupees(raw, (frac) => (frac + "00").slice(0, 2));
+}
+
+/** A price with every significant digit. Some contracts move in steps of ₹0.0025. */
+export function formatPrice(raw: string | number | null | undefined): string {
+  return formatRupees(raw, (frac) => frac.replace(/0+$/, "").padEnd(2, "0"));
 }
 
 export function formatSignedPnl(raw: string | number | null | undefined): {
@@ -83,6 +92,20 @@ export function formatIst(isoUtc: string | null | undefined): string {
   }).format(dt) + " IST";
 }
 
+/** Day and minute only, for a column headed as IST. */
+export function formatIstShort(isoUtc: string): string {
+  const dt = new Date(isoUtc);
+  if (Number.isNaN(dt.getTime())) return isoUtc;
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(dt);
+}
+
 export function validProductsForExchange(exchange: string): Array<"CNC" | "MIS" | "NRML"> {
   if (exchange === "NSE" || exchange === "BSE") {
     return ["CNC", "MIS"];
@@ -90,15 +113,26 @@ export function validProductsForExchange(exchange: string): Array<"CNC" | "MIS" 
   return ["NRML", "MIS"];
 }
 
+/** Keeps six decimal places. Enough for display; use `isMultipleOf` for tick checks. */
+function toMicros(decimal: string): bigint {
+  const neg = decimal.startsWith("-");
+  const abs = neg ? decimal.slice(1) : decimal;
+  const [i, f = ""] = abs.split(".");
+  const scaled = BigInt(i) * 1_000_000n + BigInt((f + "000000").slice(0, 6));
+  return neg ? -scaled : scaled;
+}
+
+/** Exact at any precision. */
+export function isMultipleOf(value: string, step: string): boolean {
+  if (!DECIMAL_RE.test(value) || !DECIMAL_RE.test(step)) return false;
+  const places = (s: string) => s.split(".")[1]?.length ?? 0;
+  const scale = Math.max(places(value), places(step));
+  const scaled = (s: string) => BigInt(s.replace(".", "") + "0".repeat(scale - places(s)));
+  return scaled(step) !== 0n && scaled(value) % scaled(step) === 0n;
+}
+
 export function decimalChange(last: string, close: string | null | undefined): string | null {
   if (!close || !DECIMAL_RE.test(last) || !DECIMAL_RE.test(close)) return null;
-  const toMicros = (s: string): bigint => {
-    const neg = s.startsWith("-");
-    const abs = neg ? s.slice(1) : s;
-    const [i, f = ""] = abs.split(".");
-    const scaled = BigInt(i) * 1_000_000n + BigInt((f + "000000").slice(0, 6));
-    return neg ? -scaled : scaled;
-  };
   const diff = toMicros(last) - toMicros(close);
   const neg = diff < 0n;
   const abs = neg ? -diff : diff;
