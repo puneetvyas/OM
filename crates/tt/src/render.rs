@@ -1,9 +1,10 @@
 //! Printing replies: data on stdout, everything else on stderr (`CLI-4`).
 //!
 //! When `--json` is passed, emits the strict versioned [`IpcResponse`] envelope on `stdout`.
-//! Otherwise the command selects a human view. Each view deserializes its own reply type. A
-//! reply that does not match that type is pretty-printed, with a warning on stderr. Commands
-//! without a human view, and preview replies, pretty-print with no mismatch warning.
+//! Otherwise the command selects a human view. Banners still show account, mode, halt, and lock
+//! status (`ACC-6`). Each view deserializes its own reply type. A reply that does not match that
+//! type is pretty-printed, with a warning on stderr. Commands without a human view, and preview
+//! replies, pretty-print with no mismatch warning.
 
 use om_ipc::replies::{
     DepthLevelReply, DoctorReply, OrderListReply, OrderRowReply, PositionsReply, QuoteReply,
