@@ -1,30 +1,11 @@
-import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { emit } from "@tauri-apps/api/event";
-import { registerLiveWindow, unregisterLiveWindow, windowRegistration } from "./desktopWindows";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, type ReactNode } from "react";
+import { registerLiveWindow, unregisterLiveWindow } from "./desktopWindows";
 import { subscribeUntilCleanup } from "./tauriListen";
-import {
-  createDefaultIpcClient,
-  isTauriRuntime,
-  type IpcClient,
-} from "../services/ipcClient";
-import {
-  clearLatch,
-  forceUnknownLatch,
-  latchStorageKey,
-  loadLatchForAccount,
-  noteDispatchSettled as noteLatchSettled,
-  reconcileRejectedLatch as reconcileRejectedReservation,
-  refreshLatchFromNative,
-  tryAcquireLatch,
-  updateLatchStatus,
-  type LatchAcquireResult,
-  type UnknownLatchEntry,
-} from "../services/orderDispatch";
-import type { FeedHealth, HaltReportWire, IpcResponse, RuntimeEnvInfo, TradingMode } from "../types/ipc";
+import { createDefaultIpcClient, isTauriRuntime, type IpcClient } from "../services/ipcClient";
+import { latchStorageKey, loadLatchForAccount, type LatchAcquireResult, type UnknownLatchEntry } from "../services/orderDispatch";
+import type { FeedHealth, IpcResponse, RuntimeEnvInfo, TradingMode } from "../types/ipc";
 import {
   BUILTIN_LAYOUTS,
-  DEFAULT_SHORTCUTS,
-  PANEL_TITLES,
   type LayoutPreset,
   type LinkGroup,
   type PanelSlot,
@@ -37,233 +18,24 @@ import {
   type Watchlist,
   type WindowBounds,
 } from "../types/workspace";
-
-const STORAGE_KEY = "om-desktop-state-v1";
-const PREFILL_KEY_PREFIX = "om-desktop-pending-prefill-v1:";
+import { summarizeHaltResponse, useDaemonStatus, type EmergencyModalState, type HaltAlertState } from "./daemonStatus";
+import { useOrderReservation } from "./orderReservation";
+import { useWorkspaceLayout } from "./workspaceLayout";
+import {
+  ackPendingPrefill,
+  applyPanelBoundsEvent,
+  applyPanelReattachEvent,
+  loadPrefs,
+  patchPersistedPrefs,
+  readPendingPrefill,
+  STORAGE_KEY,
+  type PersistedPrefs,
+} from "./workspacePrefs";
 
 export type { LatchAcquireResult, UnknownLatchEntry };
-
-export interface PersistedPrefs {
-  theme: ThemeMode;
-  activeLayoutId: string;
-  customLayouts: LayoutPreset[];
-  watchlists: Watchlist[];
-  activeWatchlistId: string;
-  shortcuts: ShortcutMap;
-  /** Detached panel window bounds & effective type/link per layout ID and slot ID — SOLE source of detached state (`X1-11`, `X1-14`). */
-  detachedByLayout: Record<string, Record<string, WindowBounds>>;
-}
-
-/**
- * Applies a native `om://panel-reattach` event only when it targets the currently active layout,
- * so a delayed `Destroyed` event from an inactive layout never erases its saved detached state (`X1-11`).
- */
-export function applyPanelReattachEvent(
-  prefs: PersistedPrefs,
-  payload: { layoutId?: string; slotId: string },
-): PersistedPrefs | null {
-  if (!payload.slotId) return null;
-  if (payload.layoutId && payload.layoutId !== prefs.activeLayoutId) {
-    return null;
-  }
-  const layoutId = payload.layoutId || prefs.activeLayoutId;
-  const layoutDetached = { ...(prefs.detachedByLayout[layoutId] || {}) };
-  if (!(payload.slotId in layoutDetached)) return null;
-  delete layoutDetached[payload.slotId];
-  return {
-    ...prefs,
-    detachedByLayout: { ...prefs.detachedByLayout, [layoutId]: layoutDetached },
-  };
-}
-
-/**
- * Merges geometry updates from `om://panel-bounds` into an existing detached slot entry
- * so effective `panelType` and `linkGroup` metadata are never overwritten (`X1-14`).
- */
-export function applyPanelBoundsEvent(
-  prefs: PersistedPrefs,
-  payload: { layoutId?: string; slotId: string; x?: number; y?: number; width: number; height: number },
-): PersistedPrefs | null {
-  if (!payload.slotId || !Number.isFinite(payload.width) || !Number.isFinite(payload.height)) {
-    return null;
-  }
-  const targetLayoutId = payload.layoutId || prefs.activeLayoutId;
-  const layoutDetached = prefs.detachedByLayout[targetLayoutId] || {};
-  const existing = layoutDetached[payload.slotId];
-  if (!existing) return null;
-  return {
-    ...prefs,
-    detachedByLayout: {
-      ...prefs.detachedByLayout,
-      [targetLayoutId]: {
-        ...layoutDetached,
-        [payload.slotId]: {
-          ...existing,
-          x: payload.x,
-          y: payload.y,
-          width: payload.width,
-          height: payload.height,
-        },
-      },
-    },
-  };
-}
-
-const DEFAULT_WATCHLISTS: Watchlist[] = [
-  {
-    id: "wl-core",
-    name: "Core Equity",
-    items: [
-      { exchange: "NSE", tradingsymbol: "INFY", note: "IT bellwether", group: "IT" },
-      { exchange: "NSE", tradingsymbol: "TCS", note: "Defensive IT", group: "IT" },
-      { exchange: "NSE", tradingsymbol: "RELIANCE", note: "Energy / Telecom", group: "Index" },
-    ],
-    showColumns: ["ltp", "chg", "vol", "note", "fresh"],
-    sortBy: "symbol",
-  },
-];
-
-function sanitizeSlotId(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9_-]/g, "");
-}
-
-function prefillStorageKey(targetLabel: string): string {
-  return `${PREFILL_KEY_PREFIX}${targetLabel}`;
-}
-
-function readPendingPrefill(targetLabel: string): TicketDraftPrefill | null {
-  try {
-    const key = prefillStorageKey(targetLabel);
-    const raw = localStorage.getItem(key);
-    if (!raw) return null;
-    return JSON.parse(raw) as TicketDraftPrefill;
-  } catch {
-    return null;
-  }
-}
-
-function ackPendingPrefill(targetLabel: string, nonce?: number): void {
-  try {
-    const key = prefillStorageKey(targetLabel);
-    if (nonce !== undefined) {
-      const raw = localStorage.getItem(key);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<TicketDraftPrefill>;
-        if (parsed.nonce !== undefined && parsed.nonce !== nonce) return;
-      }
-    }
-    localStorage.removeItem(key);
-  } catch {
-    // Ignore storage issues.
-  }
-}
-
-function computePopoutWindowLabel(popoutPanel: PanelType | null): string {
-  if (typeof window !== "undefined" && popoutPanel) {
-    const params = new URLSearchParams(window.location.search);
-    const slot = params.get("slot");
-    const layout = params.get("layout");
-    if (slot && layout) return `panel-l-${sanitizeSlotId(layout)}-s-${sanitizeSlotId(slot)}`;
-    if (slot) return `panel-slot-${sanitizeSlotId(slot)}`;
-  }
-  return "panel-order_ticket";
-}
-
-function loadPrefs(): PersistedPrefs {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<PersistedPrefs>;
-      return {
-        theme: parsed.theme === "light" || parsed.theme === "high-contrast" ? parsed.theme : "dark",
-        activeLayoutId: parsed.activeLayoutId || "intraday",
-        customLayouts: Array.isArray(parsed.customLayouts) ? parsed.customLayouts : [],
-        watchlists:
-          Array.isArray(parsed.watchlists) && parsed.watchlists.length > 0
-            ? parsed.watchlists
-            : DEFAULT_WATCHLISTS,
-        activeWatchlistId: parsed.activeWatchlistId || "wl-core",
-        shortcuts: { ...DEFAULT_SHORTCUTS, ...(parsed.shortcuts || {}) },
-        detachedByLayout:
-          parsed.detachedByLayout && typeof parsed.detachedByLayout === "object"
-            ? parsed.detachedByLayout
-            : {},
-      };
-    }
-  } catch {
-    // Fall back to safe defaults on corrupted localStorage.
-  }
-  return {
-    theme: "dark",
-    activeLayoutId: "intraday",
-    customLayouts: [],
-    watchlists: DEFAULT_WATCHLISTS,
-    activeWatchlistId: "wl-core",
-    shortcuts: { ...DEFAULT_SHORTCUTS },
-    detachedByLayout: {},
-  };
-}
-
-function patchPersistedPrefs(patch: Partial<PersistedPrefs>): PersistedPrefs {
-  const latest = loadPrefs();
-  const next = { ...latest, ...patch };
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // Ignore quota issues.
-  }
-  return next;
-}
-
-export interface EmergencyModalState {
-  kind: "none" | "flatten" | "resume" | "unlock" | "result" | "cancel_all";
-  title?: string;
-  warning?: string | null;
-  payload?: unknown;
-}
-
-/** Dedicated Halt alert state so Unlock/Flatten completions can NEVER overwrite a Halt warning (`C1-8`). */
-export interface HaltAlertState {
-  title: string;
-  warning: string | null;
-  payload: unknown;
-}
-
-function summarizeHaltResponse(resp: IpcResponse): HaltAlertState {
-  if (!resp.ok) {
-    return {
-      title: `HALT Failed (exit ${resp.exit_code})`,
-      warning: resp.error?.message || "Halt did not confirm completion.",
-      payload: resp,
-    };
-  }
-  const report = resp.data as unknown as Partial<HaltReportWire> | undefined;
-  const warnings: string[] = [];
-  if (report && report.halt_persisted === false) {
-    warnings.push("HALT WAS NOT PERSISTED TO LEDGER");
-  }
-  if (report?.ledger_errors && report.ledger_errors.length > 0) {
-    warnings.push(`${report.ledger_errors.length} ledger error(s)`);
-  }
-  const failedCancels = (report?.order_outcomes || []).filter(
-    (o) => typeof o.action === "object" && o.action !== null && "CancelFailed" in o.action,
-  );
-  if (failedCancels.length > 0) {
-    warnings.push(
-      `${failedCancels.length} cancel(s) failed: ${failedCancels
-        .map((f) => `${f.exchange}:${f.tradingsymbol}`)
-        .join(", ")}`,
-    );
-  }
-  if (warnings.length > 0) {
-    return {
-      title: "HALT Triggered WITH WARNINGS",
-      warning: warnings.join(" · "),
-      payload: resp,
-    };
-  }
-  return { title: "HALT Triggered", warning: null, payload: resp };
-}
+export type { EmergencyModalState, HaltAlertState };
+export type { PersistedPrefs };
+export { applyPanelBoundsEvent, applyPanelReattachEvent };
 
 export interface WorkspaceContextValue {
   client: IpcClient;
@@ -325,51 +97,92 @@ export interface WorkspaceContextValue {
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
 
+/**
+ * Composes preferences, daemon status, and the order latch.
+ * Effects stay here, in this order. Moving one into a hook would run it at a different time.
+ */
 export function WorkspaceProvider({
   children,
   clientOverride,
   isPopoutWindow = false,
   popoutPanel = null,
 }: {
-  children: React.ReactNode;
+  children: ReactNode;
   clientOverride?: IpcClient;
   isPopoutWindow?: boolean;
   popoutPanel?: PanelType | null;
 }) {
   const client = useMemo(() => clientOverride ?? createDefaultIpcClient(), [clientOverride]);
-  const [prefs, setPrefs] = useState<PersistedPrefs>(loadPrefs);
-  const [env, setEnv] = useState<RuntimeEnvInfo>({
-    account_id: "",
-    is_demo: false,
-    socket_path: "",
-    config_error: null,
+  const {
+    env,
+    setEnv,
+    envReady,
+    setEnvReady,
+    daemonConnected,
+    globalHaltWarning,
+    setGlobalHaltWarning,
+    mode,
+    riskState,
+    sessionState,
+    feedHealth,
+    emergencyModal,
+    setEmergencyModal,
+    haltAlert,
+    setHaltAlert,
+    refreshHeaderStatus,
+    triggerImmediateHalt,
+  } = useDaemonStatus(client);
+  const {
+    windowInstanceId,
+    activeUnknownLatch,
+    setActiveUnknownLatch,
+    tryAcquireUnknownLatch,
+    updateUnknownLatch,
+    forceLatchUnknownOrder,
+    reconcileRejectedLatch,
+    clearUnknownLatch,
+    noteDispatchSettled,
+    awaitWindowRegistration,
+    refreshNativeOrderLatch,
+  } = useOrderReservation(client, env.account_id);
+  const {
+    prefs,
+    setPrefs,
+    linkSymbols,
+    setLinkSymbols,
+    ticketPrefill,
+    setTicketPrefill,
+    paletteOpen,
+    setPaletteOpen,
+    boundsTimersRef,
+    startupReconciledRef,
+    myWindowLabel,
+    layouts,
+    activeLayout,
+    activeWatchlist,
+    reconcileDetachedWindows,
+    setTheme,
+    selectLayout,
+    saveCustomLayout,
+    deleteCustomLayout,
+    updatePanelType,
+    updatePanelLink,
+    detachPanel,
+    reattachPanel,
+    updatePanelBounds,
+    selectSymbol,
+    setActiveWatchlistId,
+    updateWatchlists,
+    commitShortcut,
+    openOrFocusTicket,
+  } = useWorkspaceLayout({
+    client,
+    isPopoutWindow,
+    popoutPanel,
+    mode,
+    setGlobalHaltWarning,
   });
-  const [envReady, setEnvReady] = useState(false);
-  const [daemonConnected, setDaemonConnected] = useState<boolean | null>(null);
-  const [globalHaltWarning, setGlobalHaltWarning] = useState<string | null>(null);
-  const [mode] = useState<TradingMode>("Paper");
 
-  const [linkSymbols, setLinkSymbols] = useState<Record<LinkGroup, SymbolRef>>(() => {
-    const defaults: Record<LinkGroup, SymbolRef> = {
-      none: { exchange: "NSE", tradingsymbol: "INFY", instrumentToken: 408065 },
-      A: { exchange: "NSE", tradingsymbol: "INFY", instrumentToken: 408065 },
-      B: { exchange: "NFO", tradingsymbol: "NIFTY27JAN25000CE", instrumentToken: 555001 },
-      C: { exchange: "NSE", tradingsymbol: "TCS", instrumentToken: 2953217 },
-      D: { exchange: "NSE", tradingsymbol: "RELIANCE", instrumentToken: 738561 },
-    };
-    if (typeof window !== "undefined") {
-      const p = new URLSearchParams(window.location.search);
-      const lg = p.get("link") as LinkGroup | null;
-      const ex = p.get("ex") as SymbolRef["exchange"] | null;
-      const sym = p.get("sym");
-      if (lg && ex && sym && lg in defaults) {
-        defaults[lg] = { exchange: ex, tradingsymbol: sym };
-      }
-    }
-    return defaults;
-  });
-
-  const windowInstanceId = useMemo(() => crypto.randomUUID(), []);
   useLayoutEffect(() => {
     registerLiveWindow(windowInstanceId);
     const onLeave = () => unregisterLiveWindow(windowInstanceId);
@@ -381,33 +194,6 @@ export function WorkspaceProvider({
       unregisterLiveWindow(windowInstanceId);
     };
   }, [windowInstanceId]);
-  const accountIdRef = React.useRef(env.account_id);
-  accountIdRef.current = env.account_id;
-  const myWindowLabel = useMemo(
-    () => (isPopoutWindow && popoutPanel === "order_ticket" ? computePopoutWindowLabel(popoutPanel) : null),
-    [isPopoutWindow, popoutPanel],
-  );
-
-  // Popout ticket windows read addressed draft WITHOUT erasing it until acknowledged (`X1-14`).
-  const [ticketPrefill, setTicketPrefill] = useState<TicketDraftPrefill | null>(() =>
-    myWindowLabel ? readPendingPrefill(myWindowLabel) : null,
-  );
-  const [activeUnknownLatch, setActiveUnknownLatch] = useState<UnknownLatchEntry | null>(null);
-  const startupReconciledRef = React.useRef(false);
-  const boundsTimersRef = React.useRef<Map<string, number>>(new Map());
-  const [riskState, setRiskState] = useState<{
-    isHalted: boolean;
-    isLocked: boolean;
-    haltReason: string | null;
-  } | null>(null);
-  const [sessionState, setSessionState] = useState("Connecting");
-  const [feedHealth, setFeedHealth] = useState<FeedHealth | "Unknown" | "Unavailable">("Unknown");
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [emergencyModal, setEmergencyModal] = useState<EmergencyModalState>({ kind: "none" });
-  const [haltAlert, setHaltAlert] = useState<HaltAlertState | null>(null);
-  const [panelOverrides, setPanelOverrides] = useState<
-    Record<string, { type?: PanelType; linkGroup?: LinkGroup }>
-  >({});
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", prefs.theme);
@@ -457,40 +243,6 @@ export function WorkspaceProvider({
       active = false;
     };
   }, [client]);
-
-  const refreshHeaderStatus = useCallback(async () => {
-    if (!envReady || !env.account_id) return;
-    const [ping, risk, sess] = await Promise.all([
-      client.call<{ feed_health?: FeedHealth }>({ op: "ping" }),
-      client.call<{ is_halted?: boolean; is_locked?: boolean; halt_reason?: string | null }>({
-        op: "risk_status",
-        account_id: env.account_id,
-        mode,
-      }),
-      client.call<{ session?: { state?: string } }>({
-        op: "session_status",
-        account_id: env.account_id,
-        mode,
-      }),
-    ]);
-
-    setDaemonConnected(ping.ok || risk.ok || sess.ok);
-    if (ping.ok && typeof ping.data?.feed_health === "string") setFeedHealth(ping.data.feed_health);
-    else if (!ping.ok) setFeedHealth("Unavailable");
-
-    if (risk.ok && risk.data) {
-      setRiskState({
-        isHalted: Boolean(risk.data.is_halted),
-        isLocked: Boolean(risk.data.is_locked),
-        haltReason: risk.data.halt_reason ?? null,
-      });
-    } else {
-      setRiskState(null);
-    }
-
-    if (sess.ok && sess.data?.session?.state) setSessionState(sess.data.session.state);
-    else setSessionState("Unavailable");
-  }, [client, envReady, env.account_id, mode]);
 
   useEffect(() => {
     if (!envReady) return;
@@ -604,82 +356,6 @@ export function WorkspaceProvider({
     }
   }, [myWindowLabel, ticketPrefill]);
 
-  const triggerImmediateHalt = useCallback(
-    async (note = "Operator pressed HALT") => {
-      if (!envReady || !env.account_id) {
-        const errResp: IpcResponse = {
-          schema_version: 1,
-          id: crypto.randomUUID(),
-          ok: false,
-          exit_code: 2,
-          error: { code: "ACCOUNT_NOT_READY", message: env.config_error || "Account not resolved yet", exit_code: 2 },
-        };
-        setHaltAlert({ title: "HALT Blocked", warning: errResp.error!.message, payload: errResp });
-        return errResp;
-      }
-      const resp = await client.call({
-        op: "risk_halt",
-        account_id: env.account_id,
-        mode,
-        note,
-      });
-      setHaltAlert(summarizeHaltResponse(resp));
-      void refreshHeaderStatus();
-      return resp;
-    },
-    [client, envReady, env.account_id, env.config_error, mode, refreshHeaderStatus],
-  );
-
-  const layouts = useMemo(() => [...BUILTIN_LAYOUTS, ...prefs.customLayouts], [prefs.customLayouts]);
-  const activeLayout = useMemo(() => {
-    const base = layouts.find((l) => l.id === prefs.activeLayoutId) ?? BUILTIN_LAYOUTS[0];
-    const detachedMap = prefs.detachedByLayout[base.id] || {};
-    return {
-      ...base,
-      panels: base.panels.map((p) => {
-        const ov = panelOverrides[p.id];
-        // `detachedByLayout` is the SOLE source of detached state (`X1-11`).
-        const detached = detachedMap[p.id] ?? null;
-        return {
-          ...p,
-          type: ov?.type ?? p.type,
-          linkGroup: ov?.linkGroup ?? p.linkGroup,
-          detached,
-        };
-      }),
-    };
-  }, [layouts, prefs.activeLayoutId, prefs.detachedByLayout, panelOverrides]);
-
-  // Shared window reconciliation helper used by startup, selectLayout, and deleteCustomLayout (`C4-2`, `X1-11`).
-  const reconcileDetachedWindows = useCallback(
-    (prevLayoutId: string | null, targetLayout: LayoutPreset, detachedByLayout: Record<string, Record<string, WindowBounds>>) => {
-      if (client.isPreview) return;
-      if (prevLayoutId && prevLayoutId !== targetLayout.id) {
-        const prevDetached = detachedByLayout[prevLayoutId] || {};
-        for (const oldSlotId of Object.keys(prevDetached)) {
-          void client.closePanelWindow(oldSlotId, prevLayoutId);
-        }
-      }
-      const nextDetached = detachedByLayout[targetLayout.id] || {};
-      for (const p of targetLayout.panels) {
-        const bounds = nextDetached[p.id];
-        if (!bounds) continue;
-        const effType = bounds.panelType ?? p.type;
-        const effLink = bounds.linkGroup ?? p.linkGroup;
-        const sym = linkSymbols[effLink];
-        void client.openPanelWindow(
-          effType,
-          `OM — ${PANEL_TITLES[effType]}`,
-          effLink,
-          sym.exchange,
-          sym.tradingsymbol,
-          { layoutId: targetLayout.id, slotId: p.id, ...bounds },
-        );
-      }
-    },
-    [client, linkSymbols],
-  );
-
   // Restore detached windows belonging to the active layout on startup (`X1-11`).
   useEffect(() => {
     if (!envReady || isPopoutWindow || client.isPreview || startupReconciledRef.current) return;
@@ -690,204 +366,6 @@ export function WorkspaceProvider({
       BUILTIN_LAYOUTS[0];
     reconcileDetachedWindows(null, target, latest.detachedByLayout);
   }, [envReady, isPopoutWindow, client.isPreview, reconcileDetachedWindows]);
-
-  const activeWatchlist =
-    prefs.watchlists.find((w) => w.id === prefs.activeWatchlistId) ?? prefs.watchlists[0];
-
-  const selectSymbol = useCallback((linkGroup: LinkGroup, sym: SymbolRef) => {
-    setLinkSymbols((prev) => ({ ...prev, [linkGroup]: sym }));
-    if (isTauriRuntime()) {
-      void emit("om://link-symbol", { linkGroup, symbol: sym });
-    }
-  }, []);
-
-  // Determine whether a ticket is docked in the CURRENT window (`X1-14`).
-  const hasTicketHere = isPopoutWindow
-    ? popoutPanel === "order_ticket"
-    : activeLayout.panels.some((p) => p.type === "order_ticket" && !p.detached);
-
-  const openOrFocusTicket = useCallback(
-    (prefill: TicketDraftPrefill) => {
-      if (hasTicketHere) {
-        setTicketPrefill(prefill);
-        return;
-      }
-      if (!client.isPreview) {
-        // Always resolve the active layout's detached ticket from EVERY source window (`X1-14`).
-        const latest = loadPrefs();
-        const layout =
-          [...BUILTIN_LAYOUTS, ...latest.customLayouts].find((l) => l.id === latest.activeLayoutId) ??
-          BUILTIN_LAYOUTS[0];
-        const detachedMap = latest.detachedByLayout[layout.id] || {};
-        // Resolve detached ticket using effective persisted panelType so converted slots are found (`X1-14`).
-        const detachedTicket = layout.panels.find((p) => {
-          const entry = detachedMap[p.id];
-          if (!entry) return false;
-          return (entry.panelType ?? p.type) === "order_ticket";
-        });
-        const detachedBounds = detachedTicket ? detachedMap[detachedTicket.id] : undefined;
-        const targetLabel = detachedTicket
-          ? `panel-l-${sanitizeSlotId(layout.id)}-s-${sanitizeSlotId(detachedTicket.id)}`
-          : "panel-order_ticket";
-        try {
-          localStorage.setItem(prefillStorageKey(targetLabel), JSON.stringify(prefill));
-        } catch {
-          // Ignore quota issues.
-        }
-        if (isTauriRuntime()) {
-          void emit("om://ticket-prefill", { targetLabel, prefill });
-        }
-        void client.openPanelWindow(
-          "order_ticket",
-          "OM — Order Ticket",
-          detachedBounds?.linkGroup ?? detachedTicket?.linkGroup ?? "A",
-          prefill.exchange,
-          prefill.tradingsymbol,
-          detachedTicket && detachedBounds
-            ? { layoutId: layout.id, slotId: detachedTicket.id, ...detachedBounds }
-            : undefined,
-        );
-      } else {
-        setTicketPrefill(prefill);
-        setPanelOverrides({});
-        setPrefs(patchPersistedPrefs({ activeLayoutId: "intraday" }));
-      }
-    },
-    [hasTicketHere, client],
-  );
-
-  const detachPanel = useCallback(
-    (slot: PanelSlot) => {
-      const latest = loadPrefs();
-      const layoutId = activeLayout.id;
-      const existing = latest.detachedByLayout[layoutId]?.[slot.id] ?? slot.detached;
-      const bounds: WindowBounds = existing
-        ? { ...existing, panelType: slot.type, linkGroup: slot.linkGroup }
-        : { width: 760, height: 580, panelType: slot.type, linkGroup: slot.linkGroup };
-      const nextDetached = {
-        ...latest.detachedByLayout,
-        [layoutId]: { ...(latest.detachedByLayout[layoutId] || {}), [slot.id]: bounds },
-      };
-      setPrefs(patchPersistedPrefs({ detachedByLayout: nextDetached }));
-      const sym = linkSymbols[slot.linkGroup];
-      void client.openPanelWindow(
-        slot.type,
-        `OM — ${PANEL_TITLES[slot.type]}`,
-        slot.linkGroup,
-        sym.exchange,
-        sym.tradingsymbol,
-        { layoutId, slotId: slot.id, ...bounds },
-      );
-    },
-    [activeLayout.id, linkSymbols, client],
-  );
-
-  const reattachPanel = useCallback(
-    (slotId: string) => {
-      const latest = loadPrefs();
-      const layoutId = activeLayout.id;
-      const layoutDetached = { ...(latest.detachedByLayout[layoutId] || {}) };
-      delete layoutDetached[slotId];
-      setPrefs(
-        patchPersistedPrefs({
-          detachedByLayout: { ...latest.detachedByLayout, [layoutId]: layoutDetached },
-        }),
-      );
-      if (!client.isPreview) {
-        void client.closePanelWindow(slotId, layoutId);
-      }
-    },
-    [activeLayout.id, client],
-  );
-
-  const updatePanelBounds = useCallback(
-    (slotId: string, bounds: WindowBounds) => {
-      const latest = loadPrefs();
-      const updated = applyPanelBoundsEvent(latest, { layoutId: activeLayout.id, slotId, ...bounds });
-      if (!updated) return;
-      setPrefs(patchPersistedPrefs({ detachedByLayout: updated.detachedByLayout }));
-    },
-    [activeLayout.id],
-  );
-
-  // Only persist Halt shortcut AFTER native OS registration succeeds (`C1-9`).
-  const commitShortcut = useCallback(
-    async (action: ShortcutAction, value: string): Promise<{ ok: boolean; error?: string }> => {
-      if (action === "halt") {
-        const reg = await client.registerHaltShortcut(value, mode);
-        if (!reg.ok) {
-          setGlobalHaltWarning(
-            `Could not bind '${value}' (${reg.error || "OS rejected"}); keeping '${prefs.shortcuts.halt}' active.`,
-          );
-          return {
-            ok: false,
-            error: `OS rejected '${value}'; keeping '${prefs.shortcuts.halt}' active (${reg.error || "error"})`,
-          };
-        }
-        setGlobalHaltWarning(null);
-      }
-      const latest = loadPrefs();
-      setPrefs(patchPersistedPrefs({ shortcuts: { ...latest.shortcuts, [action]: value } }));
-      return { ok: true };
-    },
-    [client, mode, prefs.shortcuts.halt],
-  );
-
-  const tryAcquireUnknownLatch = useCallback(
-    (entry: UnknownLatchEntry): LatchAcquireResult =>
-      tryAcquireLatch(env.account_id, windowInstanceId, entry, setActiveUnknownLatch),
-    [env.account_id, windowInstanceId],
-  );
-
-  const updateUnknownLatch = useCallback(
-    (requestId: string, status: "in_flight" | "unknown") => {
-      updateLatchStatus(env.account_id, requestId, status, setActiveUnknownLatch);
-    },
-    [env.account_id],
-  );
-
-  const forceLatchUnknownOrder = useCallback(
-    (entry: UnknownLatchEntry) => {
-      forceUnknownLatch(env.account_id, windowInstanceId, entry, setActiveUnknownLatch);
-    },
-    [env.account_id, windowInstanceId],
-  );
-
-  const reconcileRejectedLatch = useCallback(
-    (rejectedRequestId: string) =>
-      reconcileRejectedReservation(
-        env.account_id,
-        rejectedRequestId,
-        client.getOrderLatch?.bind(client),
-        setActiveUnknownLatch,
-      ),
-    [env.account_id, client],
-  );
-
-  const clearUnknownLatch = useCallback(
-    (expectedRequestId?: string) =>
-      clearLatch(
-        env.account_id,
-        expectedRequestId,
-        client.clearOrderLatch?.bind(client),
-        setActiveUnknownLatch,
-      ),
-    [env.account_id, client],
-  );
-
-  const awaitWindowRegistration = useCallback(
-    () => windowRegistration(windowInstanceId),
-    [windowInstanceId],
-  );
-
-  const noteDispatchSettled = useCallback((requestId: string, outcome: "accepted" | "refused") => {
-    noteLatchSettled(accountIdRef.current, requestId, outcome, setActiveUnknownLatch);
-  }, []);
-
-  const refreshNativeOrderLatch = useCallback(
-    () => refreshLatchFromNative(() => accountIdRef.current, client.getOrderLatch?.bind(client), setActiveUnknownLatch),
-    [client],
-  );
 
   useEffect(() => {
     if (!env.account_id) return;
@@ -917,67 +395,14 @@ export function WorkspaceProvider({
     globalHaltWarning,
     mode,
     theme: prefs.theme,
-    setTheme: (theme) => setPrefs(patchPersistedPrefs({ theme })),
+    setTheme,
     layouts,
     activeLayout,
-    selectLayout: (id) => {
-      setPanelOverrides({});
-      const latest = loadPrefs();
-      const prevId = latest.activeLayoutId;
-      const target = [...BUILTIN_LAYOUTS, ...latest.customLayouts].find((l) => l.id === id) ?? BUILTIN_LAYOUTS[0];
-      setPrefs(patchPersistedPrefs({ activeLayoutId: id }));
-      reconcileDetachedWindows(prevId, target, latest.detachedByLayout);
-    },
-    saveCustomLayout: (name) => {
-      const clean = name.trim();
-      if (!clean) return;
-      const id = `custom-${Date.now()}`;
-      // Strip `detached` from saved panel slots so `detachedByLayout` is the sole authority (`X1-11`).
-      const saved: LayoutPreset = {
-        ...activeLayout,
-        id,
-        name: clean,
-        builtIn: false,
-        panels: activeLayout.panels.map(({ detached: _d, ...rest }) => rest),
-      };
-      const seededDetached: Record<string, WindowBounds> = {};
-      for (const p of activeLayout.panels) {
-        if (p.detached) seededDetached[p.id] = { ...p.detached };
-      }
-      setPanelOverrides({});
-      const latest = loadPrefs();
-      const prevId = latest.activeLayoutId;
-      const nextDetachedByLayout = { ...latest.detachedByLayout, [id]: seededDetached };
-      setPrefs(
-        patchPersistedPrefs({
-          customLayouts: [...latest.customLayouts, saved],
-          activeLayoutId: id,
-          detachedByLayout: nextDetachedByLayout,
-        }),
-      );
-      reconcileDetachedWindows(prevId, saved, nextDetachedByLayout);
-    },
-    deleteCustomLayout: (id) => {
-      const latest = loadPrefs();
-      const prevId = latest.activeLayoutId;
-      const nextDetached = { ...latest.detachedByLayout };
-      delete nextDetached[id];
-      const nextActiveId = prevId === id ? "intraday" : prevId;
-      setPrefs(
-        patchPersistedPrefs({
-          customLayouts: latest.customLayouts.filter((l) => l.id !== id),
-          activeLayoutId: nextActiveId,
-          detachedByLayout: nextDetached,
-        }),
-      );
-      if (prevId === id) {
-        reconcileDetachedWindows(prevId, BUILTIN_LAYOUTS[0], latest.detachedByLayout);
-      }
-    },
-    updatePanelType: (panelId, type) =>
-      setPanelOverrides((prev) => ({ ...prev, [panelId]: { ...prev[panelId], type } })),
-    updatePanelLink: (panelId, linkGroup) =>
-      setPanelOverrides((prev) => ({ ...prev, [panelId]: { ...prev[panelId], linkGroup } })),
+    selectLayout,
+    saveCustomLayout,
+    deleteCustomLayout,
+    updatePanelType,
+    updatePanelLink,
     detachPanel,
     reattachPanel,
     updatePanelBounds,
@@ -985,8 +410,8 @@ export function WorkspaceProvider({
     selectSymbol,
     watchlists: prefs.watchlists,
     activeWatchlist,
-    setActiveWatchlistId: (id) => setPrefs(patchPersistedPrefs({ activeWatchlistId: id })),
-    updateWatchlists: (next) => setPrefs(patchPersistedPrefs({ watchlists: next })),
+    setActiveWatchlistId,
+    updateWatchlists,
     shortcuts: prefs.shortcuts,
     commitShortcut,
     ticketPrefill,
