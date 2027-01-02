@@ -37,7 +37,7 @@ The first `order buy` only previews. Flatten also halts the account; `tt risk re
 ```mermaid
 flowchart LR
     TT["tt<br/>command line"] -->|local socket| CORE["om-core<br/>the service"]
-    UI["Desktop terminal<br/>(planned)"] -.-> CORE
+    UI["Desktop terminal"] --> CORE
     CORE --> RISK["Risk Gate and<br/>order execution"]
     RISK --> LEDGER[("Ledger and<br/>audit log")]
     RISK --> PAPER["Paper engine"]
@@ -96,14 +96,14 @@ Open the live blueprint directly in your browser (or download [docs/design-visua
 | Part | Responsibility | Status |
 | --- | --- | --- |
 | [om-domain](crates/om-domain/) | Exact decimal money, 10-state order lifecycle, client tags, order matching, strict risk configuration | ✅ Phase 1A |
-| [om-storage](crates/om-storage/) | SQLite ledger (Migrations 001–004), tamper-evident HMAC-SHA256 audit log, macOS Keychain | ✅ Phase 1A |
+| [om-storage](crates/om-storage/) | SQLite ledger (Migrations 001–006), tamper-evident HMAC-SHA256 audit log, macOS Keychain | ✅ Phase 1A; schema through Migration 006 |
 | [om-broker](crates/om-broker/) | Broker contract, Kite Connect and `kite` CLI adapters, market-feed decoding, instruments, pre-market checks | ✅ Phase 1B |
 | [om-risk](crates/om-risk/) | Risk Gate (`RSK-1..11`), order execution, restart recovery, Halt and Flatten, paper trading | ✅ Phase 1C |
-| [om-ipc](crates/om-ipc/) | Versioned local IPC messages and socket/folder resolution shared by clients and service (`ADR-28`, `ADR-29`) | ✅ Phase 1D |
+| [om-ipc](crates/om-ipc/) | Versioned local IPC messages, typed human replies, and socket/folder resolution shared by clients and service (`ADR-28`, `ADR-29`) | ✅ Phase 1D |
 | [om-core](crates/om-core/) | Running service: one thread per account, reconciliation with the broker, live prices, demo mode, local socket | ✅ Phase 1D |
-| [tt](crates/tt/) | Thin command line with previews, JSON output and fixed exit codes (`0`, `2`–`7`) | ✅ Phase 1D |
+| [tt](crates/tt/) | Thin command line with previews, typed human views, JSON output and fixed exit codes (`0`, `2`–`7`) | ✅ Phase 1D |
 | [om-market-history](crates/om-market-history/) · [DuckDB adapter](crates/om-market-history-duckdb/) | Ticks and candles, kept apart from the order ledger (`ADR-23`) | ✅ Phase 1D |
-| [Desktop terminal](desktop/) | Multi-monitor trading workspace (Tauri v2 + React/TypeScript). Chart indicators and alerts are still planned | ✅ Phase 1E-1, awaiting sign-off |
+| [Desktop terminal](desktop/) | Multi-monitor trading workspace (Tauri v2 + React/TypeScript). Chart indicators and alerts are still planned | ✅ Phase 1E-1, signed off on 2027-01-02 |
 
 See [docs/IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) for the capability matrix and [docs/history/phase-1d-signoff.md](docs/history/phase-1d-signoff.md) for the latest measured timings, test counts, and release verification results.
 
@@ -234,7 +234,8 @@ Before a commit or pull request, run all [standard verification commands](docs/D
 | **1C · `v0.4`–`v0.4.1`** | ✅ Done | [om-risk](crates/om-risk/) (fail-closed Risk Gate `RSK-1..11`, account-owned `AccountExecutor`, exit-first `8/s` + `400/min` queue, `recover_account`, batched Halt & durable per-leg Flatten, offline Paper Engine with checked saves & April 2026 `charges.toml`) | [Phase 1C review](docs/history/phase-1c-review.md) |
 | **1D · `v0.5`** | ✅ Done | [om-ipc](crates/om-ipc/), [om-core](crates/om-core/) service (one thread per account, Halt first, reconciliation, live Kite feed, `OM_DEMO=1`, local socket), [tt](crates/tt/) CLI (`--json`, exit codes `0`, `2`–`7`), and market history with optional DuckDB/Parquet store | [Phase 1D review](docs/history/phase-1d-review.md) · [Phase 1D sign-off](docs/history/phase-1d-signoff.md) |
 | **1F · `v0.6`** | ✅ Done | Operational hardening (`SEC-2` device-authenticated trading lock, `SEC-3` encrypted backup & recoverable `--restore`, non-blocking OAuth & feed supervision, Paper delta journal, safe EOD order resolution, durable `ist_date` accepted diffs, exact-decimal margin estimate, `tt` CLI polish), `ACT-1..5` & `ACT-7..12` drills (`ACT-6` deferred to R2), 10-day clock-advancing soak, full-session `NFR-3` RSS check, and confirmed 2027 MCX/CDS calendars | [Phase 1F review](docs/history/phase-1f-review.md) · [Phase 1F sign-off](docs/history/phase-1f-signoff.md) |
-| **1E-1** | ✅ Built, awaiting sign-off | Desktop terminal core: backwards-compatible IPC, Tauri v2 shell with no credentials, layouts, link groups, command palette, watchlists, 5-level depth, preview-first Paper ticket, blotter, health, and a fail-closed order latch. Chart indicators and alerts remain planned | [Phase 1E-1 review](docs/history/phase-1e-1-review.md) |
+| **1E-1** | ✅ Signed off on 2027-01-02 | Desktop terminal core: backwards-compatible IPC, Tauri v2 shell with no credentials, layouts, link groups, command palette, watchlists, 5-level depth, preview-first Paper ticket, blotter, health, and a fail-closed order latch. Chart indicators and alerts remain planned | [Phase 1E-1 review](docs/history/phase-1e-1-review.md) |
+| **Maintainability** | Open, awaiting sign-off | Ledger writes, accepted position differences (`clean_exit`, Migration 006), one trading-lock path, and typed `tt` human views. [Pull request 19](https://github.com/puneetvyas/OM/pull/19). `v0.6` stays the latest tag | [Section 11](docs/history/phase-1e-1-review.md#11-whole-codebase-maintainability-review-claude-senior-reviewer) |
 | **R2** | Planned | Manual live execution via Kite Connect after R1 exit (10 real trading days) and [R2 pre-live checks (`L-1`–`L-4`)](docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live) & [`Z-7`–`Z-8`](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live) *(verified: `L-5`, `Z-1`–`Z-6`; `L-3` round-trip passed, rebuild check open)* | [DECISIONS.md](docs/DECISIONS.md) |
 | **R3–R4** | Planned | Isolated Python strategy runtime & backtesting (`R3`); market replay, scanner, option stress testing & Console imports (`R4`) | [IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) |
 

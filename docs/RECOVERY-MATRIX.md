@@ -131,9 +131,9 @@ The same steps run every 60 s, after each feed connection and on `tt reconcile`.
 | A Halt is waiting | Reconciliation stops, the Halt runs, then it starts again |
 | New ledger, but the broker has orders or positions | Halt until the operator resumes (`ADR-13`) |
 
-| Persisted across restarts (Migration 005) | Effect |
+| Persisted across restarts (Migrations 005 and 006) | Effect |
 | --- | --- |
-| Accepted position differences (`ist_date`-scoped) | Survive a **clean shutdown** and restart on the same IST trading day (gated by a clean-shutdown sentinel cleared on startup); expire automatically on the next IST day, prune immediately when resolved, and fail closed (discarded -> account halts again on mismatch) after an unclean exit, crash, or failed prune |
+| Accepted position differences (`ist_date`-scoped, `clean_exit`) | Survive a **clean shutdown** and a restart on the same IST trading day when `clean_exit` is 1. Startup loads them only in that case, then writes them back with `clean_exit` = 0 before trusting them. If that write fails, the account does not start. After the flag is cleared, a crash or a prune that never lands leaves the next start empty, so the same mismatch halts again. They expire on the next IST day and are removed as soon as the difference returns to zero |
 | Trading lock (`SEC-2`, `trading_lock_state`) | Manual or idle lock survives daemon restarts and withdraws queued Entry orders until unlocked with OS device authentication (`tt risk unlock --confirm --note "..."`) |
 
 | Lost at restart | Effect |

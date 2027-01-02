@@ -2,7 +2,7 @@
 
 - **Branch:** `phase-1e-1` (from `main` @ `dfc7e67`)
 - **Date:** 2027-01-02
-- **Status:** Implemented, locally verified, and **APPROVED by both Claude CLI and Codex CLI (0 blocking)** on tree `8d464aa88399`. Awaiting explicit operator sign-off and PR merge.
+- **Status:** Implemented, locally verified, and **APPROVED by both Claude CLI and Codex CLI (0 blocking)** on tree `8d464aa88399`. Signed off on 2027-01-02 and merged in pull request 17.
 - **Trading:** paper only. The desktop holds no broker credentials.
 
 ## 1. Deliverables
@@ -47,7 +47,7 @@ Rounds 9–16 kept a pending reservation until native code could see the owner, 
 
 ## 3. Still required before the next phase
 
-Operator sign-off and merge of the `phase-1e-1` pull request. Do not start the rest of Phase 1E until that sign-off.
+Completed. The operator signed off on 2027-01-02 and pull request 17 is merged. See section 7.
 
 ## 4. Maintainability review (Claude, senior reviewer)
 
@@ -85,11 +85,11 @@ This was not a full line-by-line correctness audit. `om-domain`, `om-risk` and `
 
 | ID | Where | Finding | Suggested fix | Status |
 | --- | --- | --- | --- | --- |
-| **M1-5** | `actor/runtime.rs:57-64`, `reconciler/cycle.rs:36-38`, `actor/commands/risk.rs:182-184` | Accepted position differences are three loose fields changed from three files. A false instrument named `__SESSION_CLEAN__` is stored in the same map to mark a clean exit. The instrument key is also formatted separately in `cycle.rs` and `positions.rs`; if one changes, accepted positions stop matching. | One `AcceptedDifferences` type that owns the map, date, unsaved flag, expiry and saving. Store the clean-exit mark in its own column. One function builds the key. | Open |
-| **M1-6** | `actor/runtime.rs:128,335`, `actor/commands/risk.rs:66,104` | The trading lock has the same problem. `TradingLockState` holds the state, but locking, withdrawing queued entries, saving and retrying are repeated by its callers. | One `lock_trading_now(reason)` path and one save method. Move restoring the lock out of `build_runtime` (139 lines). | Open |
+| **M1-5** | `actor/runtime.rs:57-64`, `reconciler/cycle.rs:36-38`, `actor/commands/risk.rs:182-184` | Accepted position differences are three loose fields changed from three files. A false instrument named `__SESSION_CLEAN__` is stored in the same map to mark a clean exit. The instrument key is also formatted separately in `cycle.rs` and `positions.rs`; if one changes, accepted positions stop matching. | One `AcceptedDifferences` type that owns the map, date, unsaved flag, expiry and saving. Store the clean-exit mark in its own column. One function builds the key. | Closed. Commit `c2f72e2`. |
+| **M1-6** | `actor/runtime.rs:128,335`, `actor/commands/risk.rs:66,104` | The trading lock has the same problem. `TradingLockState` holds the state, but locking, withdrawing queued entries, saving and retrying are repeated by its callers. | One `lock_trading_now(reason)` path and one save method. Move restoring the lock out of `build_runtime` (139 lines). | Closed. Commit `d763fd3`. |
 | **M1-7** | `actor/mod.rs:175-430`, `actor/commands/account.rs:61-140` | `AccountActorHandle::execute` now contains sign-in, backup and device authentication. The actor keeps second versions of them: its sign-in and sign-out handlers cannot be reached, because `execute` always answers first, and its backup handlers run only when no backup service is configured. | Move the work to an `off_actor` module. Delete the unreachable handlers. Keep one backup path. | Open |
 | **M1-8** | `actor/commands/orders.rs:405-622` | `resolve_prior_day_order` is 218 lines in a 963-line file: validation, broker check, event choice, saving and releasing held symbols. | Move it to `commands/prior_day.rs` in those steps. Share the "is from a prior IST day" rule with `reconciler/eod.rs`. | Open |
-| **M1-9** | `om-storage/src/ledger/` | The audited-write sequence (check integrity, copy key and head, transaction, append, commit, update head, save anchor) is written out 14 times, up from 9. A missed step would weaken the audit chain. | One `audited_write(event, payload, work)` helper. | Open |
+| **M1-9** | `om-storage/src/ledger/` | The audited-write sequence (check integrity, copy key and head, transaction, append, commit, update head, save anchor) is written out 14 times, up from 9. A missed step would weaken the audit chain. | One `audited_write(event, payload, work)` helper. | Closed. Commit `42cca55`. |
 | **M1-10** | `session_ctl.rs`, `main.rs:38` and `main.rs:267` | Kite sign-in sits outside `src/daemon/`, where `AGENTS.md` puts concrete broker code, and the account's status reply names `kite_session`. `main.rs::run` is 187 lines, and argument parsing and restore are also in `main.rs`. | Keep the `SessionController` trait where it is and move the Kite implementation to `daemon/`. Move the one-shot utilities to `daemon/cli.rs`. | Open |
 | **M1-11** | `desktop/src/services/ipcClient.ts`, `desktop/src/types/ipc.ts`, `desktop/src/__tests__/tradingSafety.test.tsx` (2,118 lines), `crates/om-core/tests/phase_1f_features.rs` (1,631 lines) | The sample broker for browser preview shares a file with the real client. IPC types and `commandMayChangeOrders` are copied by hand from Rust, and a change in Rust does not fail a TypeScript check. Two test files are too large to navigate, and one is named after a phase. | Move the preview client to its own file. Check the TypeScript types against JSON examples produced by Rust. Split the tests by behaviour. | Open |
 
@@ -333,7 +333,7 @@ Desktop `tsc --noEmit` passed and `vitest` passed 67 tests on this tree before t
 
 | ID | Severity | Where | Finding | Suggested fix | Status |
 | --- | --- | --- | --- | --- | --- |
-| **M4-1** | P2, docs | `docs/DESIGN.md:513`; `docs/history/README.md:18`; `docs/history/phase-1e-1-review.md:5,48-50` | Section 7 now records the operator's Phase 1E-1 sign-off and IMPLEMENTATION-STATUS.md agrees, but the DESIGN.md roadmap row, the history index and the review file's own status header still say the phase is awaiting sign-off. Section 3 of the review also still lists sign-off and merge as required. Readers get conflicting release status. | Update the DESIGN.md row, the history README row and the review status header to say signed off on 2027-01-02 and merged in pull request 17. Mark section 3 as completed, pointing to section 7. | Open |
+| **M4-1** | P2, docs | `docs/DESIGN.md:513`; `docs/history/README.md:18`; `docs/history/phase-1e-1-review.md:5,48-50` | Section 7 now records the operator's Phase 1E-1 sign-off and IMPLEMENTATION-STATUS.md agrees, but the DESIGN.md roadmap row, the history index and the review file's own status header still say the phase is awaiting sign-off. Section 3 of the review also still lists sign-off and merge as required. Readers get conflicting release status. | Update the DESIGN.md row, the history README row and the review status header to say signed off on 2027-01-02 and merged in pull request 17. Mark section 3 as completed, pointing to section 7. | Closed. Commit `75514e8`. |
 
 The pull request is not merged.
 
@@ -363,3 +363,40 @@ Desktop `tsc --noEmit` passed and `vitest` passed 68 tests. The loop verify pass
 | **X1-1** | P0, safety | `desktop/src/services/orderDispatch.ts:175-181` | If a competing confirm is rejected by the native gate, its reconciliation read can return the live reservation after the winning window has recorded an unknown outcome. Reconciliation overwrites that same request's unknown latch with native-acknowledged in_flight. The next empty read then unlocks the ticket without operator clear, allowing a duplicate order. | Share the same-request unknown-preservation rule between refresh and rejected-dispatch reconciliation. Add a regression test that records unknown while the reconciliation read is pending, then returns in_flight followed by an empty read. | Closed. `preservedUnknownLatch` is used by refresh and `reconcileRejectedLatch`. The test is `keeps an unknown latch when a rejected confirm reconciles a live reservation`. Commit `828d978`. |
 
 `M4-1` stays open and does not block. The pull request is not merged. Merge waits for the operator's sign-off.
+
+## 11. Whole-codebase maintainability review (Claude, senior reviewer)
+
+- **Date:** 2027-01-02
+- **Scope:** the whole tree at `origin/main` `85e9633` (pull request 18 merged), with a full read of the changes made after `30a4a0c`.
+- **Verdict:** the code is modular and the architecture is clean. Maintainability is good but is under pressure in a few large files. There are no blocking findings. `M5-1`, `M1-5`, `M1-6` and `M1-9` should be fixed before the next feature phase.
+
+### What holds
+
+- Crate dependencies follow `om-core → om-risk → om-broker → om-storage → om-domain`. `tt` and the desktop shell depend only on `om-ipc`, `om-domain` and `om-market-history`. DuckDB is optional.
+- Real broker orders are placed, modified and cancelled only in `om-risk/src/execution/`.
+- The desktop order rules are in one module without React. The changes after `30a4a0c` stay in it, and both paths that read the native reservation share one guard.
+- There are no `TODO`, `FIXME` or `HACK` markers.
+
+### Checks run
+
+`cargo fmt`, root and desktop `cargo clippy -D warnings`, `tsc --noEmit`, and the blueprint, traceability and link checks pass. Root `cargo test`: 234 passed, 9 ignored tests not run. Desktop: `vitest` 68 passed, `cargo test` 11 passed.
+
+### New findings, not blocking
+
+| ID | Where | Finding | Suggested fix | Status |
+| --- | --- | --- | --- | --- |
+| **M5-1** | `crates/tt/src/render.rs:84` (`render_human_summary`, 287 lines) | The CLI guesses which view to print from the fields in the reply, in six ordered checks, although the caller knows which command it sent. Adding a field to one reply can select another command's view. Values are read from untyped JSON with defaults, so a renamed `quantity` field would print a position of `0` instead of failing. In a trading client, a wrong number is worse than an error. | Choose the view from the command. Give each view its own function and a typed reply struct in `om-ipc`. If a reply does not match its type, print the JSON with a warning. | Closed. Commit `652c30c`. |
+| **M5-2** | `crates/om-risk/src/controls/halt.rs`, `controls/flatten.rs` | Seven functions silence `too_many_arguments`. Most pass the same group: executor, ledger, last known orders, positions, holdings and two clocks. A new input to Halt or Flatten must be threaded through each of them. | One `StopContext` struct for the shared inputs, and one struct for the two error lists in `cancel_or_block_in_memory_and_broker`. | Open |
+| **M5-3** | `crates/om-storage/src/backup.rs` (1,035 lines before its tests) | One file holds the archive format, encryption, backup creation, restore with rollback, and file permission helpers. Restore is the riskiest part and is the hardest to find. | Split into `backup/{format,crypto,create,restore,fs}.rs`, as moves only. | Open |
+| **M5-4** | `docs/IMPLEMENTATION-STATUS.md:7` | The page says the maintainability review is open, but pull request 18 is merged. `M4-1` lists three more pages with old sign-off text. | Update all four together. | Closed. Commit `7b3be75`. |
+
+### Still open from earlier rounds
+
+`M1-5` to `M1-11`, `M2-3` to `M2-5` and `M4-1`. No Rust file under `crates/` changed after `30a4a0c`, so the `M1` findings there stand as written. `tradingSafety.test.tsx` (`M1-11`) grew from 2,118 to 2,313 lines.
+
+### Order of work
+
+1. `M1-9`, `M1-5` and `M1-6`: audit writes, accepted differences and the trading lock. A mistake there affects safety.
+2. `M5-1`, because the CLI is the main product.
+3. `M5-2`, `M5-3`, `M1-7`, `M1-8`, `M1-10`, `M2-4` and `M2-5`, as moves without behaviour changes, before the next feature that touches each file.
+4. `M1-11` and `M2-3` with the next desktop change. `M4-1` and `M5-4` in the first commit.

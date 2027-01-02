@@ -36,6 +36,15 @@ pub(crate) fn start_of_ist_day(now_utc: DateTime<Utc>) -> DateTime<Utc> {
         .map_or(now_utc, |t| t.with_timezone(&Utc))
 }
 
+/// `EXCHANGE:SYMBOL:PRODUCT`. One function builds this so a resume and a later compare agree.
+pub(crate) fn position_instrument_key(
+    exchange: Exchange,
+    symbol: &str,
+    product: Product,
+) -> String {
+    format!("{exchange:?}:{symbol}:{product:?}")
+}
+
 /// One instrument on which OM and the broker disagree about the traded quantity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PositionMismatch {
@@ -72,13 +81,13 @@ pub fn detect_position_mismatches(
     // Keyed by display name so that the output order is stable.
     let mut net: BTreeMap<String, (i64, i64)> = BTreeMap::new();
     for ((exchange, symbol, product), qty) in ledger_net {
-        net.entry(format!("{exchange:?}:{symbol}:{product:?}"))
+        net.entry(position_instrument_key(*exchange, symbol, *product))
             .or_default()
             .0 += qty;
     }
     for p in broker_positions {
         let symbol = p.tradingsymbol.to_ascii_uppercase();
-        net.entry(format!("{:?}:{symbol}:{:?}", p.exchange, p.product))
+        net.entry(position_instrument_key(p.exchange, &symbol, p.product))
             .or_default()
             .1 += p.quantity - p.overnight_quantity;
     }

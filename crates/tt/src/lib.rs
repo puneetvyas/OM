@@ -86,9 +86,9 @@ where
         let _ = writeln!(stderr, "request_id={id}");
     }
 
-    let error = match sender(&IpcRequest::new(ipc_cmd)) {
+    let error = match sender(&IpcRequest::new(ipc_cmd.clone())) {
         Ok(response) => {
-            render_response(&response, cli.json, stdout, stderr);
+            render_response(&response, &ipc_cmd, cli.json, stdout, stderr);
             return response.exit_code;
         }
         Err(error) => error,

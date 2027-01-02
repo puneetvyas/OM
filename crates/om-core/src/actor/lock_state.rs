@@ -5,7 +5,10 @@
 //! Safety and read operations — Halt, Cancel, Flatten, status, reconciliation, and Unlock —
 //! remain available at all times.
 
+use crate::clock::Now;
 use chrono::{DateTime, Utc};
+use om_domain::TradingMode;
+use om_storage::Ledger;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
@@ -34,6 +37,73 @@ impl TradingLockState {
             locked: false,
             reason: None,
             locked_utc: None,
+        }
+    }
+
+    /// Loads the persisted lock. An unlocked row whose idle window has already elapsed, or a
+    /// missing row that cannot be saved, starts locked.
+    pub(super) fn restore(
+        ledger: &mut Ledger,
+        account_id: &str,
+        mode: TradingMode,
+        timeout_secs: u64,
+        now: Now,
+    ) -> Result<Self, String> {
+        match ledger
+            .load_trading_lock_state(account_id, mode)
+            .map_err(|e| format!("cannot load trading lock state: {e}"))?
+        {
+            Some(row) => {
+                // Fail closed across restarts: if the persisted row is unlocked but the idle
+                // window has already elapsed since its `updated_utc` (or wall clock rolled backwards),
+                // start locked even if a prior idle-lock write failed before shutdown.
+                let elapsed_secs = (now.utc - row.updated_utc).num_seconds();
+                let idle_expired = !row.is_locked
+                    && (elapsed_secs < 0 || (elapsed_secs as u64) >= timeout_secs.max(1));
+                if idle_expired {
+                    Ok(Self::from_persisted(
+                        timeout_secs,
+                        now.mono,
+                        true,
+                        Some(format!(
+                            "auto-locked on startup: idle timeout ({}s) elapsed since last recorded unlock",
+                            timeout_secs
+                        )),
+                        Some(now.utc),
+                    ))
+                } else {
+                    Ok(Self::from_persisted(
+                        timeout_secs,
+                        now.mono,
+                        row.is_locked,
+                        row.reason,
+                        row.locked_utc,
+                    ))
+                }
+            }
+            None => {
+                // Establish a durable initial authorization timestamp BEFORE enabling trading so
+                // even if the very first idle-lock write fails before restart, startup enforces the
+                // elapsed idle timeout fail-closed.
+                match ledger.save_trading_lock_state(
+                    account_id,
+                    mode,
+                    false,
+                    None,
+                    None,
+                    Some("initial_session_authorization"),
+                    now.utc,
+                ) {
+                    Ok(_) => Ok(Self::new(timeout_secs, now.mono)),
+                    Err(_) => Ok(Self::from_persisted(
+                        timeout_secs,
+                        now.mono,
+                        true,
+                        Some("auto-locked: could not persist initial trading authorization".into()),
+                        Some(now.utc),
+                    )),
+                }
+            }
         }
     }
 

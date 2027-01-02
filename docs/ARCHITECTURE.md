@@ -32,7 +32,7 @@ flowchart TB
     STORE --> DOM
 
     classDef planned stroke-dasharray: 5 5
-    class UI,STRAT planned
+    class STRAT planned
 ```
 
 An arrow means "depends on". Some direct arrows are left out; the [code map](CODE-MAP.md#crate-boundaries) has them all. Three boundaries matter most when you change something:
@@ -113,6 +113,7 @@ Each account has one thread. It owns that account's ledger, executor and broker 
 | **Flatten** | Halt, then close every position. It continues after a restart |
 | **Halt** | Stop new risk: cancel open entries and refuse new ones. Protective stops stay |
 | **IST** | Indian Standard Time, UTC+05:30. OM stores UTC and uses IST for exchange rules |
+| **Clean exit** | `accepted_position_diffs.clean_exit`. Today's accepted differences reload only when it is set, and startup clears it before trusting them |
 | **Ledger** | The SQLite database that holds orders, fills and decisions |
 | **LTP** | Last traded price |
 | **Market protection** | A limit on how far from the last price a market order may trade |

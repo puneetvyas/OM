@@ -1558,3 +1558,53 @@ fn reads_made_for_every_order_stay_fast_in_a_large_ledger() {
     // Far above the fraction of a millisecond it takes, and far below a full read.
     assert!(each < std::time::Duration::from_millis(5), "{each:?}");
 }
+
+#[test]
+fn batch_latches_a_diverged_audit_head_when_a_later_update_would_be_stale() {
+    let mut ledger =
+        Ledger::open_in_memory(test_key(), Some(Box::new(InMemoryAuditAnchor::default()))).unwrap();
+    ledger.upsert_account(&sample_account(false)).unwrap();
+    let now = Utc::now();
+    let mut first = make_live_order(&mut ledger, "BATCH1", 10, now);
+    let mut second = make_live_order(&mut ledger, "BATCH2", 10, now);
+    let first_version = first.version;
+    second.version = second.version.saturating_sub(1);
+    ledger
+        .connection()
+        .execute(
+            "UPDATE audit_log SET entry_hash = 'diverged' WHERE seq = (SELECT MAX(seq) FROM audit_log)",
+            [],
+        )
+        .unwrap();
+
+    let err = ledger
+        .save_order_transitions_batch(
+            &mut [
+                (
+                    &mut first,
+                    Some(OrderState::Acknowledged),
+                    "Touch".into(),
+                    "{}".into(),
+                ),
+                (
+                    &mut second,
+                    Some(OrderState::Acknowledged),
+                    "Touch".into(),
+                    "{}".into(),
+                ),
+            ],
+            now,
+        )
+        .unwrap_err();
+
+    assert!(
+        matches!(err, StorageError::AuditIntegrity(_)),
+        "a diverged head must latch before the stale update is reported: {err:?}"
+    );
+    assert!(ledger.is_integrity_failed());
+    let stored = ledger
+        .find_by_internal_id(first.internal_id)
+        .unwrap()
+        .expect("first order");
+    assert_eq!(stored.version, first_version);
+}

@@ -716,6 +716,113 @@ fn positions_human_output_warns_instead_of_claiming_flat_when_unsupported_rows_e
 }
 
 #[test]
+fn positions_reply_with_a_missing_quantity_prints_json_and_a_warning() {
+    let cli = Cli::try_parse_from(["tt", "--account", "A", "positions"]).unwrap();
+    let payload = serde_json::json!({
+        "account_id": "A",
+        "mode": "Paper",
+        "net": [{
+            "exchange": "NSE",
+            "tradingsymbol": "INFY",
+            "product": "CNC",
+            "average_price": "1500.00",
+            "last_price": "1505.00",
+            "total_pnl": "25.00"
+        }],
+        "unsupported_count": 0
+    });
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let code = execute_cli_with_typed_sender(cli, &mut stdout, &mut stderr, |_| {
+        Ok(om_ipc::IpcResponse::ok("req-pos", payload.clone()))
+    });
+    assert_eq!(code, exit_codes::OK);
+    let rendered = String::from_utf8(stdout).unwrap();
+    let err = String::from_utf8(stderr).unwrap();
+    let json = serde_json::to_string_pretty(&payload).unwrap();
+    assert_eq!(
+        rendered,
+        format!("{json}\n"),
+        "a reply that does not match the positions view must print its JSON"
+    );
+    assert!(
+        err.contains("warning: reply did not match the positions view"),
+        "mismatch must warn on stderr: {err}"
+    );
+    assert!(
+        !rendered.contains("Positions ·"),
+        "must not render a positions table from a reply that is missing quantity: {rendered}"
+    );
+}
+
+#[test]
+fn positions_reply_without_data_prints_json_null_and_a_warning() {
+    let run = |data: Option<serde_json::Value>| {
+        let cli = Cli::try_parse_from(["tt", "--account", "A", "positions"]).unwrap();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let code = execute_cli_with_typed_sender(cli, &mut stdout, &mut stderr, |_| {
+            Ok(om_ipc::IpcResponse {
+                schema_version: om_ipc::IPC_SCHEMA_VERSION,
+                id: "req-empty".into(),
+                ok: true,
+                exit_code: exit_codes::OK,
+                data,
+                error: None,
+            })
+        });
+        (
+            code,
+            String::from_utf8(stdout).unwrap(),
+            String::from_utf8(stderr).unwrap(),
+        )
+    };
+
+    for data in [None, Some(serde_json::Value::Null)] {
+        let (code, rendered, err) = run(data);
+        assert_eq!(code, exit_codes::OK);
+        assert_eq!(rendered, "null\n", "missing data must print JSON null");
+        assert!(
+            err.contains("warning: reply did not match the positions view"),
+            "missing data must warn: {err}"
+        );
+    }
+}
+
+#[test]
+fn doctor_reply_without_prior_day_orders_prints_json_and_a_warning() {
+    let cli = Cli::try_parse_from(["tt", "--account", "A", "doctor"]).unwrap();
+    let payload = serde_json::json!({
+        "account_id": "A",
+        "mode": "Paper",
+        "is_halted": false,
+        "trading_lock": { "is_locked": false },
+        "premarket": { "verdict": "Ready" },
+        "audit_chain": { "ok": true },
+        "instruments_loaded": 1,
+        "stale_token_count": 0
+    });
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let code = execute_cli_with_typed_sender(cli, &mut stdout, &mut stderr, |_| {
+        Ok(om_ipc::IpcResponse::ok("req-doc", payload.clone()))
+    });
+    assert_eq!(code, exit_codes::OK);
+    let rendered = String::from_utf8(stdout).unwrap();
+    let err = String::from_utf8(stderr).unwrap();
+    let json = serde_json::to_string_pretty(&payload).unwrap();
+    assert_eq!(rendered, format!("{json}\n"));
+    assert!(
+        err.contains("warning: reply did not match the doctor view"),
+        "a doctor reply missing prior-day orders must warn: {err}"
+    );
+    assert!(
+        !rendered.contains("OM Doctor"),
+        "must not render the doctor banner: {rendered}"
+    );
+}
+
+#[test]
 fn backup_create_resolves_relative_output_path_to_absolute_before_ipc() {
     let cli = Cli::try_parse_from([
         "tt",

@@ -1382,9 +1382,9 @@ async fn resolve_eod_refuses_broker_listed_or_unsupported_order_and_recovery_enf
         );
     }
 
-    // 4) Unclean exit without clean-shutdown sentinel: a raw DB row in
-    //    `accepted_position_diffs` lacking `__SESSION_CLEAN__` (as after a crash or failed prune)
-    //    MUST NOT suppress a mismatch halt on restart!
+    // 4) Unclean exit without a clean-exit mark: accepted differences stored with
+    //    `clean_exit` clear (as after a crash or failed prune) MUST NOT suppress a
+    //    mismatch halt on restart!
     {
         let unclean_dir = dir.join("unclean-diffs");
         std::fs::create_dir_all(&unclean_dir).unwrap();
@@ -1411,8 +1411,10 @@ async fn resolve_eod_refuses_broker_listed_or_unsupported_order_and_recovery_enf
             .to_string();
         let mut raw_diffs = std::collections::BTreeMap::new();
         raw_diffs.insert("NSE:INFY:MIS".to_string(), 5i64);
-        led.save_accepted_position_diffs(ACCOUNT, PAPER, &raw_diffs, &today_ist, "unclean", now)
-            .unwrap();
+        led.save_accepted_position_diffs(
+            ACCOUNT, PAPER, &raw_diffs, &today_ist, "unclean", now, false,
+        )
+        .unwrap();
         let rig_u = Rig::start_with(led, |b| {
             *b.positions.lock().unwrap() = Some(vec![PositionEntry {
                 exchange: Exchange::NSE,
@@ -1467,14 +1469,15 @@ async fn resolve_eod_refuses_broker_listed_or_unsupported_order_and_recovery_enf
             .to_string();
         let mut raw_diffs = std::collections::BTreeMap::new();
         raw_diffs.insert("NSE:INFY:MIS".to_string(), 5i64);
-        raw_diffs.insert("__SESSION_CLEAN__".to_string(), 1i64);
-        led.save_accepted_position_diffs(ACCOUNT, PAPER, &raw_diffs, &today_ist, "clean", now)
-            .unwrap();
+        led.save_accepted_position_diffs(
+            ACCOUNT, PAPER, &raw_diffs, &today_ist, "clean", now, true,
+        )
+        .unwrap();
         led.connection()
             .execute_batch(
                 "CREATE TRIGGER fail_clear_clean_sentinel
                  BEFORE DELETE ON accepted_position_diffs
-                 WHEN OLD.instrument = '__SESSION_CLEAN__'
+                 WHEN OLD.clean_exit = 1
                  BEGIN
                      SELECT RAISE(ABORT, 'simulated sentinel clear failure');
                  END;",

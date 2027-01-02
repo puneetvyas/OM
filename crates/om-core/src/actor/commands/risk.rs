@@ -33,7 +33,7 @@ impl AccountRuntime<'_> {
             "pending_next_day_risk_update": self.config_mgr.pending_next_day(),
             "queue_stats": self.executor.queue_stats(now.mono),
             "held_unknown_symbols": self.held_unknown_symbols,
-            "accepted_differences": self.accepted_differences,
+            "accepted_differences": self.accepted_differences.as_map(),
             "consecutive_rejects": self.reject_tracker.count(),
             "active_flatten_sessions": self.flatten_sessions,
             "flatten_error": self.flatten_error,
@@ -71,32 +71,12 @@ impl AccountRuntime<'_> {
             .lock_reason
             .clone()
             .unwrap_or_else(|| "manual lock".into());
-        // Withdraw any queued Entry orders waiting in the rate-limit queue.
-        let withdrawn =
-            self.executor
-                .withdraw_queued_entries_on_lock(&mut self.ledger, &reason, now.utc);
-        for ord in &withdrawn {
-            self.known_orders.record(ord);
-        }
-        // Mark dirty BEFORE attempting persistence so if the write fails, `check_idle_lock`
-        // retries persisting the manual lock on subsequent ticks.
-        self.trading_lock_dirty = true;
-        // Persist the lock durably in ONE atomic transaction with its audit event.
-        let outcome = self.ledger.save_trading_lock_state(
-            &self.cfg.account_id,
-            self.cfg.mode,
-            true,
-            status.lock_reason.as_deref(),
-            status.locked_utc,
-            Some(&reason),
-            now.utc,
-        )?;
-        self.trading_lock_dirty = false;
+        let (outcome, withdrawn) = self.lock_trading_now(&reason, now)?;
         Ok(json!({
             "account_id": self.cfg.account_id,
             "mode": self.cfg.mode,
             "trading_lock": status,
-            "withdrawn_queued_orders": withdrawn.len(),
+            "withdrawn_queued_orders": withdrawn,
             "write_outcome": format!("{outcome:?}"),
         }))
     }
@@ -123,15 +103,7 @@ impl AccountRuntime<'_> {
         let now = self.now();
         // Persist unlocked row + audited note in ONE atomic transaction, then update memory
         // immediately after commit (zero split-brain window).
-        let outcome = self.ledger.save_trading_lock_state(
-            &self.cfg.account_id,
-            self.cfg.mode,
-            false,
-            None,
-            None,
-            Some(note),
-            now.utc,
-        )?;
+        let outcome = self.save_trading_lock(false, Some(note), now.utc)?;
         self.trading_lock.unlock(now.mono);
         self.trading_lock_dirty = false;
         Ok(json!({
@@ -179,9 +151,7 @@ impl AccountRuntime<'_> {
             now.utc,
         )
         .map_err(|e| stop_error("RESUME_FAILED", &e))?;
-        self.accepted_differences = next_diffs;
-        self.accepted_differences_date = today_ist;
-        self.accepted_differences_dirty = false;
+        self.accepted_differences.replace(next_diffs, today_ist);
         self.trading_lock.touch(now.mono);
         Ok(json!({
             "account_id": self.cfg.account_id,
