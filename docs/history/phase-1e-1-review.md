@@ -327,7 +327,7 @@ Desktop `tsc --noEmit` passed and `vitest` passed 67 tests on this tree before t
 
 | ID | Severity | Where | Finding | Required fix | Status |
 | --- | --- | --- | --- | --- | --- |
-| **X1-1** | P1, correctness | `desktop/src/services/orderDispatch.ts:277-290` | After placement throws, a surviving window can read the same request's live native reservation and overwrite the durable unknown latch with in_flight and nativeAck=true. If native then accepts the order and removes its reservation, the next read clears the local latch without operator confirmation. A read-only probe reproduced this sequence. | Preserve the locally recorded unknown outcome when refreshing the same request's native reservation, and keep the native live-lease check for operator clears. Extend the throw test to return a matching in_flight reservation followed by null after the sender closes, and assert that the latch remains until the operator clears it. | Open |
+| **X1-1** | P1, correctness | `desktop/src/services/orderDispatch.ts:277-290` | After placement throws, a surviving window can read the same request's live native reservation and overwrite the durable unknown latch with in_flight and nativeAck=true. If native then accepts the order and removes its reservation, the next read clears the local latch without operator confirmation. A read-only probe reproduced this sequence. | Preserve the locally recorded unknown outcome when refreshing the same request's native reservation, and keep the native live-lease check for operator clears. Extend the throw test to return a matching in_flight reservation followed by null after the sender closes, and assert that the latch remains until the operator clears it. | Closed. Native refresh keeps a same-request unknown latch, and a later empty read does not drop it. Commit `828d978`. |
 
 ### Not blocking
 
@@ -336,3 +336,30 @@ Desktop `tsc --noEmit` passed and `vitest` passed 67 tests on this tree before t
 | **M4-1** | P2, docs | `docs/DESIGN.md:513`; `docs/history/README.md:18`; `docs/history/phase-1e-1-review.md:5,48-50` | Section 7 now records the operator's Phase 1E-1 sign-off and IMPLEMENTATION-STATUS.md agrees, but the DESIGN.md roadmap row, the history index and the review file's own status header still say the phase is awaiting sign-off. Section 3 of the review also still lists sign-off and merge as required. Readers get conflicting release status. | Update the DESIGN.md row, the history README row and the review status header to say signed off on 2027-01-02 and merged in pull request 17. Mark section 3 as completed, pointing to section 7. | Open |
 
 The pull request is not merged.
+
+## 10. Loop review of the remaining X1-1 hole
+
+- **Date:** 2027-01-02
+- **Scope:** the fix on `maintainability-m1` after `3026ee3`, reviewed by the loop as phase `pr18-x1`. The approved tree is commit `828d978`.
+- **Round 1 verdict:** changes requested. Claude approved with no blocking findings. Codex `blocking_count` is 1.
+- **Round 1 Claude summary:** The X1-1 hole is closed: a native in_flight read no longer overwrites a local unknown latch for the same request, so a later empty read cannot drop it. Operator clear still goes through native manual_clear, which refuses while the dispatch lease is live. The updated test covers the live read, the refused clear and the later empty read.
+- **Round 1 Codex summary:** The refresh path preserves the unknown latch and still delegates operator clear to native. Rejected-dispatch reconciliation can still downgrade the latch and let a later empty read drop it.
+- **Round 2 verdict:** approved by Claude and Codex on the same tree. `blocking_count` is 0 for both. Claude resolved `X1-1` and `C1-1`. Codex resolved `X1-1`. Neither reported an unresolved prior finding.
+- **Round 2 Claude summary:** X1-1 is resolved: refresh and rejected-confirm reconciliation now share one guard, so a live native in_flight read cannot downgrade a same-request unknown latch in either path. The new test covers the reconcile race and the later empty read, and I found no new defects.
+- **Round 2 Codex summary:** Refresh and rejected-dispatch reconciliation now preserve a same-request unknown latch through live and empty native reads. Regression coverage also verifies that operator clear is refused while the dispatch lease is live.
+
+Desktop `tsc --noEmit` passed and `vitest` passed 68 tests. The loop verify passed: fmt, clippy, root `cargo test`, rustdoc, blueprint, traceability, and links.
+
+### Round 1, not blocking
+
+| ID | Severity | Where | Finding | Suggested fix | Status |
+| --- | --- | --- | --- | --- | --- |
+| **C1-1** | P2, tests | `desktop/src/__tests__/tradingSafety.test.tsx:1826` | The test name "releases the ticket when confirm throws" no longer matches what it checks. It now verifies that the unknown latch survives a live native read, a refused clear and an empty read, and is released only by the operator. The stale name hides the safety rule it protects. | Rename it, e.g. "keeps a thrown confirm latched through live and empty native reads until the operator clears it". | Closed. The test has that name. Commit `828d978`. |
+
+### Round 1, blocking
+
+| ID | Severity | Where | Finding | Required fix | Status |
+| --- | --- | --- | --- | --- | --- |
+| **X1-1** | P0, safety | `desktop/src/services/orderDispatch.ts:175-181` | If a competing confirm is rejected by the native gate, its reconciliation read can return the live reservation after the winning window has recorded an unknown outcome. Reconciliation overwrites that same request's unknown latch with native-acknowledged in_flight. The next empty read then unlocks the ticket without operator clear, allowing a duplicate order. | Share the same-request unknown-preservation rule between refresh and rejected-dispatch reconciliation. Add a regression test that records unknown while the reconciliation read is pending, then returns in_flight followed by an empty read. | Closed. `preservedUnknownLatch` is used by refresh and `reconcileRejectedLatch`. The test is `keeps an unknown latch when a rejected confirm reconciles a live reservation`. Commit `828d978`. |
+
+`M4-1` stays open and does not block. The pull request is not merged. Merge waits for the operator's sign-off.
