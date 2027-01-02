@@ -2,9 +2,19 @@
 
 Milestones are Git tags. Crate versions stay at `0.1.0` until Release 1. Each phase has a [review record](docs/history/README.md).
 
+## Maintainability · 2 January 2027
+
+Awaiting operator sign-off. Not tagged. Open in [pull request 19](https://github.com/puneetvyas/OM/pull/19). `v0.6` remains the latest tag. Paper trading only.
+
+### Changed
+- Migration 006 stores the clean-exit mark in `accepted_position_diffs.clean_exit` and removes the `__SESSION_CLEAN__` instrument. Startup trusts today's differences only when that flag is set, then writes them back with the flag cleared. If that write fails, the account does not start. After the clear, a crash or a prune that never lands leaves the next start empty
+- Ledger writes that seal the audit chain go through one `audited_write` helper. A batch and a boot promotion append each audit entry before the next row
+- Idle and manual trading locks share one restore and one lock path. What the lock does is unchanged
+- `tt` chooses the human view from the command. Positions, orders, doctor, risk status, quote, and session login each have a typed reply. A reply that does not match, including a missing body, prints the JSON and `warning: reply did not match the {view} view`
+
 ## Phase 1E-1 · 2 January 2027
 
-Awaiting operator sign-off. Not tagged. Paper trading only.
+Operator signed off on 2027-01-02. Merged in [pull request 17](https://github.com/puneetvyas/OM/pull/17). Not tagged. Paper trading only.
 
 ### Added
 - Desktop terminal (`desktop/`): Tauri v2 shell with no broker credentials, layouts, themes, link groups, command palette, shortcuts, watchlists, 5-level depth, preview-first Paper order ticket, blotter, health, and a global Halt shortcut
@@ -29,7 +39,7 @@ Phase 1F: CLI-first operational hardening, `SEC-2` OS device-authenticated tradi
 - R1 acceptance failure drills (`ACT-1..5`, `ACT-7..12`), 10-day clock-advancing paper soak harness, and full-session `NFR-3` 3,000-instrument endurance/RSS test (`+0.5 MiB` across 6.75M ticks / 375 simulated minutes)
 
 ### Changed
-- Durable `ist_date`-scoped accepted position differences (Migration 005) with atomic `resume`, immediate pruning on resolution, continuous-run date rollover, and fail-closed clean-shutdown sentinel
+- Durable `ist_date`-scoped accepted position differences (Migration 005) with atomic `resume`, immediate pruning on resolution, continuous-run date rollover, and a fail-closed clean-shutdown sentinel. Migration 006 later stores that mark in `clean_exit`; see the maintainability section above
 - `tt` CLI ergonomics: human tables and warning banners, explicit incomplete coverage warning on `unsupported_count > 0`, `tt quote --depth` 5-level BID/ASK ladder, client-side relative backup path resolution, and daily instrument diffs / quarantined duplicate tokens in `tt doctor` & `tt session premarket`
 - Deferred `ACT-6` (multi-leg basket rejection) to Release 2 alongside `ORD-9`/`ORD-10`
 

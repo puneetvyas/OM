@@ -1,7 +1,7 @@
 # OM — Technical Architecture & Design
 
 > Derived from [Business & Functional Specification](spec/functional-specification.md) (Dec 25, 2026).
-> Status: **Active — Phase 1A (`v0.02`), Phase 1B (`v0.3.1`), Phase 1C (`v0.4`), Phase 1D (`v0.5`) & Phase 1F (`v0.6`) complete; next up: Phase 1E (Desktop Terminal UI)** (updated Jan 2, 2027).
+> Status: **Active — Phases 1A–1D and 1F are tagged through `v0.6`. Phase 1E-1 (desktop terminal core) is signed off. Chart indicators and alerts remain planned. Ledger, trading-lock, and CLI-view maintainability is open in pull request 19 and awaiting operator sign-off.** (updated 2 Jan 2027).
 > New to OM? Start with [Architecture in ten minutes](ARCHITECTURE.md). This document has the detail, including parts that are planned.
 
 [Home](../README.md) · [Interactive visual blueprint](https://puneetvyas.github.io/OM/design-visual.html) · [Order transitions](#complete-state-transition-matrix) · [Requirements](spec/functional-specification.md)
@@ -67,7 +67,7 @@ flowchart TD
 | Component | Language | Responsibility |
 | --- | --- | --- |
 | **`om-core`** | Rust | Headless service managing sessions, market subscriptions, order FSM, risk gate, rate limits, reconciliation, SQLite ledger, and Parquet writers. |
-| **`tt` CLI** | Rust | Thin client to `om-core`. Preview-by-default order commands, `--confirm` / `--live`, versioned `--json` output, deterministic exit codes, shell completions. |
+| **`tt` CLI** | Rust | Thin client to `om-core`. Preview-by-default order commands, `--confirm` / `--live`, typed human views, versioned `--json` output, deterministic exit codes, shell completions. |
 | **`om-desktop`** | Tauri + TypeScript (React) | Phase 1E-1 terminal: layouts, command palette, watchlists, depth, Paper order ticket, blotter, and health. Holds no secrets. Chart indicators and alerts remain planned. |
 | **`om-strategies`** | Python | Isolated child processes per strategy (R3) communicating over scoped local tokens; backtesting engine over DuckDB/Parquet. |
 
@@ -93,7 +93,7 @@ OM/
 │   ├── TRACEABILITY.md               # Generated: requirements and the files that name them
 │   ├── CODE-MAP.md, THIRD-PARTY.md
 │   ├── design-visual.html            # Self-contained interactive HTML architectural blueprint
-│   ├── history/                      # Archive of reviews, not kept up to date
+│   ├── history/                      # Archive of reviews (1A through 1E-1). Not kept up to date
 │   │   ├── phase-1a-review.md        # Phase 1A 8-round review & resolution log (v0.02)
 │   │   ├── phase-1b-review.md        # Phase 1B 8-round review & resolution log (v0.3)
 │   │   ├── phase-1c-review.md        # Phase 1C review, remediation & benchmark log
@@ -103,7 +103,7 @@ OM/
 │       └── images/                   # Order lifecycle & architecture diagrams
 ├── crates/
 │   ├── om-domain/                    # [Phase 1A ✅] Money/Decimal, Instrument, 10-state Order FSM, Risk config (incl. RSK-11 restricted_hours & baseline tightening merge), Reconciliation
-│   ├── om-storage/                   # [Phase 1A ✅] Atomic SQLite Migrations 001–004, Chronological Admission & Batched Halt Persistence, Ledger, HMAC-SHA256 Audit + Anchor, Keychain
+│   ├── om-storage/                   # [Phase 1A ✅] Atomic SQLite Migrations 001–006, audited writes, ledger, HMAC-SHA256 audit + anchor, Keychain
 │   ├── om-broker/                    # [Phase 1B ✅] BrokerAdapter, KiteConnect REST, KiteCli fallback, curl, SNTP and OAuth, WS codecs, FeedHealth (5s/15s), Instruments, Pre-market
 │   ├── om-risk/                      # [Phase 1C ✅] Risk, execution, stop controls and paper trading
 │   │   └── src/
@@ -114,16 +114,16 @@ OM/
 │   │       └── rate_limiter.rs       # Exit-first queue and rate budget (crate-private)
 │   ├── om-market-history/            # [Phase 1D] Storage contract for ticks and candles, in-memory store
 │   ├── om-market-history-duckdb/     # [Phase 1D] Optional DuckDB/Parquet store
-│   ├── om-ipc/                       # [Phase 1D] Messages shared by the service and its clients
+│   ├── om-ipc/                       # [Phase 1D] Messages shared by the service and its clients, including typed human replies
 │   ├── om-core/                      # [Phase 1D] The running service
 │   │   └── src/
-│   │       ├── actor/                # One thread per account: mailbox, schedule, commands, Flatten, P&L
-│   │       ├── reconciler/           # cycle, merge, positions, report
+│   │       ├── actor/                # One thread per account: mailbox, schedule, commands, Flatten, P&L, trading lock
+│   │       ├── reconciler/           # cycle, merge, positions, accepted differences, report
 │   │       ├── market_data/          # instruments, contracts, hub, candles, kite_feed
 │   │       ├── daemon/               # Settings, secrets, Paper setup, background jobs
 │   │       └── server.rs, exit_code.rs, history_sink.rs, lock.rs
 │   └── tt/                           # [Phase 1D] Companion CLI binary (`tt`)
-├── desktop/                          # [Phase 1E] Tauri v2 + TypeScript + React workspace app
+├── desktop/                          # [Phase 1E-1 ✅] Tauri v2 + TypeScript + React workspace app. Charts and alerts remain planned
 │   ├── src-tauri/                    # Minimal Tauri shell bridging to om-core
 │   └── src/                          # Dockable panels, command palette, charts, watchlists, tickets
 ├── strategies/                       # [R3] Python SDK, strategy runner & backtest harness
@@ -353,7 +353,7 @@ Every order enters `RiskGate::evaluate(req, portfolio, market, config)` and logs
 
 ### SQLite Ledger (`~/.om/ledger.db` — WAL mode, encrypted on server in R3)
 
-> Authoritative DDL source of truth: [`crates/om-storage/src/migrations.rs`](../crates/om-storage/src/migrations.rs) (atomic Migrations 001–004; also creates `schema_migrations`, `order_events`, `position_snapshots`, `strategy_versions`, `risk_config_state`, `flatten_sessions`, and `paper_snapshots`). Note: `orders.instrument_token` and `orders.source_json` reference instruments and strategies logically (no SQLite `FOREIGN KEY` constraints to `instruments` or `strategy_versions`).
+> Authoritative DDL source of truth: [`crates/om-storage/src/migrations.rs`](../crates/om-storage/src/migrations.rs) (atomic Migrations 001–006; also creates `schema_migrations`, `order_events`, `position_snapshots`, `strategy_versions`, `risk_config_state`, `flatten_sessions`, `paper_snapshots`, `accepted_position_diffs`, and `trading_lock_state`). Migration 005 adds the IST-date accepted differences and the trading lock. Migration 006 adds `clean_exit` on those difference rows and deletes the old `__SESSION_CLEAN__` instrument. Note: `orders.instrument_token` and `orders.source_json` reference instruments and strategies logically (no SQLite `FOREIGN KEY` constraints to `instruments` or `strategy_versions`).
 
 ```mermaid
 erDiagram
@@ -450,7 +450,7 @@ erDiagram
     }
 ```
 
-- **Tamper-evident audit log (`SEC-7` — Implemented in `om-storage`):** `audit_log` is append-only, keyed with **HMAC-SHA256** (Keychain-backed key) across `(seq || prev_hash || event_type || payload_json || created_utc)` and anchored externally outside SQLite (`~/.om/audit.anchor`, HMAC-signed and `sync_all()`-flushed) so row tampering, binary corruption, dropped tables, and tail truncation all latch fail-closed halt. Currently verified via `Ledger::verify_audit_chain()` (shown by `tt doctor`). Standalone `POLICY_BLOCK` rows record `ACT-12` rejections without requiring an `orders` row. Order transition audit payloads record `price`, `trigger_price`, `quantity`, `filled_quantity`, `in_flight`, `version`, and `submitted_utc` *(field-name mapping across layers: Rust domain `Order.in_flight`, SQLite column `orders.pending_op_json`, audit JSON key `in_flight` in `crates/om-storage/src/ledger/`)*. Schema upgrades run atomically via SQLite transactions (Migration 001 + additive Migration 002 for `instrument_type` and `segment`).
+- **Tamper-evident audit log (`SEC-7` — Implemented in `om-storage`):** `audit_log` is append-only, keyed with **HMAC-SHA256** (Keychain-backed key) across `(seq || prev_hash || event_type || payload_json || created_utc)` and anchored externally outside SQLite (`~/.om/audit.anchor`, HMAC-signed and `sync_all()`-flushed) so row tampering, binary corruption, dropped tables, and tail truncation all latch fail-closed halt. Currently verified via `Ledger::verify_audit_chain()` (shown by `tt doctor`). Standalone `POLICY_BLOCK` rows record `ACT-12` rejections without requiring an `orders` row. Order transition audit payloads record `price`, `trigger_price`, `quantity`, `filled_quantity`, `in_flight`, `version`, and `submitted_utc` *(field-name mapping across layers: Rust domain `Order.in_flight`, SQLite column `orders.pending_op_json`, audit JSON key `in_flight` in `crates/om-storage/src/ledger/`)*. Schema upgrades run atomically via SQLite transactions (Migration 001, additive Migration 002 for `instrument_type` and `segment`, then Migrations 003–006). Ledger mutations that seal the chain share one sequence in [`ledger/audited_write.rs`](../crates/om-storage/src/ledger/audited_write.rs): check integrity, copy the key and head, open a transaction, append, commit, advance the head, and save the anchor. A batch and a boot promotion append each audit entry before the next row, so a broken chain is latched before a later row error can hide it.
 - **Writer lifecycle.** The [history writer](../crates/om-core/src/history_sink/writer.rs) groups at most 128 ticks and candles combined. A flush ends the batch and reports the first backend failure since the previous flush. Health retains cumulative failures. Queue drops are counted separately. The writer never replays a failed batch. IPC and the feed stop on an explicit signal or a closed control channel. The feed bounds the close handshake at one second.
 - **Market Data Store (Implemented — Phase 1D, `ADR-23`):** Raw ticks (30-day rolling retention by default) and OHLCV candles are written off the live execution path via `om_core::OffPathHistorySink` behind the technology-agnostic `om_market_history::MarketHistoryStore` trait (`InMemoryMarketHistoryStore` for tests/dev; optional `om_market_history_duckdb::DuckDbMarketHistoryStore` persisting to DuckDB + atomically renamed ZSTD Parquet partitions under `exchange=<EX>/date=<IST_DATE>/ticks.parquet`). Production refuses silent fallback to in-memory storage.
 
@@ -461,7 +461,7 @@ erDiagram
 ### IPC & Secret Isolation
 - `om-core` binds to a local Unix domain socket (`~/.om/core.sock`, mode `0600`) on macOS/Linux or named pipe on Windows.
 - Daily access tokens, Kite app credentials (`om-core --store-kite-credentials`), and the audit key are kept in the OS secure store (`SEC-1`) and loaded only inside `om-core`. Live OAuth login (`tt session login`) starts a non-blocking loopback callback on the configured registered port (`OM_KITE_CALLBACK_PORT`, default `8787`), publishes live-feed credentials on success, and `tt session logout` clears Keychain and disconnects the feed. Neither `om-desktop` nor `tt` ever reads or prints secrets (`CLI-7`).
-- **Session trading lock (`SEC-2` — Implemented in Phase 1F):** `om-core` tracks monotonic idle time (`operations.idle_lock_timeout_secs`, default 1800 s) and supports manual `tt risk lock`. Locking persists across daemon restarts (`trading_lock_state`, Migration 005), immediately withdraws queued Entry orders, and blocks new orders/modifies while keeping Halt, Cancel, Flatten, and read queries active. Unlocking (`tt risk unlock --confirm --note "..."`) requires OS device authentication (`MacOsDeviceAuthenticator` via `Security.framework`).
+- **Session trading lock (`SEC-2` — Implemented in Phase 1F):** `om-core` tracks monotonic idle time (`operations.idle_lock_timeout_secs`, default 1800 s) and supports manual `tt risk lock`. Locking persists across daemon restarts (`trading_lock_state`, Migration 005), immediately withdraws queued Entry orders, and blocks new orders/modifies while keeping Halt, Cancel, Flatten, and read queries active. Unlocking (`tt risk unlock --confirm --note "..."`) requires OS device authentication (`MacOsDeviceAuthenticator` via `Security.framework`). `TradingLockState::restore` loads the row at startup. An unlocked row older than the idle window, or a missing row that cannot be saved, starts locked. Idle timeout and manual lock then share `lock_trading_now`.
 - **Encrypted backups & disaster-recovery restore (`SEC-3` — Implemented in Phase 1F):** `tt backup create` / `verify` run off the account actor thread, writing binary-framed AES-256-GCM (HKDF-SHA256) archives bundling SQLite (`VACUUM INTO`), the signed audit anchor, and Paper Engine state with strict no-clobber & protected-home checks. Offline `om-core --restore` acquires the OM home lock, verifies `PRAGMA integrity_check` + the full HMAC audit chain, performs recoverable cutover, halts all accounts, and promotes `RiskCheck`/`Submitting` orders to `Unknown`.
 - Pre-market check (`ACC-3`, 7-point evaluator **implemented** in `om-broker::premarket`; full matrix in [PREMARKET-CHECKS.md](PREMARKET-CHECKS.md)) verifies: Zerodha session validity & Paper/Live mode consistency, registered static IP match (Live mode), RFC 4330 SNTP clock offset + RTT reliability (`<= 1000ms`) + measurement freshness (`<= 5 min`; `500 ms..=2000 ms` warn / `> 2000 ms` halts automation in both Paper & Live, and unreachable/stale/high-RTT halts automation in Live per `NFR-8`), instrument master freshness + daily diffs + quarantined conflicting duplicates (`MKT-1`), data feed connectivity, margin freshness & Live non-zero equity check, and exchange holiday calendar coverage / provisional-circular & unconfirmed-Muhurat checks (`config/holidays.toml`).
 
@@ -483,6 +483,7 @@ For a repeated placement, [replay](../crates/om-core/src/actor/commands/replay.r
 
 - **Preview-first:** All mutating commands (`tt order buy ...`) print a dry-run preview (including margin, charges, and risk check outcome) unless `--confirm` is passed. Live execution additionally requires `--live` (default mode is `paper`).
 - **Structured output:** `--json` emits versioned envelopes (`{"schema_version": 1, "ok": true, "data": ...}`) on `stdout`; diagnostics and warnings always go to `stderr`.
+- **Human views:** `positions`, `order list`, `doctor`, `risk status`, `quote`, and `session login` each deserialize a typed reply in [`crates/om-ipc/src/replies.rs`](../crates/om-ipc/src/replies.rs). A reply that does not match, including a missing body, prints pretty JSON on stdout and `warning: reply did not match the {view} view` on stderr (`positions`, `orders`, `doctor`, `risk status`, `quote`, or `session login`). Extra JSON fields are ignored. A doctor reply must include `unverified_prior_day_orders`. Preview output, and commands without a typed view, pretty-print with no mismatch warning.
 - **Exit codes (`CLI-5`):**
 
 | Code | Meaning (`CLI-5`, `BrokerError::cli_exit_code`) |
@@ -501,7 +502,7 @@ For a repeated placement, [replay](../crates/om-core/src/actor/commands/replay.r
 
 R1 exit criterion: **10 trading days of live monitoring and paper trading with zero unexplained account differences.**
 
-> **Versioning convention (`DOC-08`):** Git release tags (`v0.01`, `v0.02`, `v0.3`, `v0.4`, `v0.5`, plus milestone tags `phase1A`, `phase1B`, `phase1C`, `phase1D`) track project milestones, while internal workspace crates remain at `0.1.0` in `Cargo.toml` until R1 (`v1.0.0`) stabilizes public crate APIs. See [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) for the live capability-by-capability inventory.
+> **Versioning convention (`DOC-08`):** Git release tags (`v0.01`, `v0.02`, `v0.3`, `v0.4`, `v0.5`, `v0.6`, plus milestone tags `phase1A`, `phase1B`, `phase1C`, `phase1D`, `phase1F`) track project milestones, while internal workspace crates remain at `0.1.0` in `Cargo.toml` until R1 (`v1.0.0`) stabilizes public crate APIs. See [IMPLEMENTATION-STATUS.md](IMPLEMENTATION-STATUS.md) for the live capability-by-capability inventory. `v0.6` remains the latest tag.
 
 | Phase | Status | Milestone | Key Spec IDs | Deliverable |
 | --- | --- | --- | --- | --- |
@@ -511,4 +512,5 @@ R1 exit criterion: **10 trading days of live monitoring and paper trading with z
 | **1D** | ✅ Done (`v0.5` / `phase1D`) | Core Daemon, Live WS, `tt` CLI & Market History | `CLI-1..8`, `POS-1`, `POS-6`, `ADR-23` | `crates/om-market-history` contract + `InMemoryMarketHistoryStore` + reusable contract tests; `crates/om-ipc` shared IPC; `crates/om-core` headless daemon (`0600` Unix IPC, dedicated blocking per-account actor, WS-buffer-first reconciliation, live `tokio-tungstenite` Kite WS driver + dual-clock `StalenessTracker`, off-path history sink, `OM_DEMO=1`); `crates/tt` preview-first CLI (`--json`, `--request-id`, exit codes `0..7`); optional `crates/om-market-history-duckdb` Parquet/DuckDB adapter passing the shared contract suite |
 | **1F** | ✅ Done (`v0.6` / `phase1F`) | R1 Exit, Operational Hardening & Pre-Live Gate | `SEC-2`, `SEC-3`, `ACT-1..5`, `ACT-7..12`, `NFR-1..9` | Safe EOD order flagging + `resolve-eod`, durable `ist_date`-scoped accepted diffs, Paper delta journal, OS device-authenticated trading lock (`SEC-2`), off-actor AES-256-GCM backups & recoverable `--restore` (`SEC-3`), non-blocking OAuth + feed supervision, exact-decimal margin estimate, `tt` CLI polish, `ACT-1..5` & `ACT-7..12` drills (`ACT-6` deferred to R2 alongside `ORD-9`/`ORD-10`), 10-day clock-advancing soak, and full-session `NFR-3` RSS endurance check |
 | **1E-1** | ✅ Signed off on 2027-01-02, merged in pull request 17 | Desktop terminal core (Tauri + TS) | `WSP-1..6`, `MKT-2..4`, `POS-5` | Backwards-compatible IPC (`QuotesBatch`, expiry/strike search, `include_incomplete` candles), Tauri v2 shell with no credentials, layouts, themes, link groups, command palette, shortcuts, watchlists, 5-level depth, preview-first Paper ticket, blotter, health, and a fail-closed order latch. [Review](history/phase-1e-1-review.md) |
+| **Maintainability** | Open in [pull request 19](https://github.com/puneetvyas/OM/pull/19). Awaiting operator sign-off. Not tagged | Ledger, trading lock, and CLI views | `SEC-2`, `SEC-7`, `CLI-4` | Migration 006 stores the clean-exit mark in `accepted_position_diffs.clean_exit`. Sealing ledger writes share `audited_write`. Trading-lock restore and lock share one path. `tt` human views are typed replies; a mismatch prints JSON and a warning. [Section 11](history/phase-1e-1-review.md#11-whole-codebase-maintainability-review-claude-senior-reviewer) |
 | **1E rest** | Planned | Charts, indicators, alerts | `CHT-1..3`, `ALT-1..2`, `ALT-4` | Price charts with indicators, and alerts. The 1E-1 chart slot is a preview shell only |

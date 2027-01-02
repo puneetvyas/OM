@@ -75,7 +75,7 @@ cargo check -p om-core --features duckdb-history --locked --offline
 | `om-risk` doctests | Other crates cannot reach the queue. These tests pass by failing to compile |
 | [`om-core/tests/daemon.rs`](../crates/om-core/tests/daemon.rs) | Socket permissions and messages, startup, history writer |
 | [`om-core/tests/account_safety.rs`](../crates/om-core/tests/account_safety.rs), [`account_behaviour.rs`](../crates/om-core/tests/account_behaviour.rs) | One account under slow, failing and contradictory broker replies |
-| [`om-core/tests/phase_1f_features.rs`](../crates/om-core/tests/phase_1f_features.rs) | Prior-day order resolution, durable accepted diffs, `SEC-2` lock/device-auth, `SEC-3` encrypted backup/restore, non-blocking OAuth & feed supervision |
+| [`om-core/tests/phase_1f_features.rs`](../crates/om-core/tests/phase_1f_features.rs) | Prior-day order resolution, durable accepted diffs (`clean_exit`), `SEC-2` lock/device-auth, `SEC-3` encrypted backup/restore, non-blocking OAuth & feed supervision |
 | [`om-core/tests/acceptance_drills.rs`](../crates/om-core/tests/acceptance_drills.rs), [`soak_harness.rs`](../crates/om-core/tests/soak_harness.rs) | `ACT-1..5` & `ACT-7..12` drills, 10-day clock-advancing soak, sustained 3,000-instrument `NFR-3` check |
 | [`om-core/tests/settings.rs`](../crates/om-core/tests/settings.rs) | Every key in `defaults.toml` is read, and the safety thresholds take effect |
 | [`tt/tests/cli.rs`](../crates/tt/tests/cli.rs) | The command line from end to end, with exit codes |
