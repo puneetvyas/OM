@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
-import { emit, listen } from "@tauri-apps/api/event";
+import { emit } from "@tauri-apps/api/event";
 import { ownerWindowIsAlive, registerLiveWindow, unregisterLiveWindow, windowRegistration } from "./desktopWindows";
+import { subscribeUntilCleanup } from "./tauriListen";
 import {
   createDefaultIpcClient,
   isTauriRuntime,
@@ -455,7 +456,7 @@ export function WorkspaceProvider({
   );
   const [activeUnknownLatch, setActiveUnknownLatch] = useState<UnknownLatchEntry | null>(null);
   const startupReconciledRef = React.useRef(false);
-  const boundsTimerRef = React.useRef<number | undefined>(undefined);
+  const boundsTimersRef = React.useRef<Map<string, number>>(new Map());
   const [riskState, setRiskState] = useState<{
     isHalted: boolean;
     isLocked: boolean;
@@ -580,84 +581,81 @@ export function WorkspaceProvider({
 
   useEffect(() => {
     if (!isTauriRuntime()) return;
-    let unlistenHalt: (() => void) | undefined;
-    let unlistenLink: (() => void) | undefined;
-    let unlistenPrefill: (() => void) | undefined;
-    let unlistenBounds: (() => void) | undefined;
-    let unlistenReattach: (() => void) | undefined;
-    let unlistenLatch: (() => void) | undefined;
-
-    void listen<IpcResponse>("om://global-halt", (event) => {
+    const stopHalt = subscribeUntilCleanup<IpcResponse>("om://global-halt", (event) => {
       setHaltAlert(summarizeHaltResponse(event.payload));
       void refreshHeaderStatus();
-    }).then((fn) => {
-      unlistenHalt = fn;
     });
 
-    void listen<{ linkGroup: LinkGroup; symbol: SymbolRef }>("om://link-symbol", (event) => {
+    const stopLink = subscribeUntilCleanup<{ linkGroup: LinkGroup; symbol: SymbolRef }>("om://link-symbol", (event) => {
       setLinkSymbols((prev) => ({ ...prev, [event.payload.linkGroup]: event.payload.symbol }));
-    }).then((fn) => {
-      unlistenLink = fn;
     });
 
+    let stopBounds: (() => void) | undefined;
+    let stopReattach: (() => void) | undefined;
     if (!isPopoutWindow) {
-      void listen<{ layoutId?: string; slotId: string; x?: number; y?: number; width: number; height: number }>(
-        "om://panel-bounds",
-        (event) => {
-          if (boundsTimerRef.current !== undefined) window.clearTimeout(boundsTimerRef.current);
-          // Debounce bounds persistence so window drags do not spam localStorage writes (`C4-3`),
-          // and merge geometry into existing metadata so `panelType`/`linkGroup` survive (`X1-14`).
-          boundsTimerRef.current = window.setTimeout(() => {
-            const latest = loadPrefs();
-            const updated = applyPanelBoundsEvent(latest, event.payload);
-            if (!updated) return;
-            setPrefs(patchPersistedPrefs({ detachedByLayout: updated.detachedByLayout }));
-          }, 200);
-        },
-      ).then((fn) => {
-        unlistenBounds = fn;
+      stopBounds = subscribeUntilCleanup<{
+        layoutId?: string;
+        slotId: string;
+        x?: number;
+        y?: number;
+        width: number;
+        height: number;
+      }>("om://panel-bounds", (event) => {
+        const key = `${event.payload.layoutId ?? ""}:${event.payload.slotId}`;
+        const existing = boundsTimersRef.current.get(key);
+        if (existing !== undefined) window.clearTimeout(existing);
+        // Debounce bounds persistence so window drags do not spam localStorage writes (`C4-3`),
+        // and merge geometry into existing metadata so `panelType`/`linkGroup` survive (`X1-14`).
+        // Each layout and slot keeps its own timer so one window cannot drop another's position.
+        const timer = window.setTimeout(() => {
+          boundsTimersRef.current.delete(key);
+          const latest = loadPrefs();
+          const updated = applyPanelBoundsEvent(latest, event.payload);
+          if (!updated) return;
+          setPrefs(patchPersistedPrefs({ detachedByLayout: updated.detachedByLayout }));
+        }, 200);
+        boundsTimersRef.current.set(key, timer);
       });
 
-      void listen<{ layoutId?: string; slotId: string }>("om://panel-reattach", (event) => {
+      stopReattach = subscribeUntilCleanup<{ layoutId?: string; slotId: string }>("om://panel-reattach", (event) => {
         const latest = loadPrefs();
         const updated = applyPanelReattachEvent(latest, event.payload);
         if (!updated) return;
         setPrefs(patchPersistedPrefs({ detachedByLayout: updated.detachedByLayout }));
-      }).then((fn) => {
-        unlistenReattach = fn;
       });
     }
 
-    void listen("om://unknown-latch", () => {
+    const stopLatch = subscribeUntilCleanup("om://unknown-latch", () => {
       setActiveUnknownLatch(env.account_id ? loadLatchForAccount(env.account_id) : null);
-    }).then((fn) => {
-      unlistenLatch = fn;
     });
 
-    if (myWindowLabel) {
-      void listen<{ targetLabel: string; prefill: TicketDraftPrefill }>("om://ticket-prefill", (event) => {
-        if (event.payload.targetLabel !== myWindowLabel) return;
-        setTicketPrefill(event.payload.prefill);
-        ackPendingPrefill(myWindowLabel, event.payload.prefill.nonce);
-      }).then((fn) => {
-        unlistenPrefill = fn;
-        // Re-check pending storage AFTER listener registration to close startup race window (`X1-14`).
-        const pending = readPendingPrefill(myWindowLabel);
-        if (pending) {
-          setTicketPrefill(pending);
-          ackPendingPrefill(myWindowLabel, pending.nonce);
-        }
-      });
-    }
+    const stopPrefill = myWindowLabel
+      ? subscribeUntilCleanup<{ targetLabel: string; prefill: TicketDraftPrefill }>(
+          "om://ticket-prefill",
+          (event) => {
+            if (event.payload.targetLabel !== myWindowLabel) return;
+            setTicketPrefill(event.payload.prefill);
+            ackPendingPrefill(myWindowLabel, event.payload.prefill.nonce);
+          },
+          () => {
+            // Re-check pending storage AFTER listener registration to close startup race window (`X1-14`).
+            const pending = readPendingPrefill(myWindowLabel);
+            if (!pending) return;
+            setTicketPrefill(pending);
+            ackPendingPrefill(myWindowLabel, pending.nonce);
+          },
+        )
+      : undefined;
 
     return () => {
-      if (boundsTimerRef.current !== undefined) window.clearTimeout(boundsTimerRef.current);
-      unlistenHalt?.();
-      unlistenLink?.();
-      unlistenPrefill?.();
-      unlistenBounds?.();
-      unlistenReattach?.();
-      unlistenLatch?.();
+      for (const timer of boundsTimersRef.current.values()) window.clearTimeout(timer);
+      boundsTimersRef.current.clear();
+      stopHalt();
+      stopLink();
+      stopPrefill?.();
+      stopBounds?.();
+      stopReattach?.();
+      stopLatch();
     };
   }, [isPopoutWindow, myWindowLabel, env.account_id, refreshHeaderStatus]);
 
