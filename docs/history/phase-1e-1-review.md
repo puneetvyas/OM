@@ -363,3 +363,40 @@ Desktop `tsc --noEmit` passed and `vitest` passed 68 tests. The loop verify pass
 | **X1-1** | P0, safety | `desktop/src/services/orderDispatch.ts:175-181` | If a competing confirm is rejected by the native gate, its reconciliation read can return the live reservation after the winning window has recorded an unknown outcome. Reconciliation overwrites that same request's unknown latch with native-acknowledged in_flight. The next empty read then unlocks the ticket without operator clear, allowing a duplicate order. | Share the same-request unknown-preservation rule between refresh and rejected-dispatch reconciliation. Add a regression test that records unknown while the reconciliation read is pending, then returns in_flight followed by an empty read. | Closed. `preservedUnknownLatch` is used by refresh and `reconcileRejectedLatch`. The test is `keeps an unknown latch when a rejected confirm reconciles a live reservation`. Commit `828d978`. |
 
 `M4-1` stays open and does not block. The pull request is not merged. Merge waits for the operator's sign-off.
+
+## 11. Whole-codebase maintainability review (Claude, senior reviewer)
+
+- **Date:** 2027-01-02
+- **Scope:** the whole tree at `origin/main` `85e9633` (pull request 18 merged), with a full read of the changes made after `30a4a0c`.
+- **Verdict:** the code is modular and the architecture is clean. Maintainability is good but is under pressure in a few large files. There are no blocking findings. `M5-1`, `M1-5`, `M1-6` and `M1-9` should be fixed before the next feature phase.
+
+### What holds
+
+- Crate dependencies follow `om-core → om-risk → om-broker → om-storage → om-domain`. `tt` and the desktop shell depend only on `om-ipc`, `om-domain` and `om-market-history`. DuckDB is optional.
+- Real broker orders are placed, modified and cancelled only in `om-risk/src/execution/`.
+- The desktop order rules are in one module without React. The changes after `30a4a0c` stay in it, and both paths that read the native reservation share one guard.
+- There are no `TODO`, `FIXME` or `HACK` markers.
+
+### Checks run
+
+`cargo fmt`, root and desktop `cargo clippy -D warnings`, `tsc --noEmit`, and the blueprint, traceability and link checks pass. Root `cargo test`: 234 passed, 9 ignored tests not run. Desktop: `vitest` 68 passed, `cargo test` 11 passed.
+
+### New findings, not blocking
+
+| ID | Where | Finding | Suggested fix | Status |
+| --- | --- | --- | --- | --- |
+| **M5-1** | `crates/tt/src/render.rs:84` (`render_human_summary`, 287 lines) | The CLI guesses which view to print from the fields in the reply, in six ordered checks, although the caller knows which command it sent. Adding a field to one reply can select another command's view. Values are read from untyped JSON with defaults, so a renamed `quantity` field would print a position of `0` instead of failing. In a trading client, a wrong number is worse than an error. | Choose the view from the command. Give each view its own function and a typed reply struct in `om-ipc`. If a reply does not match its type, print the JSON with a warning. | Open |
+| **M5-2** | `crates/om-risk/src/controls/halt.rs`, `controls/flatten.rs` | Seven functions silence `too_many_arguments`. Most pass the same group: executor, ledger, last known orders, positions, holdings and two clocks. A new input to Halt or Flatten must be threaded through each of them. | One `StopContext` struct for the shared inputs, and one struct for the two error lists in `cancel_or_block_in_memory_and_broker`. | Open |
+| **M5-3** | `crates/om-storage/src/backup.rs` (1,035 lines before its tests) | One file holds the archive format, encryption, backup creation, restore with rollback, and file permission helpers. Restore is the riskiest part and is the hardest to find. | Split into `backup/{format,crypto,create,restore,fs}.rs`, as moves only. | Open |
+| **M5-4** | `docs/IMPLEMENTATION-STATUS.md:7` | The page says the maintainability review is open, but pull request 18 is merged. `M4-1` lists three more pages with old sign-off text. | Update all four together. | Open |
+
+### Still open from earlier rounds
+
+`M1-5` to `M1-11`, `M2-3` to `M2-5` and `M4-1`. No Rust file under `crates/` changed after `30a4a0c`, so the `M1` findings there stand as written. `tradingSafety.test.tsx` (`M1-11`) grew from 2,118 to 2,313 lines.
+
+### Order of work
+
+1. `M1-9`, `M1-5` and `M1-6`: audit writes, accepted differences and the trading lock. A mistake there affects safety.
+2. `M5-1`, because the CLI is the main product.
+3. `M5-2`, `M5-3`, `M1-7`, `M1-8`, `M1-10`, `M2-4` and `M2-5`, as moves without behaviour changes, before the next feature that touches each file.
+4. `M1-11` and `M2-3` with the next desktop change. `M4-1` and `M5-4` in the first commit.
