@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { decimalChange, formatMoney, formatPercent } from "../../services/format";
+import { decimalChange, formatPrice, formatPercent } from "../../services/format";
 import { useWorkspace } from "../../state/workspaceStore";
 import type { Exchange, InstrumentRow, QuoteSnapshot } from "../../types/ipc";
 import type { LinkGroup } from "../../types/workspace";
@@ -244,8 +244,8 @@ export function WatchlistPanel({ linkGroup }: { linkGroup: LinkGroup }) {
           <option value="NFO">NFO</option><option value="BFO">BFO</option>
           <option value="CDS">CDS</option><option value="MCX">MCX</option>
         </select>
-        <input aria-label="Search type" placeholder="EQ/CE/PE/FUT" value={searchType} onChange={(e) => setSearchType(e.target.value)} style={{ width: 82 }} />
-        <input aria-label="Search expiry" placeholder="YYYY-MM-DD" value={searchExpiry} onChange={(e) => setSearchExpiry(e.target.value)} style={{ width: 92 }} />
+        <input aria-label="Search type" placeholder="EQ/CE/PE/FUT" value={searchType} onChange={(e) => setSearchType(e.target.value)} style={{ width: 118 }} />
+        <input aria-label="Search expiry" placeholder="YYYY-MM-DD" value={searchExpiry} onChange={(e) => setSearchExpiry(e.target.value)} style={{ width: 112 }} />
         <input aria-label="Search strike" placeholder="Strike" value={searchStrike} onChange={(e) => setSearchStrike(e.target.value)} style={{ width: 64 }} />
         <button type="button" className="btn-xs btn-primary" onClick={() => void runSearch()}>Search</button>
       </div>
@@ -276,7 +276,7 @@ export function WatchlistPanel({ linkGroup }: { linkGroup: LinkGroup }) {
 
       <table className="grid-table">
         <thead>
-          <tr><th>Symbol</th><th className="num">LTP</th><th className="num">Chg</th><th>Status</th><th>Note</th><th /></tr>
+          <tr><th>Symbol</th><th className="num">LTP</th><th className="num from-330">Chg</th><th>Status</th><th className="from-460">Note</th><th /></tr>
         </thead>
         <tbody>
           {sortedItems.map((item) => {
@@ -308,10 +308,11 @@ export function WatchlistPanel({ linkGroup }: { linkGroup: LinkGroup }) {
                 }
               >
                 <td className="mono">
-                  <strong>{item.tradingsymbol}</strong> <span className="muted">{item.exchange}</span>
+                  <strong>{item.tradingsymbol}</strong> <span className="muted stack-below-460">{item.exchange}</span>
+                  {item.note && <div className="muted below-460 note">{item.note}</div>}
                 </td>
-                <td className="num mono">{q ? formatMoney(q.last_price) : "—"}</td>
-                <td className={`num mono tone-${chgFmt.tone}`}>{chgFmt.text}</td>
+                <td className="num mono">{q ? formatPrice(q.last_price) : "—"}</td>
+                <td className={`num mono from-330 tone-${chgFmt.tone}`}>{chgFmt.text}</td>
                 <td>
                   {isFailed ? (
                     <span className="badge err">Unavailable</span>
@@ -325,7 +326,7 @@ export function WatchlistPanel({ linkGroup }: { linkGroup: LinkGroup }) {
                     <span className="badge ok">{q.freshness}</span>
                   )}
                 </td>
-                <td className="muted">{item.note || "—"}</td>
+                <td className="muted from-460">{item.note || "—"}</td>
                 <td>
                   <button
                     type="button"

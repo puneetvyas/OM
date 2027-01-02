@@ -17,6 +17,8 @@ It is kept so that anyone can see which defects were found, how each was fixed a
 | [Phase 1F sign-off](phase-1f-signoff.md) | Phase 1F release verification (`v0.6` / `phase1F`), official 2027 MCX/CDS calendars (`L-5`), Keychain (`L-3`), `Z-1..8`, latency & Phase 1E roadmap handoff |
 | [Phase 1E-1](phase-1e-1-review.md) | Desktop terminal core, backwards-compatible IPC, and the Paper order latch. Signed off on 2027-01-02 and merged in pull request 17. [Section 11](phase-1e-1-review.md#11-whole-codebase-maintainability-review-claude-senior-reviewer) is the later maintainability review. Pull request 19 is merged |
 | [Codex maintainability review](2027-01-02-codex-maintainability-review.md) | Maintainability findings on `6837fca`, the response, and the re-review |
+| [Desktop UI review](2027-01-02-desktop-ui-review.md) | First use of the desktop with Paper orders, and the response |
+| [Desktop UI review rounds](phase-desktop-ui-fixes-loop.md) | The 17 review rounds of that response, with every finding, role change and decision |
 | [DuckDB trial](phase-1d-duckdb-spike.md) | Build time and size of the optional history store |
 | [Test names](test-names.md) | Old and new names of tests and test files |
 | [Readiness review](2027-01-readiness.md) | The January 2027 audit of documents, auditability and readiness to open the code |

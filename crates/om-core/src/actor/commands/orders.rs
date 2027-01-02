@@ -3,8 +3,11 @@
 use super::{CommandError, CommandResult};
 use crate::actor::runtime::AccountRuntime;
 use crate::clock::Now;
-use om_broker::{MarginQuery, SubscriptionPriority};
-use om_domain::{Exchange, Money, Order, OrderSource, OrderState, Price, Product, Side};
+use om_broker::{BrokerError, MarginQuery, SubscriptionPriority};
+use om_domain::{
+    Exchange, MarketProtection, Money, Order, OrderSource, OrderState, OrderType, Price, Product,
+    Side, Validity,
+};
 use om_ipc::{exit_codes, ModifyOrderParams, PlaceOrderParams};
 use om_risk::{
     ExecutionCommand, ExecutionEvent, ExecutionStateProvider, InstrumentMeta, ReplaceOrderCommand,
@@ -12,10 +15,39 @@ use om_risk::{
     RiskOverrides, SubmissionReceipt,
 };
 use rust_decimal::Decimal;
+use serde::Serialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 const MAX_LISTED_ORDERS: usize = 1_000;
+
+/// How often a modify is prepared, because of news that arrived meanwhile, before it is refused.
+const MAX_MODIFY_ATTEMPTS: usize = 3;
+
+/// The complete terms of an order after a modify: what the client asked for, and the order's own
+/// terms for the rest.
+#[derive(Debug, Serialize)]
+struct ProposedTerms {
+    order_type: OrderType,
+    validity: Validity,
+    quantity: u64,
+    price: Option<Price>,
+    trigger_price: Option<Price>,
+    market_protection: Option<MarketProtection>,
+}
+
+impl ProposedTerms {
+    fn new(params: &ModifyOrderParams, order: &Order) -> Self {
+        Self {
+            order_type: params.new_order_type.unwrap_or(order.order_type),
+            validity: params.new_validity.unwrap_or(order.validity),
+            quantity: params.new_quantity.unwrap_or(order.quantity),
+            price: params.new_price.or(order.price),
+            trigger_price: params.new_trigger_price.or(order.trigger_price),
+            market_protection: params.new_market_protection.or(order.market_protection),
+        }
+    }
+}
 
 impl AccountRuntime<'_> {
     // --- Queries ---
@@ -78,6 +110,12 @@ impl AccountRuntime<'_> {
         }
 
         let (token, contract) = self.contract(params.exchange, &params.tradingsymbol)?;
+        self.ensure_on_tick(
+            params.exchange,
+            &params.tradingsymbol,
+            params.price,
+            params.trigger_price,
+        )?;
         self.hub.subscribe(
             params.exchange,
             &params.tradingsymbol,
@@ -176,6 +214,12 @@ impl AccountRuntime<'_> {
         note: Option<String>,
     ) -> CommandResult {
         let draft = self.own_order(internal_id)?;
+        self.ensure_on_tick(
+            draft.exchange,
+            &draft.tradingsymbol,
+            draft.price,
+            draft.trigger_price,
+        )?;
         self.hub.subscribe(
             draft.exchange,
             &draft.tradingsymbol,
@@ -223,13 +267,18 @@ impl AccountRuntime<'_> {
     // --- Modify ---
 
     pub(super) fn modify_order(&mut self, params: ModifyOrderParams) -> CommandResult {
+        self.absorb_broker_updates();
         let order = self.own_order(params.internal_id)?;
-        let order_type = params.new_order_type.unwrap_or(order.order_type);
-        let validity = params.new_validity.unwrap_or(order.validity);
-        let quantity = params.new_quantity.unwrap_or(order.quantity);
-        let price = params.new_price.or(order.price);
-        let trigger_price = params.new_trigger_price.or(order.trigger_price);
-        let market_protection = params.new_market_protection.or(order.market_protection);
+        if let Some(reviewed) = params.expected_version {
+            ensure_version(&order, reviewed)?;
+        }
+        let proposed = ProposedTerms::new(&params, &order);
+        self.ensure_on_tick(
+            order.exchange,
+            &order.tradingsymbol,
+            proposed.price,
+            proposed.trigger_price,
+        )?;
         if !params.confirm {
             return Ok(json!({
                 "preview": true,
@@ -237,72 +286,12 @@ impl AccountRuntime<'_> {
                 "confirm_required": true,
                 "internal_id": order.internal_id,
                 "current": order,
-                "proposed": {
-                    "order_type": order_type,
-                    "validity": validity,
-                    "quantity": quantity,
-                    "price": price,
-                    "trigger_price": trigger_price,
-                    "market_protection": market_protection,
-                },
+                "proposed": proposed,
             }));
         }
         self.ensure_trading_unlocked()?;
-
-        let (_, contract) = self.contract(order.exchange, &order.tradingsymbol)?;
-        self.refresh_for_order(order.product, order.side)?;
-        let now = self.now();
-        let new_remaining = quantity.saturating_sub(order.filled_quantity);
-        let contract = self.known_or_closing_contract(
-            contract,
-            order.exchange,
-            &order.tradingsymbol,
-            order.product,
-            order.side,
-            new_remaining,
-        )?;
-        let last_price = self
-            .hub
-            .risk_market_snapshot(order.exchange, &order.tradingsymbol, now.utc, now.mono)
-            .last_price;
-        let old_price = order.price.or(order.trigger_price).or(last_price);
-        let old_remaining = order.max_remaining_quantity();
-        let margin = |quantity, price| {
-            self.estimate_margin(
-                order.exchange,
-                &order.tradingsymbol,
-                order.side,
-                order.product,
-                quantity,
-                price,
-            )
-        };
-        let command = ReplaceOrderCommand {
-            internal_id: order.internal_id,
-            estimated_new_margin: margin(new_remaining, price.or(trigger_price).or(last_price)),
-            // Zero credit if unknown: the modify is then judged as if it were a new order.
-            existing_reserved_margin: margin(old_remaining, old_price).unwrap_or(Money::ZERO),
-            existing_reserved_exposure: Money::new(
-                old_price.map_or(Decimal::ZERO, |p| p.as_decimal())
-                    * Decimal::from(old_remaining)
-                    * contract.contract_multiplier,
-            ),
-            underlying: contract.underlying,
-            is_option: contract.is_option,
-            contract_multiplier: contract.contract_multiplier,
-            new_order_type: order_type,
-            new_validity: validity,
-            new_quantity: quantity,
-            new_price: price,
-            new_trigger_price: trigger_price,
-            new_market_protection: market_protection,
-            overrides: overrides(params.confirm_warnings, params.override_note),
-            now_utc: now.utc,
-        };
-        self.give_way_to_halt()?;
-        let receipt = self
-            .submit(ExecutionCommand::Replace(Box::new(command)), now)
-            .map_err(|e| CommandError::execution("MODIFY_FAILED", &e))?;
+        let overrides = overrides(params.confirm_warnings, params.override_note);
+        let receipt = self.prepare_and_send_modify(&order, &proposed, &overrides)?;
         match receipt {
             SubmissionReceipt::ReplaceCompleted {
                 internal_id,
@@ -341,6 +330,98 @@ impl AccountRuntime<'_> {
             }
             other => self.explain_unsent(other),
         }
+    }
+
+    /// Sends a modify of `order` that was judged on what the broker says now.
+    ///
+    /// The broker is read several times while a modify is prepared, and may report something
+    /// meanwhile. A fill frees the quantity its order had reserved, and a position can shrink.
+    /// After any news, everything is therefore read and worked out again, or the modify is refused
+    /// if the news concerned this order.
+    fn prepare_and_send_modify(
+        &mut self,
+        order: &Order,
+        proposed: &ProposedTerms,
+        overrides: &RiskOverrides,
+    ) -> Result<SubmissionReceipt, CommandError> {
+        for _ in 0..MAX_MODIFY_ATTEMPTS {
+            self.refresh_for_order(order.product, order.side)?;
+            let now = self.now();
+            let command = self.replace_command(order, proposed, overrides.clone(), now)?;
+            if !self.absorb_broker_updates() {
+                self.give_way_to_halt()?;
+                return self
+                    .submit(ExecutionCommand::Replace(Box::new(command)), now)
+                    .map_err(|e| CommandError::execution("MODIFY_FAILED", &e));
+            }
+            let latest = self.own_order(order.internal_id)?;
+            ensure_version(&latest, order.version)?;
+        }
+        Err(order_changed(
+            order,
+            "orders in this account kept changing while the modify was checked; nothing was sent. Try again",
+        ))
+    }
+
+    fn replace_command(
+        &self,
+        order: &Order,
+        proposed: &ProposedTerms,
+        overrides: RiskOverrides,
+        now: Now,
+    ) -> Result<ReplaceOrderCommand, CommandError> {
+        let (_, contract) = self.contract(order.exchange, &order.tradingsymbol)?;
+        let new_remaining = proposed.quantity.saturating_sub(order.filled_quantity);
+        let contract = self.known_or_closing_contract(
+            contract,
+            order.exchange,
+            &order.tradingsymbol,
+            order.product,
+            order.side,
+            new_remaining,
+        )?;
+        let last_price = self
+            .hub
+            .risk_market_snapshot(order.exchange, &order.tradingsymbol, now.utc, now.mono)
+            .last_price;
+        let old_price = order.price.or(order.trigger_price).or(last_price);
+        let new_price = proposed.price.or(proposed.trigger_price).or(last_price);
+        let old_remaining = order.max_remaining_quantity();
+        let margin = |quantity, price| {
+            self.estimate_margin(
+                order.exchange,
+                &order.tradingsymbol,
+                order.side,
+                order.product,
+                quantity,
+                price,
+            )
+        };
+        let estimated_new_margin = margin(new_remaining, new_price);
+        self.give_way_to_halt()?;
+        // Zero credit if unknown: the modify is then judged as if it were a new order.
+        let existing_reserved_margin = margin(old_remaining, old_price).unwrap_or(Money::ZERO);
+        Ok(ReplaceOrderCommand {
+            internal_id: order.internal_id,
+            estimated_new_margin,
+            existing_reserved_margin,
+            existing_reserved_exposure: Money::new(
+                old_price.map_or(Decimal::ZERO, |p| p.as_decimal())
+                    * Decimal::from(old_remaining)
+                    * contract.contract_multiplier,
+            ),
+            underlying: contract.underlying,
+            is_option: contract.is_option,
+            contract_multiplier: contract.contract_multiplier,
+            new_order_type: proposed.order_type,
+            new_validity: proposed.validity,
+            new_quantity: proposed.quantity,
+            new_price: proposed.price,
+            new_trigger_price: proposed.trigger_price,
+            new_market_protection: proposed.market_protection,
+            overrides,
+            now_utc: now.utc,
+        })
     }
 
     // --- Cancel ---
@@ -417,11 +498,7 @@ impl AccountRuntime<'_> {
             .view
             .refresh(self.adapter, now_utc, || mailbox.halt_waiting())?;
         if let Some(e) = errors.positions {
-            return Err(CommandError::new(
-                exit_codes::INFRA_ERROR,
-                "BROKER_POSITIONS_UNAVAILABLE",
-                format!("nothing was sent because positions could not be read: {e}"),
-            ));
+            return Err(positions_unavailable(&e));
         }
         self.positions_were_read();
         match errors.holdings {
@@ -452,6 +529,44 @@ impl AccountRuntime<'_> {
             instrument.instrument_token,
             master.meta(exchange, tradingsymbol),
         ))
+    }
+
+    /// Refuses a price the exchange would reject, so that a preview never passes one. An instrument
+    /// without a known tick size is left to the broker.
+    fn ensure_on_tick(
+        &self,
+        exchange: Exchange,
+        tradingsymbol: &str,
+        limit: Option<Price>,
+        trigger: Option<Price>,
+    ) -> Result<(), CommandError> {
+        let Some(tick) = self
+            .hub
+            .find_instrument(exchange, tradingsymbol)
+            .map(|i| i.tick_size)
+            .filter(|tick| *tick > Decimal::ZERO)
+        else {
+            return Ok(());
+        };
+        for (name, price) in [("limit", limit), ("trigger", trigger)] {
+            let Some(price) = price.filter(|p| !p.is_aligned_to_tick(tick)) else {
+                continue;
+            };
+            let nearest = match price.neighbouring_ticks(tick) {
+                (Some(below), Some(above)) => {
+                    format!("; the nearest prices are {below} and {above}")
+                }
+                _ => String::new(),
+            };
+            return Err(CommandError::new(
+                exit_codes::INVALID_INPUT,
+                "PRICE_NOT_ON_TICK",
+                format!(
+                    "{name} price {price} is not a multiple of the {tick} tick size for {exchange:?}:{tradingsymbol}{nearest}"
+                ),
+            ));
+        }
+        Ok(())
     }
 
     /// Refuses a contract whose size is unknown, unless the order only closes a position: its
@@ -719,6 +834,29 @@ impl AccountRuntime<'_> {
             ),
         )
     }
+}
+
+fn ensure_version(order: &Order, reviewed: u64) -> Result<(), CommandError> {
+    if order.version == reviewed {
+        return Ok(());
+    }
+    Err(order_changed(
+        order,
+        "the order has changed since it was reviewed; nothing was sent. Preview the change again",
+    ))
+}
+
+fn order_changed(order: &Order, why: &str) -> CommandError {
+    CommandError::new(exit_codes::BLOCKED, "ORDER_CHANGED", why)
+        .with_detail(json!({ "order": order }))
+}
+
+fn positions_unavailable(error: &BrokerError) -> CommandError {
+    CommandError::new(
+        exit_codes::INFRA_ERROR,
+        "BROKER_POSITIONS_UNAVAILABLE",
+        format!("nothing was sent because positions could not be read: {error}"),
+    )
 }
 
 fn overrides(accept_warnings: bool, note: Option<String>) -> RiskOverrides {

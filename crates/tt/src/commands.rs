@@ -106,6 +106,7 @@ pub fn build_ipc_command(cli: &Cli) -> Result<Option<IpcCommand>, String> {
                 new_price: parse_opt_price(price, "price")?,
                 new_trigger_price: parse_opt_price(trigger, "trigger")?,
                 new_market_protection: None,
+                expected_version: None,
                 confirm: *confirm,
                 confirm_warnings: *confirm_warnings,
                 override_note: note.clone(),

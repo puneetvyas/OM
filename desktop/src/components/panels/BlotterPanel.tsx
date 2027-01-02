@@ -1,13 +1,17 @@
 import { useEffect, useRef, useState } from "react";
-import { formatMoney, formatSignedPnl } from "../../services/format";
+import { formatMoney, formatPrice, formatSignedPnl } from "../../services/format";
+import { useModifyReservations } from "../../state/modifyReservations";
 import { useWorkspace } from "../../state/workspaceStore";
 import {
+  describeOrderState,
+  isModifiable,
   normalizeOrderState,
   type FundsWireResponse,
   type HoldingWireRow,
   type OrderWireRow,
   type PositionWireRow,
 } from "../../types/ipc";
+import { ModifyOrderForm } from "./ModifyOrderForm";
 
 type Tab = "orders" | "positions" | "holdings" | "funds";
 type LoadState = "loading" | "ok" | "stale" | "error";
@@ -44,7 +48,10 @@ export function BlotterPanel() {
     rows: [], unsupported: 0, loaded: false,
   });
   const [funds, setFunds] = useState<FundsWireResponse | null>(null);
-  const [actionMsg, setActionMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [actionMsg, setActionMsg] = useState<{ tone: "ok" | "warn" | "err"; text: string } | null>(null);
+  const [modifyingId, setModifyingId] = useState<string | null>(null);
+  const [sendingModify, setSendingModify] = useState(false);
+  const reservations = useModifyReservations(ws.client, ws.env.account_id, ws.mode);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -126,6 +133,7 @@ export function BlotterPanel() {
     setTabStatus(INITIAL_TAB_STATUS);
     setLastSuccessByTab({});
     setActionMsg(null);
+    setModifyingId(null);
   }, [ws.env.account_id, ws.mode]);
 
   useEffect(() => {
@@ -158,7 +166,7 @@ export function BlotterPanel() {
       confirm: true,
     });
     setActionMsg({
-      ok: resp.ok,
+      tone: resp.ok ? "ok" : "err",
       text: resp.ok ? `Cancel sent for ${internalId}` : `[exit ${resp.exit_code}] ${resp.error?.message || "Cancel failed"}`,
     });
     await load("orders");
@@ -168,6 +176,7 @@ export function BlotterPanel() {
   const lastOk = lastSuccessByTab[tab];
   const agedStale = lastOk !== undefined && nowMs - lastOk > 10_000;
   const loadState: LoadState = agedStale && rawLoadState === "ok" ? "stale" : rawLoadState;
+  const modifying = orders.find((o) => o.internal_id === modifyingId);
   const equity = funds?.margins?.equity ?? null;
 
   return (
@@ -190,11 +199,26 @@ export function BlotterPanel() {
         </div>
       )}
       {actionMsg && (
-        <div className={`alert ${actionMsg.ok ? "ok" : "err"}`} role={actionMsg.ok ? "status" : "alert"}>
+        <div className={`alert ${actionMsg.tone}`} role={actionMsg.tone === "ok" ? "status" : "alert"}>
           {actionMsg.text}
         </div>
       )}
 
+      {/* Shown on every tab, so the outcome of a change being sent is never lost by switching. */}
+      {modifying && (
+        <ModifyOrderForm
+          key={modifying.internal_id}
+          order={modifying}
+          reservations={reservations}
+          onClose={() => setModifyingId(null)}
+          onSending={setSendingModify}
+          onDone={(result) => {
+            setModifyingId(null);
+            setActionMsg(result);
+            void load("orders", true);
+          }}
+        />
+      )}
       {tab === "orders" && (
         <table className="grid-table">
           <thead>
@@ -207,6 +231,9 @@ export function BlotterPanel() {
               <tr><td colSpan={8} className="muted">{loadState === "error" ? "Orders unavailable" : "No orders yet"}</td></tr>
             ) : orders.map((o) => {
               const st = normalizeOrderState(o.state);
+              // Once the order has ended, an unsettled modify can no longer matter.
+              const reserved = st.isCancellable ? reservations.find(o.internal_id) : undefined;
+              const modifyUnknown = reserved !== undefined && !reserved.in_flight;
               return (
                 <tr key={o.internal_id}>
                   <td className="mono">{o.exchange}:{o.tradingsymbol}</td>
@@ -214,9 +241,29 @@ export function BlotterPanel() {
                   <td>{o.product}</td>
                   <td>{o.order_type}</td>
                   <td className="num mono">{o.quantity}/{o.filled_quantity}</td>
-                  <td className="num mono">{formatMoney(o.price)}</td>
-                  <td><span className={`badge ${st.isUnknown ? "err" : ""}`}>{st.label}</span></td>
+                  <td className="num mono">{formatPrice(o.price)}</td>
+                  <td className="wrap">
+                    <span className={`badge ${st.isUnknown ? "err" : ""}`}>{describeOrderState(o)}</span>
+                    {modifyUnknown && (
+                      <span className="badge err">Modify outcome unknown</span>
+                    )}
+                    {o.reject_reason_plain && <span className="muted"> {o.reject_reason_plain}</span>}
+                  </td>
                   <td>
+                    {(isModifiable(o) || modifyUnknown) && (
+                      <button
+                        type="button"
+                        className="btn-xs"
+                        disabled={sendingModify}
+                        aria-label={`Modify ${o.tradingsymbol} order`}
+                        onClick={() => {
+                          setActionMsg(null);
+                          setModifyingId(o.internal_id);
+                        }}
+                      >
+                        {modifyUnknown ? "Resolve" : "Modify"}
+                      </button>
+                    )}{" "}
                     {st.isCancellable && (
                       <button type="button" className="btn-xs btn-warn" onClick={() => void cancelOrder(o.internal_id)}>
                         Cancel
@@ -262,7 +309,7 @@ export function BlotterPanel() {
                     <td>{p.product}</td>
                     <td className="num mono">{p.quantity}</td>
                     <td className="num mono">{formatMoney(p.average_price)}</td>
-                    <td className="num mono">{formatMoney(p.last_price)}</td>
+                    <td className="num mono">{formatPrice(p.last_price)}</td>
                     <td className={`num mono tone-${pnl.tone}`}>{pnl.text}</td>
                   </tr>
                 );
@@ -294,7 +341,7 @@ export function BlotterPanel() {
                     <td className="num mono">{h.quantity}</td>
                     <td className="num mono">{h.pledged_quantity}</td>
                     <td className="num mono">{formatMoney(h.average_price)}</td>
-                    <td className="num mono">{formatMoney(h.last_price)}</td>
+                    <td className="num mono">{formatPrice(h.last_price)}</td>
                     <td className={`num mono tone-${pnl.tone}`}>{pnl.text}</td>
                   </tr>
                 );

@@ -69,6 +69,7 @@ async fn replay_compares_original_placement_even_after_modify() {
                 new_price: None,
                 new_trigger_price: None,
                 new_market_protection: None,
+                expected_version: None,
                 confirm: true,
                 confirm_warnings: true,
                 override_note: Some("test".into()),

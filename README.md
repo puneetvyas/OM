@@ -78,7 +78,7 @@ Below is the full architecture, 10-state order lifecycle, crate status, safety g
 
 [**Open the interactive visual blueprint ↗**](https://puneetvyas.github.io/OM/design-visual.html) · [Current Phase](https://puneetvyas.github.io/OM/design-visual.html#current-phase) · [Phases & decisions](https://puneetvyas.github.io/OM/design-visual.html#phases) · [Requirements & decisions table](https://puneetvyas.github.io/OM/design-visual.html#references) · [Offline HTML source](docs/design-visual.html)
 
-Open the live blueprint directly in your browser (or download [docs/design-visual.html](docs/design-visual.html) for offline use). It covers the **OM (Order Manager)** architecture, a cumulative **Current Phase** view, per-phase breakdowns with every settled decision (`OD-1..6` and `ADR-01..29`), an interactive 10-state order lifecycle simulator, and a searchable, filterable table of all 138 requirements/acceptance scenarios plus 29 architecture decisions.
+Open the live blueprint directly in your browser (or download [docs/design-visual.html](docs/design-visual.html) for offline use). It covers the **OM (Order Manager)** architecture, a cumulative **Current Phase** view, per-phase breakdowns with every settled decision (`OD-1..6` and `ADR-01..30`), an interactive 10-state order lifecycle simulator, and a searchable, filterable table of all 138 requirements/acceptance scenarios plus 30 architecture decisions.
 
 | Explore | Requirement | Design and implementation |
 | --- | --- | --- |
@@ -192,9 +192,10 @@ stateDiagram-v2
 ### Safety foundations and known limits
 
 - **Idempotent scripts and lost replies.** Keep the original `--request-id` and placement terms. Repeating the same command returns the order's current result without placing it again. Changing the terms under that ID returns `REQUEST_ID_REUSED`, even after a successful modify. See the [identity tests](crates/om-core/tests/account_behaviour/identity.rs) and [recovery matrix](docs/RECOVERY-MATRIX.md).
+- **Reviewed modifies.** The desktop sends a modify only for the order version you reviewed, and will not send another from any window until the service says the last one is settled ([`ADR-30`](docs/DECISIONS.md)). `tt order modify` does neither, so after exit 7 run `tt reconcile` first. Change orders only through OM: it does not take in a price, trigger, quantity or type changed elsewhere, for example in Kite. That [known limit](docs/RECOVERY-MATRIX.md#known-limit-terms-changed-at-the-broker) blocks live trading.
 - **Exact money.** Prices and amounts use fixed-precision decimals ([money.rs](crates/om-domain/src/money.rs)).
 - **Tamper-evident history.** Audit entries form an HMAC-SHA256 chain with a signed anchor outside the database ([audit.rs](crates/om-storage/src/audit.rs)).
-- **One owner per account.** `AccountExecutor` keeps the approval and the rate queue private, verified by compile-fail doctests. Exits go first within caps of 8 a second and 400 a minute ([execution/](crates/om-risk/src/execution/)).
+- **One owner per account.** `AccountExecutor` keeps the approval and the rate queue private, verified by compile-fail doctests. Exits go first within caps of 8 a second and 400 a minute, counted from when each broker call returns ([execution/](crates/om-risk/src/execution/)).
 - **Controls that survive a crash.** Halt finds open orders from the ledger, and Flatten resumes each position where it stopped ([controls/](crates/om-risk/src/controls/)).
 - **Property-tested boundaries.** Random event sequences never violate order lifecycle invariants ([order_properties.rs](crates/om-domain/tests/order_properties.rs)), and arbitrary byte frames never panic or invent negative prices in the binary feed decoder ([feed_properties.rs](crates/om-broker/tests/feed_properties.rs)).
 
@@ -204,7 +205,7 @@ stateDiagram-v2
 - Prior-day `Day` orders absent from today's broker book are flagged unverified until explicit audited `tt order resolve-eod` resolution.
 - Commodity and currency contracts whose size OM does not know are refused.
 - Broker adapters are public Rust types. Sending orders only through `AccountExecutor` is a rule, not something the compiler enforces.
-- Zerodha API facts `Z-1`–`Z-6` ([`Z-1`–`Z-8`](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live)) are verified. **R1 exit** still needs 10 real trading days of live monitoring and paper trading; **R2 live enablement** separately needs `L-1`–`L-4` (`L-3` round-trip passed, rebuild check open), `Z-7`–`Z-8`, and Oct 2027 Diwali Muhurat circulars.
+- Zerodha API facts `Z-1`–`Z-6` ([`Z-1`–`Z-8`](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live)) are verified. **R1 exit** still needs 10 real trading days of live monitoring and paper trading; **R2 live enablement** separately needs `L-1`–`L-4` (`L-3` round-trip passed, rebuild check open), `L-6`, `L-7`, `Z-7`–`Z-8`, and Oct 2027 Diwali Muhurat circulars.
 - macOS is the only supported platform (Keychain).
 
 ### Run the tests
@@ -236,7 +237,8 @@ Before a commit or pull request, run all [standard verification commands](docs/D
 | **1F · `v0.6`** | ✅ Done | Operational hardening (`SEC-2` device-authenticated trading lock, `SEC-3` encrypted backup & recoverable `--restore`, non-blocking OAuth & feed supervision, Paper delta journal, safe EOD order resolution, durable `ist_date` accepted diffs, exact-decimal margin estimate, `tt` CLI polish), `ACT-1..5` & `ACT-7..12` drills (`ACT-6` deferred to R2), 10-day clock-advancing soak, full-session `NFR-3` RSS check, and confirmed 2027 MCX/CDS calendars | [Phase 1F review](docs/history/phase-1f-review.md) · [Phase 1F sign-off](docs/history/phase-1f-signoff.md) |
 | **1E-1** | ✅ Signed off on 2027-01-02 | Desktop terminal core: backwards-compatible IPC, Tauri v2 shell with no credentials, layouts, link groups, command palette, watchlists, 5-level depth, preview-first Paper ticket, blotter, health, and a fail-closed order latch. Chart indicators and alerts remain planned | [Phase 1E-1 review](docs/history/phase-1e-1-review.md) |
 | **Maintainability** | Merged | Ledger writes, accepted position differences (`clean_exit`, Migration 006), one trading-lock path, and typed `tt` human views. [Pull request 19](https://github.com/puneetvyas/OM/pull/19). `v0.6` stays the latest tag | [Section 11](docs/history/phase-1e-1-review.md#11-whole-codebase-maintainability-review-claude-senior-reviewer) |
-| **R2** | Planned | Manual live execution via Kite Connect after R1 exit (10 real trading days) and [R2 pre-live checks (`L-1`–`L-4`)](docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live) & [`Z-7`–`Z-8`](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live) *(verified: `L-5`, `Z-1`–`Z-6`; `L-3` round-trip passed, rebuild check open)* | [DECISIONS.md](docs/DECISIONS.md) |
+| **Desktop order handling** | Awaiting sign-off | Modify in the desktop, order states in words, tick-size refusal in previews, layout fixes, and a stricter rate cap | [Desktop UI review](docs/history/2027-01-02-desktop-ui-review.md) |
+| **R2** | Planned | Manual live execution via Kite Connect after R1 exit (10 real trading days) and [R2 pre-live checks (`L-1`–`L-4`, `L-6`, `L-7`)](docs/DECISIONS.md#4-pre-live-integration-verification-gate-phase-1b--r2-live) & [`Z-7`–`Z-8`](docs/DECISIONS.md#3-zerodha-api-facts-to-verify-manually-before-r2-live) *(verified: `L-5`, `Z-1`–`Z-6`; `L-3` round-trip passed, rebuild check open)* | [DECISIONS.md](docs/DECISIONS.md) |
 | **R3–R4** | Planned | Isolated Python strategy runtime & backtesting (`R3`); market replay, scanner, option stress testing & Console imports (`R4`) | [IMPLEMENTATION-STATUS.md](docs/IMPLEMENTATION-STATUS.md) |
 
 Git tags track project milestones (`v0.01`, `v0.02`, `v0.3`, `v0.3.1`, `v0.4`, `v0.4.1`, `v0.5`, ...); internal Rust crate versions in [Cargo.toml](Cargo.toml) remain `0.1.0` until R1 (`v1.0.0`).

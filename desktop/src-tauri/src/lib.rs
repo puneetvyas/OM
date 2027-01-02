@@ -1,6 +1,7 @@
 //! Tauri v2 shell entry point for the OM Desktop Terminal (`ADR-03`, `ADR-06`, `ADR-28`).
 
 pub mod ipc_bridge;
+mod modify_reservation;
 mod popout;
 mod reservation;
 
@@ -11,7 +12,8 @@ pub use popout::{
 use popout::{close_panel_window, open_panel_window};
 mod windows;
 
-use reservation::{clear_order_latch, get_order_latch};
+use modify_reservation::{announce_change, list_modify_reservations, ModifyReservations};
+use reservation::{clear_order_latch, get_order_latch, Dispatch};
 pub use reservation::{
     LatchStoreError, ManualClearOutcome, OrderLatchRecord, OrderReservationStore,
 };
@@ -21,7 +23,6 @@ use windows::{
     unregister_desktop_window, DesktopWindows,
 };
 
-use chrono::Utc;
 use ipc_bridge::{
     resolve_runtime_env, resolve_socket_from_env, send_command_to_daemon, RuntimeEnvInfo,
     DEFAULT_IPC_TIMEOUT,
@@ -36,35 +37,23 @@ use uuid::Uuid;
 #[derive(Default)]
 struct HaltShortcutState(Mutex<Option<Shortcut>>);
 
-/// Sends an `IpcCommand` to `om-core` on a blocking thread so the UI never stalls.
-#[tauri::command]
-async fn ipc_call(app: AppHandle, command: IpcCommand) -> IpcResponse {
-    let store = app.state::<OrderReservationStore>();
-    let may_change_orders = command.may_change_orders();
-    let is_halt = matches!(command, IpcCommand::RiskHalt { .. });
-    let reservation = match &command {
-        IpcCommand::OrderPlace(p) if p.confirm => Some((
-            p.account_id.clone(),
-            p.request_id.clone().unwrap_or_default(),
-            format!(
+/// Takes the reservation a confirmed order needs before it is sent. An `Err` is the refusal to
+/// return: nothing may be sent.
+fn reserve<'s>(
+    orders: &'s OrderReservationStore,
+    modifies: &'s ModifyReservations,
+    command: &IpcCommand,
+) -> Result<Option<Dispatch<'s>>, Box<IpcResponse>> {
+    match command {
+        IpcCommand::OrderPlace(p) if p.confirm => {
+            let summary = format!(
                 "{:?} {} {:?}:{}",
                 p.side, p.quantity, p.exchange, p.tradingsymbol
-            ),
-        )),
-        _ => None,
-    };
-    let mut lease: Option<(String, String, String, std::fs::File)> = None;
-    if let Some((ref acct, ref req_id, ref summary)) = reservation {
-        let record = OrderLatchRecord {
-            request_id: req_id.clone(),
-            summary: summary.clone(),
-            status: "in_flight".to_string(),
-            latched_utc: Utc::now().to_rfc3339(),
-        };
-        match store.try_acquire(acct, record) {
-            Ok(file) => lease = Some((acct.clone(), req_id.clone(), summary.clone(), file)),
-            Err(err) => {
-                let (exit_code, code) = match err {
+            );
+            let request_id = p.request_id.clone().unwrap_or_default();
+            let record = OrderLatchRecord::in_flight(request_id, summary, None);
+            orders.begin(&p.account_id, record).map(Some).map_err(|e| {
+                let (exit_code, code) = match e {
                     LatchStoreError::Conflict(_) => {
                         (exit_codes::BLOCKED, "ORDER_DISPATCH_IN_FLIGHT")
                     }
@@ -72,22 +61,30 @@ async fn ipc_call(app: AppHandle, command: IpcCommand) -> IpcResponse {
                         (exit_codes::INFRA_ERROR, "ORDER_LATCH_STORE_ERROR")
                     }
                 };
-                return IpcResponse::err(
-                    Uuid::new_v4().to_string(),
-                    exit_code,
-                    code,
-                    err.message().to_string(),
-                    None,
-                );
-            }
+                let id = Uuid::new_v4().to_string();
+                Box::new(IpcResponse::err(id, exit_code, code, e.message(), None))
+            })
         }
+        IpcCommand::OrderModify(p) if p.confirm => modifies.begin(p).map(Some),
+        _ => Ok(None),
     }
+}
+
+/// Sends an `IpcCommand` to `om-core` on a blocking thread so the UI never stalls.
+#[tauri::command]
+async fn ipc_call(app: AppHandle, command: IpcCommand) -> IpcResponse {
+    let orders = app.state::<OrderReservationStore>();
+    let modifies = app.state::<ModifyReservations>();
+    let may_change_orders = command.may_change_orders();
+    let is_halt = matches!(command, IpcCommand::RiskHalt { .. });
+    let touches_modifies = match &command {
+        IpcCommand::OrderModify(p) => p.confirm,
+        IpcCommand::OrderSettleModify { .. } => true,
+        _ => false,
+    };
     let socket = match resolve_socket_from_env() {
         Ok(path) => path,
         Err(msg) => {
-            if let Some((acct, req_id, summary, file)) = lease {
-                store.finish_dispatch(&acct, &req_id, &summary, false, file);
-            }
             return IpcResponse::err(
                 Uuid::new_v4().to_string(),
                 exit_codes::INVALID_INPUT,
@@ -97,16 +94,37 @@ async fn ipc_call(app: AppHandle, command: IpcCommand) -> IpcResponse {
             );
         }
     };
+    let dispatch = match reserve(&orders, &modifies, &command) {
+        Ok(dispatch) => dispatch,
+        Err(refusal) => return *refusal,
+    };
+    if touches_modifies {
+        announce_change(&app);
+    }
+    let handle = app.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        send_command_to_daemon(&socket, command, DEFAULT_IPC_TIMEOUT)
+        let send = |command| send_command_to_daemon(&socket, command, DEFAULT_IPC_TIMEOUT);
+        match command {
+            IpcCommand::OrderSettleModify {
+                account_id,
+                mode,
+                internal_id,
+                ..
+            } => handle
+                .state::<ModifyReservations>()
+                .settle(account_id, mode, internal_id, send),
+            command => send(command),
+        }
     })
     .await;
-    if let Some((acct, req_id, summary, file)) = lease {
-        let is_ambiguous = match &result {
+    if let Some(dispatch) = dispatch {
+        dispatch.finish(match &result {
             Ok(resp) => resp.exit_code == exit_codes::UNKNOWN_ORDER,
             Err(_) => true,
-        };
-        store.finish_dispatch(&acct, &req_id, &summary, is_ambiguous, file);
+        });
+    }
+    if touches_modifies {
+        announce_change(&app);
     }
     match result {
         Ok(resp) => resp,
@@ -212,6 +230,7 @@ pub fn run() {
         .manage(ExpectedCloses::default())
         .manage(DesktopWindows::default())
         .manage(OrderReservationStore::default())
+        .manage(ModifyReservations::default())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
@@ -228,6 +247,7 @@ pub fn run() {
             register_halt_shortcut,
             get_order_latch,
             clear_order_latch,
+            list_modify_reservations,
             register_desktop_window,
             unregister_desktop_window,
             desktop_window_alive,

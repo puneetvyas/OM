@@ -181,8 +181,7 @@ impl Cycle<'_, '_> {
         };
         if let Err(err) = result {
             self.report
-                .warnings
-                .push(format!("audit chain verification failed: {err}"));
+                .fault(format!("audit chain verification failed: {err}"));
             self.halt.get_or_insert(HaltReason::AuditIntegrityFailure {
                 detail: err.to_string(),
             });
@@ -206,7 +205,9 @@ impl Cycle<'_, '_> {
         Ok(())
     }
 
-    fn read_broker(&self) -> Result<BrokerReading, ReconcileError> {
+    fn read_broker(&mut self) -> Result<BrokerReading, ReconcileError> {
+        // Filled again only when this reading is merged, which may never happen.
+        self.report.open_orders_listed.clear();
         let adapter = self.ctx.adapter;
         let orders = adapter
             .fetch_orders()
@@ -219,11 +220,15 @@ impl Cycle<'_, '_> {
         let positions = adapter
             .fetch_positions(self.ctx.now_utc)
             .map_err(|e| failed("fetch_positions failed", e))?;
+        let unreadable = orders.unsupported.len() + trades.unsupported.len();
+        if unreadable > 0 {
+            self.report.fault(format!(
+                "the broker sent {unreadable} order or trade rows that OM cannot read"
+            ));
+        }
         Ok(BrokerReading {
             unsupported_positions: positions.unsupported.len(),
-            unsupported_rows: orders.unsupported.len()
-                + trades.unsupported.len()
-                + positions.unsupported.len(),
+            unsupported_rows: unreadable + positions.unsupported.len(),
             orders: orders.items,
             trades: trades.items,
             positions: positions.positions,
@@ -235,9 +240,7 @@ impl Cycle<'_, '_> {
         match self.ctx.adapter.fetch_margins(self.ctx.now_utc) {
             Ok(margins) => Some(margins),
             Err(e) => {
-                self.report
-                    .warnings
-                    .push(format!("fetch_margins failed: {e}"));
+                self.report.fault(format!("fetch_margins failed: {e}"));
                 None
             }
         }
@@ -280,11 +283,13 @@ impl Cycle<'_, '_> {
         let MergeFindings {
             halt,
             cancels_to_send,
+            had_fault,
             fills_recorded,
             warnings,
         } = merge.finish();
         self.report.fills_recorded += fills_recorded;
         self.report.warnings.extend(warnings);
+        self.report.had_fault |= had_fault;
         if self.halt.is_none() {
             self.halt = halt;
         }
@@ -349,6 +354,9 @@ impl Cycle<'_, '_> {
                 match by_id.get(id.as_str()) {
                     Some(snapshot) => {
                         merge.apply_snapshot(order, snapshot, "ReconcileBrokerSnapshot");
+                        if order.state.is_live_on_exchange() {
+                            report.open_orders_listed.push(order.internal_id);
+                        }
                     }
                     None if !order.state.is_terminal() => {
                         let now_utc = merge.now_utc();
@@ -409,14 +417,12 @@ impl Cycle<'_, '_> {
                         Ok(None) => {}
                         Err(e) => self
                             .report
-                            .warnings
-                            .push(format!("cannot reload modified order {id}: {e}")),
+                            .fault(format!("cannot reload modified order {id}: {e}")),
                     }
                 }
                 Err(e) => self
                     .report
-                    .warnings
-                    .push(format!("cannot resolve modify of {id}: {e}")),
+                    .fault(format!("cannot resolve modify of {id}: {e}")),
             }
         }
     }
@@ -479,8 +485,7 @@ impl Cycle<'_, '_> {
             self.ctx.now_utc,
         ) {
             self.report
-                .warnings
-                .push(format!("cannot persist pruned accepted differences: {e}"));
+                .fault(format!("cannot persist pruned accepted differences: {e}"));
         }
         self.report.position_mismatches = confirmed;
         Ok(())
@@ -530,8 +535,7 @@ impl Cycle<'_, '_> {
             }
             Err(e) => self
                 .report
-                .warnings
-                .push(format!("cannot list fill shortfalls: {e}")),
+                .fault(format!("cannot list fill shortfalls: {e}")),
         }
     }
 
@@ -553,8 +557,7 @@ impl Cycle<'_, '_> {
                 Ok(_) => self.report.cancel_latches_fired.push(id),
                 Err(e) => self
                     .report
-                    .warnings
-                    .push(format!("cannot send waiting cancel for {id}: {e}")),
+                    .fault(format!("cannot send waiting cancel for {id}: {e}")),
             }
         }
     }
@@ -577,7 +580,7 @@ impl Cycle<'_, '_> {
                     )
                 });
             if let Err(e) = result {
-                self.report.warnings.push(format!(
+                self.report.fault(format!(
                     "cannot update Flatten session {}: {e}",
                     session.flatten_id
                 ));
@@ -589,7 +592,7 @@ impl Cycle<'_, '_> {
         let Some(reason) = self.halt.take() else {
             return;
         };
-        HaltController::trigger_halt(
+        let halted = HaltController::trigger_halt(
             self.ctx.executor,
             self.ctx.ledger,
             reason.clone(),
@@ -603,6 +606,10 @@ impl Cycle<'_, '_> {
                 mono: self.ctx.now_mono,
             },
         );
+        for e in halted.ledger_errors {
+            self.report
+                .fault(format!("cannot save part of the Halt: {e}"));
+        }
         self.report.auto_halt_triggered = Some(reason);
     }
 }
@@ -702,7 +709,7 @@ fn import_external(
         Ok(None) => {}
         Ok(Some(_)) => return,
         Err(e) => {
-            merge.warn(format!(
+            merge.fault(format!(
                 "cannot check whether broker order {id} is known: {e}"
             ));
             return;

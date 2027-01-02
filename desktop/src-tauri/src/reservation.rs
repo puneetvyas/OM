@@ -1,4 +1,7 @@
-//! Durable per-account order reservation shared by every desktop window.
+//! Durable reservations taken before an order is sent, shared by every desktop window.
+//!
+//! [`OrderReservationStore`] holds one placement per account. `modify_reservation` uses a second
+//! store of the same kind to hold one modify per order.
 
 use crate::ipc_bridge::resolve_socket_from_env;
 use crate::sanitize_label_part;
@@ -17,6 +20,28 @@ pub struct OrderLatchRecord {
     pub summary: String,
     pub status: String,
     pub latched_utc: String,
+    /// The order version a modify was sent against. Absent for a placement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_version: Option<u64>,
+}
+
+impl OrderLatchRecord {
+    /// A record for a dispatch that is about to start.
+    pub fn in_flight(request_id: String, summary: String, sent_version: Option<u64>) -> Self {
+        Self {
+            request_id,
+            summary,
+            status: "in_flight".to_string(),
+            latched_utc: Utc::now().to_rfc3339(),
+            sent_version,
+        }
+    }
+
+    fn become_unknown(&mut self, summary: &str) {
+        self.summary = summary.to_string();
+        self.status = "unknown".to_string();
+        self.latched_utc = Utc::now().to_rfc3339();
+    }
 }
 
 /// Result of a manual clear. Absence is not ownership: `finish_dispatch` removes a definite
@@ -58,15 +83,60 @@ pub struct OrderReservationStore {
 
 impl Default for OrderReservationStore {
     fn default() -> Self {
-        let path = resolve_socket_from_env()
-            .ok()
-            .and_then(|sock| sock.parent().map(|p| p.join("desktop-order-latches.json")))
-            .unwrap_or_else(|| std::env::temp_dir().join("om-desktop-order-latches.json"));
-        Self::with_path(path)
+        Self::beside_socket("desktop-order-latches.json")
+    }
+}
+
+/// A live dispatch that owns its reservation. If it is dropped without [`Self::finish`], the
+/// record stays and reads as abandoned.
+pub struct Dispatch<'s> {
+    store: &'s OrderReservationStore,
+    key: String,
+    request_id: String,
+    summary: String,
+    lease: std::fs::File,
+}
+
+impl Dispatch<'_> {
+    /// Releases the reservation, or keeps it as unknown if the outcome is not certain.
+    pub fn finish(self, is_ambiguous: bool) {
+        self.store.finish_dispatch(
+            &self.key,
+            &self.request_id,
+            &self.summary,
+            is_ambiguous,
+            self.lease,
+        );
     }
 }
 
 impl OrderReservationStore {
+    /// A store in the directory of the service's socket.
+    pub(crate) fn beside_socket(file_name: &str) -> Self {
+        let path = resolve_socket_from_env()
+            .ok()
+            .and_then(|sock| sock.parent().map(|p| p.join(file_name)))
+            .unwrap_or_else(|| std::env::temp_dir().join(format!("om-{file_name}")));
+        Self::with_path(path)
+    }
+
+    /// As [`Self::try_acquire`], returning a guard that knows what it reserved.
+    pub fn begin(
+        &self,
+        key: &str,
+        record: OrderLatchRecord,
+    ) -> Result<Dispatch<'_>, LatchStoreError> {
+        let (request_id, summary) = (record.request_id.clone(), record.summary.clone());
+        let lease = self.try_acquire(key, record)?;
+        Ok(Dispatch {
+            store: self,
+            key: key.to_string(),
+            request_id,
+            summary,
+            lease,
+        })
+    }
+
     pub fn with_path(path: PathBuf) -> Self {
         Self {
             path,
@@ -86,6 +156,12 @@ impl OrderReservationStore {
             Some(parent) => parent.join(name),
             None => PathBuf::from(name),
         }
+    }
+
+    /// Call while holding the store's lock. Leases are only opened under it, so nobody can be left
+    /// holding a deleted one. A file that stays behind is harmless.
+    fn remove_lease_file(&self, key: &str) {
+        let _ = std::fs::remove_file(self.dispatch_lock_path(key));
     }
 
     fn is_dispatch_live(&self, account_id: &str) -> Result<bool, LatchStoreError> {
@@ -266,23 +342,19 @@ impl OrderReservationStore {
     ) {
         let _ = self.with_locked_file(|path| {
             let mut map = Self::read_map(path)?;
-            if map.get(account_id).map(|r| r.request_id.as_str()) == Some(request_id) {
-                if is_ambiguous {
-                    map.insert(
-                        account_id.to_string(),
-                        OrderLatchRecord {
-                            request_id: request_id.to_string(),
-                            summary: summary.to_string(),
-                            status: "unknown".to_string(),
-                            latched_utc: Utc::now().to_rfc3339(),
-                        },
-                    );
-                } else {
-                    map.remove(account_id);
-                }
-                Self::persist(&map, path)?;
+            let Some(record) = map
+                .get_mut(account_id)
+                .filter(|r| r.request_id == request_id)
+            else {
+                return Ok(());
+            };
+            if is_ambiguous {
+                record.become_unknown(summary);
+            } else {
+                map.remove(account_id);
+                self.remove_lease_file(account_id);
             }
-            Ok(())
+            Self::persist(&map, path)
         });
         if let Ok(mut active) = self.active_dispatches.lock() {
             active.remove(account_id);
@@ -294,18 +366,13 @@ impl OrderReservationStore {
     pub fn mark_unknown(&self, account_id: &str, request_id: &str, summary: &str) {
         let _ = self.with_locked_file(|path| {
             let mut map = Self::read_map(path)?;
-            if map.get(account_id).map(|r| r.request_id.as_str()) != Some(request_id) {
+            let Some(record) = map
+                .get_mut(account_id)
+                .filter(|r| r.request_id == request_id)
+            else {
                 return Ok(());
-            }
-            map.insert(
-                account_id.to_string(),
-                OrderLatchRecord {
-                    request_id: request_id.to_string(),
-                    summary: summary.to_string(),
-                    status: "unknown".to_string(),
-                    latched_utc: Utc::now().to_rfc3339(),
-                },
-            );
+            };
+            record.become_unknown(summary);
             Self::persist(&map, path)
         });
     }
@@ -336,6 +403,7 @@ impl OrderReservationStore {
                         ));
                     }
                     map.remove(account_id);
+                    self.remove_lease_file(account_id);
                     Self::persist(&map, path)?;
                     Ok(ManualClearOutcome::Cleared)
                 }
@@ -350,16 +418,36 @@ impl OrderReservationStore {
     /// Reports crash-abandoned `in_flight` records as `status: "abandoned"` when no live OS lease exists.
     pub fn get(&self, account_id: &str) -> Result<Option<OrderLatchRecord>, String> {
         self.with_locked_file(|path| {
-            let map = Self::read_map(path)?;
-            let Some(mut rec) = map.get(account_id).cloned() else {
-                return Ok(None);
-            };
-            if rec.status == "in_flight" && !self.is_dispatch_live(account_id)? {
-                rec.status = "abandoned".to_string();
-            }
-            Ok(Some(rec))
+            let record = Self::read_map(path)?.remove(account_id);
+            record.map(|r| self.as_seen_now(account_id, r)).transpose()
         })
         .map_err(|e| e.message().to_string())
+    }
+
+    /// Every record, read as [`Self::get`] reads one.
+    pub(crate) fn all(&self) -> Result<Vec<(String, OrderLatchRecord)>, String> {
+        self.with_locked_file(|path| {
+            Self::read_map(path)?
+                .into_iter()
+                .map(|(key, record)| {
+                    let record = self.as_seen_now(&key, record)?;
+                    Ok((key, record))
+                })
+                .collect()
+        })
+        .map_err(|e| e.message().to_string())
+    }
+
+    /// Call while holding the store's lock.
+    fn as_seen_now(
+        &self,
+        key: &str,
+        mut record: OrderLatchRecord,
+    ) -> Result<OrderLatchRecord, LatchStoreError> {
+        if record.status == "in_flight" && !self.is_dispatch_live(key)? {
+            record.status = "abandoned".to_string();
+        }
+        Ok(record)
     }
 }
 
@@ -387,25 +475,13 @@ pub(crate) fn clear_order_latch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
-    use uuid::Uuid;
 
     #[test]
     fn order_reservation_store_persists_atomically_blocks_second_window_and_survives_restart() {
         let dir = std::env::temp_dir().join(format!("om-latch-test-{}", Uuid::new_v4()));
         let path = dir.join("latches.json");
-        let rec_a = OrderLatchRecord {
-            request_id: "req-A".into(),
-            summary: "Buy 1 NSE:INFY".into(),
-            status: "in_flight".into(),
-            latched_utc: Utc::now().to_rfc3339(),
-        };
-        let rec_b = OrderLatchRecord {
-            request_id: "req-B".into(),
-            summary: "Sell 1 NSE:TCS".into(),
-            status: "in_flight".into(),
-            latched_utc: Utc::now().to_rfc3339(),
-        };
+        let rec_a = OrderLatchRecord::in_flight("req-A".into(), "Buy 1 NSE:INFY".into(), None);
+        let rec_b = OrderLatchRecord::in_flight("req-B".into(), "Sell 1 NSE:TCS".into(), None);
 
         let store_a = OrderReservationStore::with_path(path.clone());
         let store_b = OrderReservationStore::with_path(path.clone());

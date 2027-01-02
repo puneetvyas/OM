@@ -38,6 +38,8 @@ The queue, the approval and the broker handle are private to `om-risk`. Other cr
 | E11 | Paper state that cannot be saved is reported. | New orders pause until a save succeeds. | `failed_save_is_visible_and_pauses_new_orders_until_fixed` |
 | E12 | No order is accepted or sent before recovery. | Only `recover_account` marks an executor ready, after orders **and** Flatten sessions are recovered. Until then, and after any later recovery that fails, it returns `RecoveryRequired`. Cancels and Halt always work, so a broken ledger cannot disable them. | `unrecovered_executor_takes_no_orders_but_can_still_cancel_and_halt`, `failed_account_recovery_leaves_the_executor_unready_until_a_retry_succeeds` |
 | E13 | Halt does not depend on the caller's list of orders. | Open orders come from the ledger. In-memory copies are used only where the ledger cannot answer. | `halt_finds_orders_the_caller_did_not_list_and_empties_the_queue`, `halt_uses_last_known_orders_only_where_the_ledger_cannot_answer` |
+| E14 | OM starts no placement or modify while the calls that returned in the last second or minute fill a rate cap. Cancels are counted but not held back, so they can exceed it. | A placement waits for a free slot and a modify is refused without one. Every call to the broker, whatever its answer, is counted when it returns. A caller's clock reading that is behind the real time is not used. The broker's own count stays within the cap too, except for cancels and for calls that timed out. [See below](#rate-capacity). | `a_modify_holds_its_rate_slot_from_when_the_broker_replied`, `a_cancel_holds_its_rate_slot_from_when_the_broker_replied`, `every_cancel_of_a_halt_holds_its_rate_slot_from_its_own_reply`, `a_refused_or_rate_limited_call_still_uses_its_slot`, `the_rate_cap_holds_at_the_broker_when_calls_arrive_late` (`om-core`) |
+| E15 | `Rejected` means the broker refused the order. | Only a definite broker refusal saves that status. Without it, an order ends as `Blocked` if the Risk Gate refused it or it left the queue unsent, and as `NotFilled` if the adapter refused it before sending or the broker answered HTTP 429. [All endings](ARCHITECTURE.md#the-order-lifecycle). | `only_a_broker_refusal_is_saved_as_rejected`, `limit_tightened_after_approval_blocks_the_queued_order`, `an_order_the_risk_gate_refuses_is_blocked_and_not_rejected` (`om-core`) |
 
 ### Service rules (`om-core`)
 
@@ -54,6 +56,10 @@ The queue, the approval and the broker handle are private to `om-risk`. Other cr
 | S9 | A lost answer is never reported as "nothing happened". | `may_change_orders` decides exit 7. | `a_lost_answer_is_exit_7_for_anything_that_may_have_changed_an_order` (`tt`) |
 | S10 | A postback cannot resolve an ambiguous tag. | Only a unique book match establishes identity for an unknown submission. | `lone_postback_cannot_prove_a_unique_tag_match` |
 | S11 | Active orders cannot age out of reconciliation. | Include all active rows alongside recent history. | `older_unknown_is_checked_even_after_two_thousand_newer_orders` |
+| S12 | A modify that names a version applies only to that version. | Waiting broker updates are applied first, then `expected_version` is compared with the saved order. A difference returns `ORDER_CHANGED` and nothing is sent. A modify without a version applies to the order as it is now. | `a_modify_of_an_order_that_changed_since_review_is_refused` |
+| S13 | A preview never passes a price between ticks. | Placing, modifying and confirming a saved draft check the limit and trigger price against the current tick size before anything is saved, and return `PRICE_NOT_ON_TICK`. If the instrument list gives no tick size, the broker decides. | `a_price_between_ticks_is_refused_in_preview_and_on_confirm`, `a_trigger_price_between_ticks_is_refused`, `a_modify_to_a_price_between_ticks_leaves_the_order_as_it_was`, `a_saved_draft_whose_price_is_now_off_tick_is_refused`, `an_enormous_price_between_ticks_is_refused_and_the_account_still_answers` |
+| S14 | A modify is judged on everything the broker reported before it is sent. | Waiting updates are taken in once more after the last broker read. If there were any, the modify is refused with `ORDER_CHANGED` when the order itself changed in the ledger. Otherwise positions, holdings and margins are read again and the modify is built and judged again, at most three times. A waiting Halt goes first before each of these reads. Prices, triggers, quantities and types changed at the broker are not covered ([known limit](RECOVERY-MATRIX.md#known-limit-terms-changed-at-the-broker)). | `a_modify_of_an_order_that_fills_while_it_is_prepared_is_refused`, `a_modify_is_judged_on_positions_read_after_another_exit_fills`, `a_modify_that_only_closed_when_it_was_prepared_is_judged_again`, `a_halt_waits_for_at_most_one_margin_estimate_of_a_modify` |
+| S15 | A modify with a lost reply is called settled only when it can no longer have an unseen effect. | `order_settle_modify` reconciles first. It needs the order to have ended, or the reconciliation to be clean, its last order list to show the order, and no modify to be pending. Clean means no fault in any of its reads: every read succeeded, every order and trade row could be read, and every ledger write succeeded. A fault about another order counts too, and a later read does not cancel it. An earlier order list never counts, even if OM could not use the last read. A modify that never arrived is withdrawn by saving a new version. | `a_read_that_fails_settles_nothing_even_if_reconciliation_goes_on`, `an_order_or_trade_row_that_cannot_be_read_settles_nothing`, `a_fill_that_cannot_be_saved_settles_nothing`, `a_trade_that_cannot_be_saved_settles_nothing`, `a_fault_in_the_first_read_counts_even_if_the_second_read_is_clean`, `a_row_that_cannot_be_read_in_the_second_read_settles_nothing`, `a_modify_of_an_order_the_broker_does_not_list_stays_unknown`, `an_order_that_only_the_first_of_two_reads_lists_stays_unknown`, `a_modify_the_broker_does_not_show_yet_stays_unknown`, `a_modify_that_never_arrived_is_withdrawn_and_refused_if_it_arrives_late` |
 
 ### E10: when a Flatten leg is finished
 
@@ -87,11 +93,29 @@ each conversion names every field and stops compiling if one is missed.
 
 ## Rate capacity
 
-| Action | Needs a free slot | Counts against the budget |
+| Action | Without a free slot | Counts against the budget |
 | --- | --- | --- |
-| Place | Yes, exits first | Yes |
-| Modify | Yes, beyond the slots queued exits need | Yes |
-| Cancel (user, Halt, Flatten) | No | Yes |
+| Place | Waits in the queue, exits first | Yes |
+| Modify | Refused. It must leave the slots that queued exits need | Yes |
+| Cancel (user, Halt, Flatten) | Sent anyway | Yes |
+
+Every call to the broker uses a slot, also when the broker refuses it, answers HTTP 429 or gives no
+clear answer. An order that OM refuses before calling the broker uses none.
+
+A slot is counted from the moment the broker call returns, and is free again one second (or one
+minute) later. A time read before the call would free it too early when the request is slow to
+arrive. Halt, Flatten and reconciliation read the clock once and then make several calls, so the
+executor uses the real time whenever it is later than the caller's (E14).
+
+What this proves depends on the answer:
+
+| The call ended with | When the broker received it | Broker's count for placements and modifies |
+| --- | --- | --- |
+| A definite answer, including a refusal or HTTP 429 | No later than the return | Within the cap |
+| A timeout or a lost connection | Unknown. It may still arrive, or never | Can exceed the cap by one for each such call that arrives late |
+
+OM cannot close the second case, because it gets no receipt time. It counts the call once and never
+sends it again.
 
 Cancels never wait because they remove risk. The cost is that a large Halt can use the budget and
 delay later placements, including Flatten closes, by up to one second per 8 cancels and by more if
@@ -105,6 +129,29 @@ limits across placements, modifies, and cancels (`Z-2`), while keeping OM's canc
 - A streamed update may advance an order with a known broker ID. Only reconciliation can establish a unique tag match for an unknown submission. Always include unresolved orders, even outside recent order history.
 
 See the [account identity tests](../crates/om-core/tests/account_behaviour/identity.rs) and [recovery matrix](RECOVERY-MATRIX.md).
+
+## Duties of a client that modifies orders
+
+The service settles a lost broker reply, but only the client knows that its own request had no
+answer. A client that lets someone modify an order must ([ADR-30](DECISIONS.md)):
+
+- Show the service's `current` and `proposed` terms, and confirm with the `version` of `current` as
+  `expected_version`.
+- Reserve the order before sending, in one atomic step that every window and copy of the client
+  shares and a restart cannot lose. Give each attempt its own owner token. If the order is already
+  reserved or the reservation cannot be saved, send nothing.
+- Release the reservation only on a definite reply to the attempt that owns it. After exit 7, keep
+  it until `order_settle_modify` answers `settled` for the version the modify was sent against. A
+  reconciliation or an unchanged order list is not proof.
+- Report a reply with a `ledger_error` as accepted but not saved.
+
+The desktop's native app does this in
+[modify_reservation.rs](../desktop/src-tauri/src/modify_reservation.rs), which also holds its tests.
+[ModifyOrderForm.tsx](../desktop/src/components/panels/ModifyOrderForm.tsx) only shows the result,
+tested in [orderBlotter.test.tsx](../desktop/src/__tests__/orderBlotter.test.tsx). The service's
+part is [settle_modify.rs](../crates/om-core/src/actor/commands/settle_modify.rs). `tt order modify` is a single
+command: it sends no version and keeps no record, so after exit 7 the operator must run
+`tt reconcile` before trying again.
 
 ## Duties of the caller
 

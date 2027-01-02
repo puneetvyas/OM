@@ -9,7 +9,7 @@
 //! | `admission` | Risk Gate, durable `RiskCheck` row, then queue |
 //! | `admitted` | The immutable approval and order pair held in the queue |
 //! | `revalidation` | Whether an approved order may still be sent; shared by dispatch and recovery |
-//! | `clock` | Real elapsed time during a drain or recovery |
+//! | `clock` | Real elapsed time during a drain, recovery or broker call |
 //! | `dispatch` | Queue, `Submitting` row, broker, recorded outcome |
 //! | `modification` | One set of requested modify terms and its conversions |
 //! | `mutations` | Modify and cancel of live orders, and lost modify replies |
@@ -53,6 +53,7 @@ pub use outcomes::{
 };
 pub use recovery::OrderRecovery;
 
+use self::clock::RunningClock;
 use crate::gate::{RiskAction, RiskEvaluationRequest, RiskMarketSnapshot, RiskPortfolioSnapshot};
 use crate::rate_limiter::{QueueStats, RateLimitError, RateLimitQueue, RateLimitWaitReason};
 use chrono::{DateTime, Utc};
@@ -361,6 +362,15 @@ impl<'a> AccountExecutor<'a> {
     ) -> Result<Option<Order>, ExecutionError> {
         self.queue.withdraw(internal_id);
         close_unsent_row(ledger, internal_id, label, reason, now_utc)
+    }
+
+    /// Counts a placement, modify or cancel whose broker call has just returned.
+    ///
+    /// Halt, Flatten and reconciliation make several slow calls after one clock reading, so
+    /// `clock` can be behind the real time. The later of the two never frees the slot too early.
+    fn count_broker_call(&mut self, clock: &RunningClock) {
+        let (_, caller_mono) = clock.now();
+        self.queue.record_mutation(caller_mono.max(Instant::now()));
     }
 
     fn load_scoped_order(

@@ -433,7 +433,7 @@ export function OrderTicketPanel({ linkGroup }: { linkGroup: LinkGroup }) {
         )}
       </div>
 
-      <label className="row" style={{ fontSize: 11 }}>
+      <label className="row" style={{ fontSize: 11, flexWrap: "nowrap" }}>
         <input type="checkbox" checked={confirmWarnings} onChange={(e) => setConfirmWarnings(e.target.checked)} />
         Confirm warnings (if flagged by Risk Gate)
       </label>
@@ -482,7 +482,7 @@ export function OrderTicketPanel({ linkGroup }: { linkGroup: LinkGroup }) {
         </pre>
       )}
 
-      <div className="row">
+      <div className="row panel-actions">
         <button type="button" disabled={busy || confirmInFlight || !ws.envReady || isLatched} onClick={() => void runPreview()} style={{ flex: 1 }}>
           Preview (Dry-Run)
         </button>

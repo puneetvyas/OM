@@ -73,9 +73,11 @@ cargo check -p om-core --features duckdb-history --locked --offline
 | [`om-risk/tests/execution_invariants.rs`](../crates/om-risk/tests/execution_invariants.rs) | The rules in [EXECUTION-INVARIANTS.md](EXECUTION-INVARIANTS.md) |
 | [`om-risk/tests/risk/`](../crates/om-risk/tests/risk/main.rs) | Risk rules, execution, Halt and Flatten, paper trading |
 | [`om-ipc/tests/lost_reply_fixture.rs`](../crates/om-ipc/tests/lost_reply_fixture.rs), [`lostReply.test.ts`](../desktop/src/__tests__/lostReply.test.ts) | Rust and the desktop agree on which commands may have changed an order when the reply is lost |
+| [`orderBlotter.test.tsx`](../desktop/src/__tests__/orderBlotter.test.tsx) | The desktop's order list and Modify form: what is shown, what is sent, and that an unanswered modify is sent once |
+| [`modify_reservation.rs`](../desktop/src-tauri/src/modify_reservation.rs) (`desktop/src-tauri` crate) | Competing confirms from two windows or copies of the app, a crash while sending, and who may release a reservation |
 | `om-risk` doctests | Other crates cannot reach the queue. These tests pass by failing to compile |
 | [`om-core/tests/daemon.rs`](../crates/om-core/tests/daemon.rs) | Socket permissions and messages, startup, history writer |
-| [`om-core/tests/account_safety.rs`](../crates/om-core/tests/account_safety.rs), [`account_behaviour.rs`](../crates/om-core/tests/account_behaviour.rs) | One account under slow, failing and contradictory broker replies |
+| [`om-core/tests/account_safety.rs`](../crates/om-core/tests/account_safety.rs), [`account_behaviour.rs`](../crates/om-core/tests/account_behaviour.rs) | One account under slow, failing and contradictory broker replies, broker news that arrives while a modify is prepared, and settling a modify with a lost reply |
 | [`om-core/tests/phase_1f_features.rs`](../crates/om-core/tests/phase_1f_features.rs) | Prior-day order resolution, durable accepted diffs (`clean_exit`), `SEC-2` lock/device-auth, `SEC-3` encrypted backup/restore, non-blocking OAuth & feed supervision |
 | [`om-core/tests/acceptance_drills.rs`](../crates/om-core/tests/acceptance_drills.rs), [`soak_harness.rs`](../crates/om-core/tests/soak_harness.rs) | `ACT-1..5` & `ACT-7..12` drills, 10-day clock-advancing soak, sustained 3,000-instrument `NFR-3` check |
 | [`om-core/tests/settings.rs`](../crates/om-core/tests/settings.rs) | Every key in `defaults.toml` is read, and the safety thresholds take effect |

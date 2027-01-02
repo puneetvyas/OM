@@ -208,13 +208,13 @@ impl AccountRuntime<'_> {
     // --- Broker news ---
 
     /// Writes fills and closures reported since the last call into the ledger, whether they came
-    /// over the WebSocket or from the adapter itself.
-    pub(super) fn absorb_broker_updates(&mut self) {
+    /// over the WebSocket or from the adapter itself. Returns whether there were any.
+    pub(super) fn absorb_broker_updates(&mut self) -> bool {
         let mut updates = self.adapter.drain_execution_updates();
         let postbacks = self.hub.drain_live_postbacks();
         updates.extend(postbacks.into_iter().map(BrokerExecutionUpdate::from));
         if updates.is_empty() {
-            return;
+            return false;
         }
         self.position_reads.request();
         self.flatten_steps.request();
@@ -248,6 +248,7 @@ impl AccountRuntime<'_> {
         if let Some(reason) = halt {
             self.halt(reason);
         }
+        true
     }
 
     /// Re-reads positions after broker news and moves Flatten sessions on. The two keep separate

@@ -63,6 +63,18 @@ pub struct OrderRowReply {
     pub state: Value,
 }
 
+/// Reply to `order_settle_modify`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettleModifyReply {
+    /// Whether the modify can no longer have an effect that the order does not already show. If
+    /// `false`, its outcome is still unknown and it must not be sent again.
+    pub settled: bool,
+    /// Why, in words for the operator.
+    pub message: String,
+    /// The order as saved after the check.
+    pub order: Value,
+}
+
 /// Reply for `tt doctor`.
 ///
 /// Parts owned by another crate, such as queue statistics, stay as JSON here.

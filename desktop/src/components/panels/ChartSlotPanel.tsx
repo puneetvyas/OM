@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
-import { formatIst, formatMoney } from "../../services/format";
+import { formatIstShort, formatPrice } from "../../services/format";
 import { useWorkspace } from "../../state/workspaceStore";
 import type { CandleInterval, CandleRecord } from "../../types/ipc";
 import type { LinkGroup } from "../../types/workspace";
 
 /**
  * Lightweight OHLCV history preview panel (`ADR-27` gap awareness).
- * Upgraded to the full interactive 42+ indicator charting engine in Phase `1E-2`.
+ * Chart indicators are planned for the rest of Phase 1E.
  */
 export function ChartSlotPanel({ linkGroup }: { linkGroup: LinkGroup }) {
   const ws = useWorkspace();
@@ -44,8 +44,7 @@ export function ChartSlotPanel({ linkGroup }: { linkGroup: LinkGroup }) {
     <>
       <div className="row" style={{ justifyContent: "space-between" }}>
         <span className="mono">
-          <strong>{sym.exchange}:{sym.tradingsymbol}</strong>{" "}
-          <span className="muted">(Full charting arrives in Phase 1E-2)</span>
+          <strong>{sym.exchange}:{sym.tradingsymbol}</strong>
         </span>
         <select aria-label="Candle interval" value={interval} onChange={(e) => setInterval(e.target.value as CandleInterval)}>
           <option value="Minute1">1m</option>
@@ -57,19 +56,19 @@ export function ChartSlotPanel({ linkGroup }: { linkGroup: LinkGroup }) {
       </div>
       <table className="grid-table">
         <thead>
-          <tr><th>Time (IST)</th><th className="num">O</th><th className="num">H</th><th className="num">L</th><th className="num">C</th><th className="num">Vol</th><th>Flag</th></tr>
+          <tr><th>Time (IST)</th><th className="num from-405">O</th><th className="num from-405">H</th><th className="num from-405">L</th><th className="num">C</th><th className="num from-460">Vol</th><th>Flag</th></tr>
         </thead>
         <tbody>
           {candles.length === 0 ? (
             <tr><td colSpan={7} className="muted">No candle history loaded for this symbol yet</td></tr>
           ) : candles.map((c, i) => (
             <tr key={i}>
-              <td className="mono">{formatIst(c.interval_start_utc)}</td>
-              <td className="num mono">{formatMoney(c.open)}</td>
-              <td className="num mono">{formatMoney(c.high)}</td>
-              <td className="num mono">{formatMoney(c.low)}</td>
-              <td className="num mono">{formatMoney(c.close)}</td>
-              <td className="num mono">{c.volume}</td>
+              <td className="mono">{formatIstShort(c.interval_start_utc)}</td>
+              <td className="num mono from-405">{formatPrice(c.open)}</td>
+              <td className="num mono from-405">{formatPrice(c.high)}</td>
+              <td className="num mono from-405">{formatPrice(c.low)}</td>
+              <td className="num mono">{formatPrice(c.close)}</td>
+              <td className="num mono from-460">{c.volume}</td>
               <td>{c.is_complete ? <span className="badge ok">OK</span> : <span className="badge warn">Gap</span>}</td>
             </tr>
           ))}

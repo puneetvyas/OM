@@ -1,5 +1,6 @@
 //! Changes to orders that are already live: modify, lost modify replies, and cancel.
 
+use super::clock::RunningClock;
 use super::modification::ModificationTerms;
 use super::outcomes::record_outcome;
 use super::{
@@ -52,6 +53,7 @@ impl AccountExecutor<'_> {
         config: &OmConfig,
         now_mono: Instant,
     ) -> Result<SubmissionReceipt, ExecutionError> {
+        let clock = RunningClock::new(cmd.now_utc, now_mono);
         let mut order = self.load_scoped_order(ledger, cmd.internal_id)?;
         let internal_id = order.internal_id;
         let Some(broker_order_id) = order
@@ -125,9 +127,9 @@ impl AccountExecutor<'_> {
             cmd.now_utc,
         )?;
 
-        self.queue.record_mutation(now_mono);
         let request = terms.broker_request(&order, broker_order_id);
         let reply = self.ctx.adapter().modify_order(&request);
+        self.count_broker_call(&clock);
 
         let (outcome, ledger_error) = match reply {
             Ok(_) => {
@@ -334,6 +336,7 @@ impl AccountExecutor<'_> {
         now_mono: Instant,
         save: CancelSave,
     ) -> Result<CancelDispatchResult, ExecutionError> {
+        let clock = RunningClock::new(now_utc, now_mono);
         self.ctx.verify_scope(&order.account_id, order.mode)?;
         let Some(broker_order_id) = order.broker_order_id.clone() else {
             return Ok(CancelDispatchResult {
@@ -379,8 +382,6 @@ impl AccountExecutor<'_> {
             }
         }
 
-        self.queue.record_mutation(now_mono);
-
         let cancel_req = CancelOrderRequest {
             internal_id: Some(order.internal_id),
             broker_order_id: broker_order_id.clone(),
@@ -388,7 +389,9 @@ impl AccountExecutor<'_> {
             confirm: true,
         };
 
-        match self.ctx.adapter().cancel_order(&cancel_req) {
+        let reply = self.ctx.adapter().cancel_order(&cancel_req);
+        self.count_broker_call(&clock);
+        match reply {
             Ok(_) => Ok(CancelDispatchResult {
                 resent,
                 broker_accepted: true,

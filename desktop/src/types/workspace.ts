@@ -118,8 +118,8 @@ export const BUILTIN_LAYOUTS: LayoutPreset[] = [
     columns: 12,
     panels: [
       { id: "p-wl", type: "watchlist", linkGroup: "A", colSpan: 3, rowSpan: 2 },
-      { id: "p-chart", type: "chart", linkGroup: "A", colSpan: 5, rowSpan: 1 },
-      { id: "p-depth", type: "depth", linkGroup: "A", colSpan: 2, rowSpan: 1 },
+      { id: "p-chart", type: "chart", linkGroup: "A", colSpan: 4, rowSpan: 1 },
+      { id: "p-depth", type: "depth", linkGroup: "A", colSpan: 3, rowSpan: 1 },
       { id: "p-ticket", type: "order_ticket", linkGroup: "A", colSpan: 2, rowSpan: 1 },
       { id: "p-blotter", type: "blotter", linkGroup: "A", colSpan: 9, rowSpan: 1 },
     ],

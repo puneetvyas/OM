@@ -45,7 +45,9 @@ An arrow means "depends on". Some direct arrows are left out; the [code map](COD
 
 ```mermaid
 flowchart TD
-    C["Order command"] --> G{"Risk Gate"}
+    C["Order command"] --> T{"Price on a tick?"}
+    T -->|No| P["Refuse. Nothing is saved"]
+    T -->|Yes| G{"Risk Gate"}
     G -->|Block| R["Save the decision and explain why"]
     G -->|Warn| W["Save as a draft and wait for confirmation"]
     W -->|Confirmed| G
@@ -53,7 +55,7 @@ flowchart TD
     Q --> V{"Check again: terms, deadline, full Risk Gate"}
     V -->|No longer allowed| D["Close as Blocked. Nothing was sent"]
     V -->|Still allowed| S["Save as Submitting"]
-    S --> A["Call the broker"]
+    S --> A["Call the broker, then count the rate slot"]
     A -->|Clear reply| L["Save the outcome"]
     A -->|Reply lost| U["Save as Unknown. Never resend"]
 ```
@@ -69,10 +71,10 @@ stateDiagram-v2
     [*] --> Draft
     Draft --> RiskCheck: confirmed and saved
     Draft --> NotFilled: discarded
-    RiskCheck --> Blocked: refused or expired
+    RiskCheck --> Blocked: refused, expired or withdrawn
     RiskCheck --> Submitting: passed both checks
     Submitting --> Acknowledged: broker accepts
-    Submitting --> NotFilled: broker rejects
+    Submitting --> NotFilled: certainly not accepted
     Submitting --> Unknown: reply lost or restart
     Unknown --> Acknowledged: matched by tag
     Unknown --> Filled: matched by tag
@@ -84,6 +86,20 @@ stateDiagram-v2
     PartiallyFilled --> PartiallyCancelled: rest cancelled
 ```
 
+The state says how far an order got. The saved broker status is separate: it is what the broker last said about the order. An order that ends without a fill has one of these pairs:
+
+| What happened | State | Broker status |
+| --- | --- | --- |
+| The Risk Gate refused the order | `Blocked` | None |
+| The order was approved and queued, but then expired, was withdrawn or no longer passed the checks | `Blocked` | None |
+| A draft was discarded | `NotFilled` | None |
+| The broker adapter refused it before anything was sent, for example because the session had expired | `NotFilled` | None |
+| The broker answered that OM sends too many requests (HTTP 429) | `NotFilled` | None |
+| The broker refused the order | `NotFilled` | `Rejected` |
+| The order was open and then cancelled | `NotFilled` | `Cancelled` |
+
+`Blocked` therefore proves that the broker was never called. `NotFilled` alone does not say whether it was.
+
 ## Threads
 
 Each account has one thread. It owns that account's ledger, executor and broker calls, so none of them needs a lock. Requests wait in a mailbox, and Halt has its own lane. Between broker reads the thread asks whether a Halt is waiting. Market history is written by another thread, so a slow disk there cannot delay an order.
@@ -93,6 +109,11 @@ Each account has one thread. It owns that account's ledger, executor and broker 
 | Event | What OM does | Where it is defined |
 | --- | --- | --- |
 | The reply to an order is lost | Marks it `Unknown` and looks it up by its tag | [Recovery matrix](RECOVERY-MATRIX.md) |
+| The reply to a modify is lost | Reserves the larger exposure until reconciliation settles it. The desktop blocks another modify of that order until the service says it is settled | [Recovery matrix](RECOVERY-MATRIX.md#lost-modify-replies), [ADR-30](DECISIONS.md) |
+| An order is changed outside OM, for example in Kite | Takes in fills and the final state, but **not** a changed price, trigger, quantity or type. It keeps its own saved terms. This blocks live trading | [Known limit](RECOVERY-MATRIX.md#known-limit-terms-changed-at-the-broker) |
+| A price is too large to calculate with, near 10^28 rupees | Nothing safe: the account thread stops, and Halt with it. This blocks live trading | [Known limit](RECOVERY-MATRIX.md#known-limit-a-value-too-large-to-calculate) |
+| An order changes between preview and confirm of a modify | Refuses with `ORDER_CHANGED`, if the client named the version it reviewed | [ADR-30](DECISIONS.md) |
+| A limit or trigger price falls between ticks | Refuses with `PRICE_NOT_ON_TICK`, in the preview and for a saved draft too | [Invariant S13](EXECUTION-INVARIANTS.md#service-rules-om-core) |
 | The service crashes | Recovers every order before accepting new ones | [Invariant E12](EXECUTION-INVARIANTS.md#invariants) |
 | The ledger and the broker disagree about a position | Halts once two readings show the same difference | [ADR-25](DECISIONS.md) |
 | A price, margin or contract size is unknown | Refuses the order | [ADR-26](DECISIONS.md) |
@@ -120,9 +141,11 @@ Each account has one thread. It owns that account's ledger, executor and broker 
 | **MCX, CDS, NFO** | Commodity, currency, and equity derivatives segments |
 | **Paper** | Simulated trading, with the same order path and no broker |
 | **Postback** | An order update the broker pushes over the live feed |
+| **Rate slot** | Room for one of the 8 broker calls a second (400 a minute) OM allows itself. Placements wait for one, a modify is refused without one, and cancels go ahead regardless. Every call counts from when it returns, even if the broker refuses it or the call times out |
 | **Reconciliation** | Comparing the ledger with the broker's orders, trades and positions |
 | **Risk Gate** | The rules (`RSK-1` to `RSK-11`) every order must pass twice: when placed and before it is sent |
 | **Tick** | One price update from the feed. Also the smallest price step of an instrument |
+| **Version** | A number that goes up each time an order is saved. A modify can name the version that was reviewed |
 | **Unknown** | The broker may or may not have the order. OM never resends it |
 
 IDs such as `RSK-4` are requirements from the [functional specification](spec/functional-specification.md). `ADR` marks a [decision](DECISIONS.md), `L` a check before live trading and `Z` an open question about Zerodha's API. [TRACEABILITY.md](TRACEABILITY.md) lists the files that name each requirement.

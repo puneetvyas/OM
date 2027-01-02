@@ -91,6 +91,10 @@ button {
 button:hover {
   border-color: var(--accent);
 }
+button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 button:focus-visible,
 input:focus-visible,
 select:focus-visible,
@@ -181,13 +185,39 @@ textarea:focus-visible {
   font-weight: 600;
 }
 
+.panel-head select {
+  min-width: 0;
+  flex-shrink: 4;
+}
+.panel-head select.link-pill {
+  flex-shrink: 1;
+}
+.panel-head button {
+  flex-shrink: 0;
+}
+
 .panel-body {
+  container-type: inline-size;
   flex: 1;
   padding: 8px;
   overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+
+/* Stays in view however short the panel is. */
+.panel-actions {
+  position: sticky;
+  bottom: -8px;
+  margin-top: auto;
+  padding: 6px 0 8px;
+  background: var(--surface);
+}
+
+.note {
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  white-space: normal;
 }
 
 .link-pill {
@@ -234,6 +264,10 @@ table.grid-table th.num {
   text-align: right;
 }
 
+table.grid-table td.wrap {
+  white-space: normal;
+}
+
 /* Tabs */
 .tabs {
   display: flex;
@@ -256,12 +290,22 @@ table.grid-table th.num {
   align-items: center;
   flex-wrap: wrap;
 }
+fieldset.plain {
+  border: 0;
+  padding: 0;
+  margin: 0;
+}
 .field {
   display: flex;
   flex-direction: column;
   gap: 2px;
   flex: 1;
   min-width: 80px;
+}
+.field input,
+.field select {
+  width: 100%;
+  min-width: 0;
 }
 .field label {
   font-size: 11px;
@@ -338,4 +382,58 @@ table.grid-table th.num {
 }
 .muted {
   color: var(--muted);
+}
+
+/*
+ * Panel width decides what a table shows. `from-N` needs at least N pixels; `below-N` appears only
+ * under N. Keep these after the rules they override.
+ */
+.below-460 {
+  display: none;
+}
+@container (max-width: 460px) {
+  .from-460 {
+    display: none;
+  }
+  .below-460,
+  .stack-below-460 {
+    display: block;
+  }
+  table.grid-table th,
+  table.grid-table td {
+    padding: 4px;
+  }
+}
+@container (max-width: 405px) {
+  .from-405 {
+    display: none;
+  }
+}
+@container (max-width: 330px) {
+  .from-330 {
+    display: none;
+  }
+}
+/* Room for a seven-digit quantity beside a price on both sides of the depth. */
+@container (max-width: 260px) {
+  .depth-grid {
+    gap: 4px;
+  }
+  .depth-grid table.grid-table {
+    font-size: 11px;
+  }
+  .depth-grid table.grid-table th,
+  .depth-grid table.grid-table td {
+    padding: 4px 1px;
+  }
+}
+@container (max-width: 220px) {
+  .field {
+    min-width: 50px;
+  }
+  .row.panel-actions {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
 }

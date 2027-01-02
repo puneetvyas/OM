@@ -109,7 +109,7 @@ fn unblock_state(ledger: &Ledger) {
         .unwrap();
 }
 
-/// Delays every placement, as a slow network would.
+/// Delays every placement, modify and cancel, as a slow network would.
 struct SlowBroker {
     inner: PaperBrokerAdapter,
     delay: StdDuration,
@@ -142,9 +142,11 @@ impl BrokerAdapter for SlowBroker {
         self.inner.place_order(req)
     }
     fn modify_order(&self, req: &ModifyOrderRequest) -> Result<OrderMutationAck, BrokerError> {
+        std::thread::sleep(self.delay);
         self.inner.modify_order(req)
     }
     fn cancel_order(&self, req: &CancelOrderRequest) -> Result<OrderMutationAck, BrokerError> {
+        std::thread::sleep(self.delay);
         self.inner.cancel_order(req)
     }
 }
@@ -248,7 +250,9 @@ fn limit_tightened_after_approval_blocks_the_queued_order() {
             ..
         }
     ));
-    assert_eq!(state_of(&ledger, id), OrderState::Blocked);
+    let dropped = ledger.find_by_internal_id(id).unwrap().unwrap();
+    assert_eq!(dropped.state, OrderState::Blocked);
+    assert_eq!(dropped.broker_sub_status, None);
     assert!(broker_book(&paper).is_empty());
 }
 
@@ -398,6 +402,22 @@ impl LiveOrderFixture {
             overrides: RiskOverrides::default(),
             now_utc: sample_utc(),
         }))
+    }
+
+    fn cancel_cmd(id: Uuid) -> ExecutionCommand {
+        ExecutionCommand::Cancel(CancelOrderCommand {
+            internal_id: id,
+            reason: "Operator".into(),
+            now_utc: sample_utc(),
+        })
+    }
+
+    /// The same fixture's orders behind a broker that takes `delay` to answer a change.
+    fn slow_broker(&mut self, delay: StdDuration) -> SlowBroker {
+        SlowBroker {
+            inner: std::mem::replace(&mut self.paper, new_paper()),
+            delay,
+        }
     }
 
     fn replace(&mut self, id: Uuid) -> (ReplaceOutcome, Order, Option<String>) {
@@ -575,11 +595,7 @@ fn modify_waits_for_capacity_but_cancel_does_not() {
     let cancelled = exec
         .submit(
             &mut fx.ledger,
-            ExecutionCommand::Cancel(CancelOrderCommand {
-                internal_id: id,
-                reason: "Operator".into(),
-                now_utc: sample_utc(),
-            }),
+            LiveOrderFixture::cancel_cmd(id),
             &fx.provider,
             &fx.cfg,
             fx.mono,
@@ -589,6 +605,145 @@ fn modify_waits_for_capacity_but_cancel_does_not() {
         cancelled,
         SubmissionReceipt::CancelCompleted { result, .. } if result.broker_accepted
     ));
+}
+
+/// How long [`SlowBroker`] holds each call in the rate-slot tests below.
+const CALL: StdDuration = StdDuration::from_millis(60);
+
+/// One second after this much of the run, a call that returned later must still hold its slot.
+fn a_second_after(start: Instant, elapsed: StdDuration) -> Instant {
+    start + elapsed + StdDuration::from_millis(999)
+}
+
+fn assert_slot_is_held_from_the_reply(command: fn(Uuid) -> ExecutionCommand) {
+    let mut fx = LiveOrderFixture::new();
+    let id = fx.live_order();
+    let broker = fx.slow_broker(CALL);
+    let mut exec = new_executor(&broker, &fx.cfg);
+    recover_on_start(&mut exec, &mut fx.ledger, &fx.cfg);
+    let cap = fx.cfg.risk.internal_max_orders_per_sec;
+
+    let start = Instant::now();
+    exec.submit(&mut fx.ledger, command(id), &fx.provider, &fx.cfg, start)
+        .unwrap();
+    let free = |at| exec.queue_stats(at).available_slots;
+    assert_eq!(free(a_second_after(start, CALL)), cap - 1);
+    assert_eq!(free(Instant::now() + StdDuration::from_secs(1)), cap);
+}
+
+#[test]
+fn a_modify_holds_its_rate_slot_from_when_the_broker_replied() {
+    assert_slot_is_held_from_the_reply(|id| LiveOrderFixture::replace_cmd(id, 15, "1485"));
+}
+
+#[test]
+fn a_cancel_holds_its_rate_slot_from_when_the_broker_replied() {
+    assert_slot_is_held_from_the_reply(LiveOrderFixture::cancel_cmd);
+}
+
+/// The broker counts a request it turned away, so OM must too.
+#[test]
+fn a_refused_or_rate_limited_call_still_uses_its_slot() {
+    let refused = PaperFault::Reject {
+        plain_reason: "Not allowed".into(),
+        raw_reason: "test".into(),
+    };
+    for fault in [refused, PaperFault::RateLimited("429".into())] {
+        let mut fx = LiveOrderFixture::new();
+        let id = fx.live_order();
+        let mut exec = new_executor(&fx.paper, &fx.cfg);
+        recover_on_start(&mut exec, &mut fx.ledger, &fx.cfg);
+        let cap = fx.cfg.risk.internal_max_orders_per_sec;
+        let now = Instant::now();
+
+        fx.paper.inject_modify_fault(fault.clone());
+        let modify = LiveOrderFixture::replace_cmd(id, 15, "1485");
+        let _ = exec.submit(&mut fx.ledger, modify, &fx.provider, &fx.cfg, now);
+        assert_eq!(exec.queue_stats(Instant::now()).available_slots, cap - 1);
+
+        fx.paper.inject_place_fault(fault);
+        place(
+            &mut exec,
+            &mut fx.ledger,
+            &fx.provider,
+            &fx.cfg,
+            1,
+            "1480",
+            now,
+        );
+        let batch = exec.dispatch_ready(&mut fx.ledger, &fx.provider, &fx.cfg, sample_utc(), now);
+        assert_eq!(batch.events.len(), 1, "{batch:?}");
+        assert_eq!(exec.queue_stats(Instant::now()).available_slots, cap - 2);
+    }
+}
+
+/// Halt reads the clock once for all its cancels, so the later ones start from an old reading.
+#[test]
+fn every_cancel_of_a_halt_holds_its_rate_slot_from_its_own_reply() {
+    let mut fx = LiveOrderFixture::new();
+    for _ in 0..3 {
+        fx.live_order();
+    }
+    let broker = fx.slow_broker(CALL);
+    let mut exec = new_executor(&broker, &fx.cfg);
+    recover_on_start(&mut exec, &mut fx.ledger, &fx.cfg);
+    let cap = fx.cfg.risk.internal_max_orders_per_sec;
+
+    let start = Instant::now();
+    let report = HaltController::trigger_halt(
+        &mut exec,
+        &mut fx.ledger,
+        HaltReason::ManualOperator { note: None },
+        StopSnapshot {
+            last_known: &[],
+            positions: &[],
+            holdings: &[],
+        },
+        StopTime {
+            utc: sample_utc(),
+            mono: start,
+        },
+    );
+    assert_eq!(report.order_outcomes.len(), 3);
+    let free = |at| exec.queue_stats(at).available_slots;
+    assert_eq!(free(a_second_after(start, CALL)), cap - 3);
+    assert!(
+        free(a_second_after(start, CALL * 3)) < cap,
+        "the last cancel freed its slot too early"
+    );
+}
+
+#[test]
+fn only_a_broker_refusal_is_saved_as_rejected() {
+    let reject = PaperFault::Reject {
+        plain_reason: "No".into(),
+        raw_reason: "no".into(),
+    };
+    for (fault, status) in [
+        (reject, Some("Rejected")),
+        (PaperFault::RateLimited("429".into()), None),
+        (PaperFault::NotSent("no session".into()), None),
+    ] {
+        let mut fx = LiveOrderFixture::new();
+        fx.paper.inject_place_fault(fault);
+        let mut exec = new_executor(&fx.paper, &fx.cfg);
+        recover_on_start(&mut exec, &mut fx.ledger, &fx.cfg);
+        let id = place(
+            &mut exec,
+            &mut fx.ledger,
+            &fx.provider,
+            &fx.cfg,
+            1,
+            "1481",
+            fx.mono,
+        );
+        let batch =
+            exec.dispatch_ready(&mut fx.ledger, &fx.provider, &fx.cfg, sample_utc(), fx.mono);
+        assert_eq!(batch.events.len(), 1);
+        let saved = fx.saved(id);
+        assert_eq!(saved.state, OrderState::NotFilled);
+        assert_eq!(saved.broker_sub_status.as_deref(), status);
+    }
 }
 
 #[test]
