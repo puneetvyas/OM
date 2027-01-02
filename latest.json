@@ -1,7 +1,7 @@
 {
-  "id": "2027-01-02-1",
+  "id": "2027-01-02-2",
   "date": "2027-01-02",
-  "text": "Today's lesson from coding with AI agents: test the second turn.\n\nMy agent ran in a sandbox with no network. I resumed its session, and it was online again.\n\n31 tests with fake agents passed. One live test found it.\n\nNow every turn sets its own sandbox.",
-  "image_url": "https://raw.githubusercontent.com/puneetvyas/OM/tweets/2027-01-02-1.png",
-  "image_alt": "Diagram. In turn 1, a new session, the AI agent's sandbox blocks the internet. In turn 2, a resumed session, a command runs outside the sandbox and reaches the internet. Below, two lines of code set the sandbox mode and approval policy on every turn."
+  "text": "An AI reviewer returned \"SUCCESS\" and an empty review.\n\nIt had tried a command it wasn't allowed to run, and its turn just ended.\n\nSilence is not approval. My loop counts only a real verdict, and now it asks again in the same session. Still nothing? Another model reviews.",
+  "image_alt": "A JSON reply with status SUCCESS, an empty response and one denied command. Before: the model was dropped from the review. Now: with no verdict, the loop asks again in the same session, and if there is still nothing, another model reviews instead.",
+  "image_url": "https://raw.githubusercontent.com/puneetvyas/OM/tweets/2027-01-02-2.png"
 }
