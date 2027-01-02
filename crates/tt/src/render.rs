@@ -56,20 +56,26 @@ pub(crate) fn render_response<W1: Write, W2: Write>(
     }
 
     if resp.ok {
-        if let Some(ref data) = resp.data {
-            if data.get("preview").and_then(Value::as_bool) == Some(true) {
-                let _ = writeln!(
-                    stderr,
-                    "PREVIEW ONLY (no order sent; pass --confirm to execute)"
-                );
-            }
-            if !render_for_command(command, data, stdout, stderr) {
-                let _ = writeln!(
-                    stdout,
-                    "{}",
-                    serde_json::to_string_pretty(data).unwrap_or_else(|_| data.to_string())
-                );
-            }
+        let missing = Value::Null;
+        let Some(data) = resp
+            .data
+            .as_ref()
+            .or(has_typed_view(command).then_some(&missing))
+        else {
+            return;
+        };
+        if data.get("preview").and_then(Value::as_bool) == Some(true) {
+            let _ = writeln!(
+                stderr,
+                "PREVIEW ONLY (no order sent; pass --confirm to execute)"
+            );
+        }
+        if !render_for_command(command, data, stdout, stderr) {
+            let _ = writeln!(
+                stdout,
+                "{}",
+                serde_json::to_string_pretty(data).unwrap_or_else(|_| data.to_string())
+            );
         }
     } else if let Some(ref err) = resp.error {
         let _ = writeln!(
@@ -85,6 +91,18 @@ pub(crate) fn render_response<W1: Write, W2: Write>(
             );
         }
     }
+}
+
+fn has_typed_view(command: &IpcCommand) -> bool {
+    matches!(
+        command,
+        IpcCommand::Positions { .. }
+            | IpcCommand::OrderList { .. }
+            | IpcCommand::Doctor { .. }
+            | IpcCommand::RiskStatus { .. }
+            | IpcCommand::QuoteGet { .. }
+            | IpcCommand::SessionLogin { .. }
+    )
 }
 
 /// Renders the human view for `command`. Returns `false` when the caller should print JSON.

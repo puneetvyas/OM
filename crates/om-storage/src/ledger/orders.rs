@@ -297,7 +297,6 @@ impl Ledger {
                     ids.push(r?);
                 }
             }
-            let mut pending: Option<String> = None;
             for id in &ids {
                 session.transaction().execute(
                     "UPDATE orders SET state = 'Unknown', version = version + 1, updated_utc = ?1 WHERE internal_id = ?2",
@@ -311,14 +310,13 @@ impl Ledger {
                 let payload =
                     serde_json::json!({"internal_id": id, "reason": "crash_boot_promote"})
                         .to_string();
-                if let Some(previous) = pending.replace(payload) {
-                    session.append("BOOT_PROMOTE_UNKNOWN", &previous, now_utc)?;
-                }
+                session.append("BOOT_PROMOTE_UNKNOWN", &payload, now_utc)?;
             }
             let count = ids.len();
-            match pending {
-                Some(payload) => Ok(AuditedBody::seal(count, payload)),
-                None => Ok(AuditedBody::Commit { value: count }),
+            if ids.is_empty() {
+                Ok(AuditedBody::Commit { value: count })
+            } else {
+                Ok(AuditedBody::Appended { value: count })
             }
         })
     }
@@ -393,7 +391,6 @@ impl Ledger {
         let (new_versions, outcome) =
             self.audited_write("ORDER_TRANSITION", now_utc, |session| {
                 let mut new_versions = Vec::with_capacity(updates.len());
-                let mut pending: Option<String> = None;
                 for (order, from_state, event_label, detail_json) in updates.iter() {
                     let new_v = persist_order_in_tx(
                         session.transaction(),
@@ -405,15 +402,12 @@ impl Ledger {
                     )?;
                     let audit_payload =
                         build_order_audit_payload(order, *from_state, event_label, new_v);
-                    if let Some(previous) = pending.replace(audit_payload) {
-                        session.append("ORDER_TRANSITION", &previous, now_utc)?;
-                    }
+                    session.append("ORDER_TRANSITION", &audit_payload, now_utc)?;
                     new_versions.push(new_v);
                 }
-                Ok(AuditedBody::seal(
-                    new_versions,
-                    pending.expect("non-empty batch"),
-                ))
+                Ok(AuditedBody::Appended {
+                    value: new_versions,
+                })
             })?;
         for ((order, _, _, _), new_v) in updates.iter_mut().zip(new_versions) {
             order.version = new_v;

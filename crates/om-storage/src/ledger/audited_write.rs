@@ -14,6 +14,9 @@ use rusqlite::Transaction;
 pub(super) enum AuditedBody<T> {
     /// Append `event` with this payload, then commit and save the anchor.
     Seal { value: T, payload: String },
+    /// The caller already appended every entry, in order, after each row change.
+    /// Commit and anchor the last of those entries.
+    Appended { value: T },
     /// Commit without an audit row. The head and the anchor stay unchanged.
     Commit { value: T },
     /// The caller already rolled the transaction back.
@@ -31,6 +34,7 @@ pub(super) struct AuditSession<'a> {
     tx: Option<Transaction<'a>>,
     key: SecretString,
     head: Option<(i64, String)>,
+    last_entry: Option<AuditEntry>,
 }
 
 impl<'a> AuditSession<'a> {
@@ -58,6 +62,7 @@ impl<'a> AuditSession<'a> {
             )?
         };
         self.head = Some((entry.seq, entry.entry_hash.clone()));
+        self.last_entry = Some(entry.clone());
         Ok(entry)
     }
 
@@ -110,6 +115,7 @@ impl Ledger {
                 tx: Some(tx),
                 key,
                 head: expected,
+                last_entry: None,
             };
             let result = (|| -> Result<(T, Option<AuditEntry>), StorageError> {
                 match work(&mut session)? {
@@ -120,6 +126,13 @@ impl Ledger {
                     }
                     AuditedBody::Seal { value, payload } => {
                         let entry = session.append(event, &payload, now_utc)?;
+                        session.commit()?;
+                        Ok((value, Some(entry)))
+                    }
+                    AuditedBody::Appended { value } => {
+                        let entry = session.last_entry.clone().ok_or_else(|| {
+                            StorageError::AuditIntegrity("audited write appended no entry".into())
+                        })?;
                         session.commit()?;
                         Ok((value, Some(entry)))
                     }

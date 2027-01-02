@@ -63,7 +63,6 @@ pub struct DoctorReply {
     pub broker_degraded_reason: Option<String>,
     #[serde(default)]
     pub last_reconcile_error: Option<String>,
-    #[serde(default)]
     pub unverified_prior_day_orders: Vec<Value>,
 }
 
