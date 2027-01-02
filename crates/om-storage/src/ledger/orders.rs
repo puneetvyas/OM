@@ -1,7 +1,7 @@
 //! Order lifecycle persistence, chronological admission, and batched transitions.
 
+use super::audited_write::AuditedBody;
 use super::{Ledger, RiskDecisionRecord, StorageError, WriteOutcome};
-use crate::audit;
 use chrono::{DateTime, Utc};
 use om_domain::{
     ClientTag, Exchange, InFlightOps, MarketProtection, Order, OrderRole, OrderSource, OrderState,
@@ -73,30 +73,22 @@ impl Ledger {
         detail_json: &str,
         now_utc: DateTime<Utc>,
     ) -> Result<WriteOutcome, StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
-        let res = (|| -> Result<(u64, audit::AuditEntry), StorageError> {
-            let tx = self.conn.transaction()?;
-            let new_version =
-                persist_order_in_tx(&tx, order, from_state, event_label, detail_json, now_utc)?;
-            let audit_payload =
-                build_order_audit_payload(order, from_state, event_label, new_version);
-            let entry = audit::append_entry_checked(
-                &tx,
-                key.expose_secret().as_bytes(),
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                "ORDER_TRANSITION",
-                &audit_payload,
-                now_utc,
-            )?;
-            tx.commit()?;
-            Ok((new_version, entry))
-        })();
-        let (new_version, entry) = self.mark_integrity_failed_if_audit_err(res)?;
+        let (new_version, outcome) =
+            self.audited_write("ORDER_TRANSITION", now_utc, |session| {
+                let new_version = persist_order_in_tx(
+                    session.transaction(),
+                    order,
+                    from_state,
+                    event_label,
+                    detail_json,
+                    now_utc,
+                )?;
+                let audit_payload =
+                    build_order_audit_payload(order, from_state, event_label, new_version);
+                Ok(AuditedBody::seal(new_version, audit_payload))
+            })?;
         order.version = new_version;
-        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+        Ok(outcome)
     }
 
     /// Exact lookup by `internal_id` (used to resume warning drafts and verify live orders, `P1-A`).
@@ -294,14 +286,10 @@ impl Ledger {
         &mut self,
         now_utc: DateTime<Utc>,
     ) -> Result<(usize, WriteOutcome), StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let initial_head = self.expected_head.clone();
-        let res = (|| -> Result<(usize, Option<audit::AuditEntry>), StorageError> {
-            let key_bytes = key.expose_secret().as_bytes();
-            let tx = self.conn.transaction()?;
+        self.audited_write("BOOT_PROMOTE_UNKNOWN", now_utc, |session| {
             let mut ids: Vec<String> = Vec::new();
             {
+                let tx = session.transaction();
                 let mut stmt =
                     tx.prepare("SELECT internal_id FROM orders WHERE state = 'Submitting'")?;
                 let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
@@ -309,14 +297,13 @@ impl Ledger {
                     ids.push(r?);
                 }
             }
-            let mut running_head = initial_head;
-            let mut last_entry: Option<audit::AuditEntry> = None;
+            let mut pending: Option<String> = None;
             for id in &ids {
-                tx.execute(
+                session.transaction().execute(
                     "UPDATE orders SET state = 'Unknown', version = version + 1, updated_utc = ?1 WHERE internal_id = ?2",
                     params![now_utc.to_rfc3339(), id],
                 )?;
-                tx.execute(
+                session.transaction().execute(
                     "INSERT INTO order_events (internal_id, from_state, to_state, event_label, detail_json, created_utc)
                      VALUES (?1, 'Submitting', 'Unknown', 'CrashBootPromote', '{}', ?2)",
                     params![id, now_utc.to_rfc3339()],
@@ -324,29 +311,16 @@ impl Ledger {
                 let payload =
                     serde_json::json!({"internal_id": id, "reason": "crash_boot_promote"})
                         .to_string();
-                let entry = audit::append_entry_checked(
-                    &tx,
-                    key_bytes,
-                    running_head.as_ref().map(|(s, h)| (*s, h.as_str())),
-                    "BOOT_PROMOTE_UNKNOWN",
-                    &payload,
-                    now_utc,
-                )?;
-                running_head = Some((entry.seq, entry.entry_hash.clone()));
-                last_entry = Some(entry);
+                if let Some(previous) = pending.replace(payload) {
+                    session.append("BOOT_PROMOTE_UNKNOWN", &previous, now_utc)?;
+                }
             }
-            tx.commit()?;
-            Ok((ids.len(), last_entry))
-        })();
-        let (count, last_entry) = self.mark_integrity_failed_if_audit_err(res)?;
-        let outcome = match last_entry {
-            Some(entry) => {
-                self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-                self.persist_anchor_nonfatal(&entry, anchor_policy)
+            let count = ids.len();
+            match pending {
+                Some(payload) => Ok(AuditedBody::seal(count, payload)),
+                None => Ok(AuditedBody::Commit { value: count }),
             }
-            None => WriteOutcome::Committed,
-        };
-        Ok((count, outcome))
+        })
     }
 
     /// Atomically persists an order admission in **ONE SQLite transaction + ONE anchor sync** (`NFR-2`):
@@ -361,71 +335,49 @@ impl Ledger {
         decision: &RiskDecisionRecord,
         now_utc: DateTime<Utc>,
     ) -> Result<WriteOutcome, StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
-        let res = (|| -> Result<(u64, audit::AuditEntry), StorageError> {
-            let key_bytes = key.expose_secret().as_bytes();
-            let tx = self.conn.transaction()?;
-            let final_label = event_trail
-                .last()
-                .map(|(_, _, lbl, _)| *lbl)
-                .unwrap_or("OrderAdmission");
-            let new_version = upsert_order_row_in_tx(&tx, order, from_state)?;
-            // P1-B: Insert every event in strict chronological order (None->Draft, Draft->RiskCheck, ...).
-            for (ev_from, ev_to, ev_label, ev_detail) in event_trail {
-                tx.execute(
-                    "INSERT INTO order_events (internal_id, from_state, to_state, event_label, detail_json, created_utc)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        let (new_version, outcome) =
+            self.audited_write("ORDER_ADMISSION", now_utc, |session| {
+                let final_label = event_trail
+                    .last()
+                    .map(|(_, _, lbl, _)| *lbl)
+                    .unwrap_or("OrderAdmission");
+                let new_version = upsert_order_row_in_tx(session.transaction(), order, from_state)?;
+                // P1-B: Insert every event in strict chronological order (None->Draft, Draft->RiskCheck, ...).
+                for (ev_from, ev_to, ev_label, ev_detail) in event_trail {
+                    session.transaction().execute(
+                        "INSERT INTO order_events (internal_id, from_state, to_state, event_label, detail_json, created_utc)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            order.internal_id.to_string(),
+                            ev_from.map(|s| s.as_db_str()),
+                            ev_to.as_db_str(),
+                            ev_label,
+                            ev_detail,
+                            now_utc.to_rfc3339(),
+                        ],
+                    )?;
+                }
+                session.transaction().execute(
+                    "INSERT INTO risk_decisions (decision_id, internal_id, result, rules_json, snapshot_json, override_note, decided_utc)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
-                        order.internal_id.to_string(),
-                        ev_from.map(|s| s.as_db_str()),
-                        ev_to.as_db_str(),
-                        ev_label,
-                        ev_detail,
-                        now_utc.to_rfc3339(),
+                        decision.decision_id.to_string(),
+                        decision.internal_id.to_string(),
+                        decision.result,
+                        decision.rules_json,
+                        decision.snapshot_json,
+                        decision.override_note,
+                        decision.decided_utc.to_rfc3339(),
                     ],
                 )?;
-            }
-            tx.execute(
-                "INSERT INTO risk_decisions (decision_id, internal_id, result, rules_json, snapshot_json, override_note, decided_utc)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    decision.decision_id.to_string(),
-                    decision.internal_id.to_string(),
-                    decision.result,
-                    decision.rules_json,
-                    decision.snapshot_json,
-                    decision.override_note,
-                    decision.decided_utc.to_rfc3339(),
-                ],
-            )?;
-            let dec_payload = serde_json::to_string(decision)?;
-            let dec_entry = audit::append_entry_checked(
-                &tx,
-                key_bytes,
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                "RISK_DECISION",
-                &dec_payload,
-                decision.decided_utc,
-            )?;
-            let ord_payload =
-                build_order_audit_payload(order, from_state, final_label, new_version);
-            let ord_entry = audit::append_entry_checked(
-                &tx,
-                key_bytes,
-                Some((dec_entry.seq, dec_entry.entry_hash.as_str())),
-                "ORDER_ADMISSION",
-                &ord_payload,
-                now_utc,
-            )?;
-            tx.commit()?;
-            Ok((new_version, ord_entry))
-        })();
-        let (new_version, entry) = self.mark_integrity_failed_if_audit_err(res)?;
+                let dec_payload = serde_json::to_string(decision)?;
+                session.append("RISK_DECISION", &dec_payload, decision.decided_utc)?;
+                let ord_payload =
+                    build_order_audit_payload(order, from_state, final_label, new_version);
+                Ok(AuditedBody::seal(new_version, ord_payload))
+            })?;
         order.version = new_version;
-        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+        Ok(outcome)
     }
 
     /// Atomically persists a batch of order transitions in **ONE SQLite transaction + ONE anchor sync**
@@ -438,48 +390,35 @@ impl Ledger {
         if updates.is_empty() {
             return Ok(WriteOutcome::Committed);
         }
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let initial_head = self.expected_head.clone();
-        let res = (|| -> Result<(Vec<u64>, audit::AuditEntry), StorageError> {
-            let key_bytes = key.expose_secret().as_bytes();
-            let tx = self.conn.transaction()?;
-            let mut running_head = initial_head;
-            let mut new_versions = Vec::with_capacity(updates.len());
-            let mut last_entry: Option<audit::AuditEntry> = None;
-
-            for (order, from_state, event_label, detail_json) in updates.iter() {
-                let new_v = persist_order_in_tx(
-                    &tx,
-                    order,
-                    *from_state,
-                    event_label,
-                    detail_json,
-                    now_utc,
-                )?;
-                let audit_payload =
-                    build_order_audit_payload(order, *from_state, event_label, new_v);
-                let entry = audit::append_entry_checked(
-                    &tx,
-                    key_bytes,
-                    running_head.as_ref().map(|(s, h)| (*s, h.as_str())),
-                    "ORDER_TRANSITION",
-                    &audit_payload,
-                    now_utc,
-                )?;
-                running_head = Some((entry.seq, entry.entry_hash.clone()));
-                last_entry = Some(entry);
-                new_versions.push(new_v);
-            }
-            tx.commit()?;
-            Ok((new_versions, last_entry.expect("non-empty batch")))
-        })();
-        let (new_versions, entry) = self.mark_integrity_failed_if_audit_err(res)?;
+        let (new_versions, outcome) =
+            self.audited_write("ORDER_TRANSITION", now_utc, |session| {
+                let mut new_versions = Vec::with_capacity(updates.len());
+                let mut pending: Option<String> = None;
+                for (order, from_state, event_label, detail_json) in updates.iter() {
+                    let new_v = persist_order_in_tx(
+                        session.transaction(),
+                        order,
+                        *from_state,
+                        event_label,
+                        detail_json,
+                        now_utc,
+                    )?;
+                    let audit_payload =
+                        build_order_audit_payload(order, *from_state, event_label, new_v);
+                    if let Some(previous) = pending.replace(audit_payload) {
+                        session.append("ORDER_TRANSITION", &previous, now_utc)?;
+                    }
+                    new_versions.push(new_v);
+                }
+                Ok(AuditedBody::seal(
+                    new_versions,
+                    pending.expect("non-empty batch"),
+                ))
+            })?;
         for ((order, _, _, _), new_v) in updates.iter_mut().zip(new_versions) {
             order.version = new_v;
         }
-        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+        Ok(outcome)
     }
 }
 

@@ -1,3 +1,4 @@
+mod audited_write;
 mod fills;
 mod instruments;
 mod orders;
@@ -627,12 +628,8 @@ impl Ledger {
     ///
     /// **STP-5:** Never overwrites `is_halted` or `halt_reason` on an existing account.
     pub fn upsert_account(&mut self, acc: &AccountRecord) -> Result<WriteOutcome, StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
-        let entry_res = (|| -> Result<audit::AuditEntry, StorageError> {
-            let tx = self.conn.transaction()?;
-            tx.execute(
+        let (_, outcome) = self.audited_write("ACCOUNT_UPSERT", acc.updated_utc, |session| {
+            session.transaction().execute(
                 "INSERT INTO accounts (account_id, label, color_hex, mode_default, bod_capital_dec, is_halted, halt_reason, updated_utc)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(account_id) DO UPDATE SET
@@ -659,20 +656,9 @@ impl Ledger {
                 "bod_capital": acc.bod_capital.to_string(),
             })
             .to_string();
-            let entry = audit::append_entry_checked(
-                &tx,
-                key.expose_secret().as_bytes(),
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                "ACCOUNT_UPSERT",
-                &payload,
-                acc.updated_utc,
-            )?;
-            tx.commit()?;
-            Ok(entry)
-        })();
-        let entry = self.mark_integrity_failed_if_audit_err(entry_res)?;
-        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+            Ok(audited_write::AuditedBody::seal((), payload))
+        })?;
+        Ok(outcome)
     }
 
     /// Persists Halt / Resume state across restarts (STP-5).
@@ -683,12 +669,9 @@ impl Ledger {
         reason: Option<&str>,
         now_utc: DateTime<Utc>,
     ) -> Result<WriteOutcome, StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
-        let entry_res = (|| -> Result<audit::AuditEntry, StorageError> {
-            let tx = self.conn.transaction()?;
-            let changed = tx.execute(
+        let event = if halted { "RISK_HALT" } else { "RISK_RESUME" };
+        let (_, outcome) = self.audited_write(event, now_utc, |session| {
+            let changed = session.transaction().execute(
                 "UPDATE accounts SET is_halted = ?1, halt_reason = ?2, updated_utc = ?3 WHERE account_id = ?4",
                 params![i32::from(halted), reason, now_utc.to_rfc3339(), account_id],
             )?;
@@ -701,20 +684,9 @@ impl Ledger {
                 "reason": reason,
             })
             .to_string();
-            let entry = audit::append_entry_checked(
-                &tx,
-                key.expose_secret().as_bytes(),
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                if halted { "RISK_HALT" } else { "RISK_RESUME" },
-                &payload,
-                now_utc,
-            )?;
-            tx.commit()?;
-            Ok(entry)
-        })();
-        let entry = self.mark_integrity_failed_if_audit_err(entry_res)?;
-        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+            Ok(audited_write::AuditedBody::seal((), payload))
+        })?;
+        Ok(outcome)
     }
 
     /// Returns `true` if the account is halted OR if active-session audit integrity has failed (fail-closed).

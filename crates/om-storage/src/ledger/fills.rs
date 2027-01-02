@@ -1,12 +1,12 @@
 //! Atomic fill recording, duplicate/conflict detection, and shortfall queries (`INT-5`).
 
+use super::audited_write::AuditedBody;
 use super::orders::{
     build_order_audit_payload, persist_order_in_tx, row_to_order, SELECT_ORDER_COLS,
 };
 use super::{
     FillCompleteness, FillRecord, FillWriteOutcome, Ledger, OrderFillShortfall, StorageError,
 };
-use crate::audit;
 use chrono::{DateTime, Utc};
 use om_domain::{Order, OrderState, Price};
 use rusqlite::params;
@@ -40,136 +40,116 @@ impl Ledger {
             ));
         }
 
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
         enum TxOutcome {
             Duplicate,
             Applied {
                 new_version: u64,
                 completeness: FillCompleteness,
-                entry: audit::AuditEntry,
             },
         }
-        let res = (|| -> Result<TxOutcome, StorageError> {
-            let key_bytes = key.expose_secret().as_bytes();
-            let tx = self.conn.transaction()?;
-
-            let changed = tx.execute(
-                "INSERT OR IGNORE INTO fills (
+        let (tx_outcome, write) =
+            self.audited_write_open("ORDER_TRANSITION", now_utc, anchor_policy, |session| {
+                let changed = session.transaction().execute(
+                    "INSERT OR IGNORE INTO fills (
                     fill_id, internal_id, broker_order_id, broker_trade_id,
                     qty, price_dec, est_charges_dec, actual_charges_dec, filled_utc
                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    fill.fill_id.to_string(),
-                    fill.internal_id.to_string(),
-                    fill.broker_order_id,
-                    fill.broker_trade_id,
-                    fill.qty as i64,
-                    fill.price.to_string(),
-                    fill.est_charges.to_string(),
-                    fill.actual_charges.map(|m| m.to_string()),
-                    fill.filled_utc.to_rfc3339(),
-                ],
-            )?;
-            if changed == 0 {
-                // Compare incoming fill against persisted record numerically (Price == Decimal);
-                // ignore ONLY exact duplicates (e.g., 1499.50 == 1499.5).
-                let (persisted_internal_id, persisted_qty, persisted_price_str): (
-                    String,
-                    i64,
-                    String,
-                ) = tx.query_row(
-                    "SELECT internal_id, qty, price_dec FROM fills
-                     WHERE broker_order_id = ?1 AND broker_trade_id = ?2",
-                    params![fill.broker_order_id, fill.broker_trade_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    params![
+                        fill.fill_id.to_string(),
+                        fill.internal_id.to_string(),
+                        fill.broker_order_id,
+                        fill.broker_trade_id,
+                        fill.qty as i64,
+                        fill.price.to_string(),
+                        fill.est_charges.to_string(),
+                        fill.actual_charges.map(|m| m.to_string()),
+                        fill.filled_utc.to_rfc3339(),
+                    ],
                 )?;
-                let persisted_price =
-                    Price::from_str_exact(&persisted_price_str).map_err(StorageError::Domain)?;
-                let incoming_internal_id = fill.internal_id.to_string();
-                tx.rollback()?;
-                if persisted_internal_id == incoming_internal_id
-                    && persisted_qty == fill.qty as i64
-                    && persisted_price == fill.price
-                {
-                    return Ok(TxOutcome::Duplicate);
+                if changed == 0 {
+                    // Compare incoming fill against persisted record numerically (Price == Decimal);
+                    // ignore ONLY exact duplicates (e.g., 1499.50 == 1499.5).
+                    let (persisted_internal_id, persisted_qty, persisted_price_str): (
+                        String,
+                        i64,
+                        String,
+                    ) = session.transaction().query_row(
+                        "SELECT internal_id, qty, price_dec FROM fills
+                     WHERE broker_order_id = ?1 AND broker_trade_id = ?2",
+                        params![fill.broker_order_id, fill.broker_trade_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )?;
+                    let persisted_price = Price::from_str_exact(&persisted_price_str)
+                        .map_err(StorageError::Domain)?;
+                    let incoming_internal_id = fill.internal_id.to_string();
+                    session.rollback()?;
+                    if persisted_internal_id == incoming_internal_id
+                        && persisted_qty == fill.qty as i64
+                        && persisted_price == fill.price
+                    {
+                        return Ok(AuditedBody::RolledBack {
+                            value: TxOutcome::Duplicate,
+                        });
+                    }
+                    return Err(StorageError::ConflictingDuplicateFill {
+                        broker_order_id: fill.broker_order_id.clone(),
+                        broker_trade_id: fill.broker_trade_id.clone(),
+                        detail: format!(
+                            "persisted(order={persisted_internal_id}, qty={persisted_qty}, price={persisted_price}) != incoming(order={incoming_internal_id}, qty={}, price={})",
+                            fill.qty, fill.price
+                        ),
+                    });
                 }
-                return Err(StorageError::ConflictingDuplicateFill {
-                    broker_order_id: fill.broker_order_id.clone(),
-                    broker_trade_id: fill.broker_trade_id.clone(),
-                    detail: format!(
-                        "persisted(order={persisted_internal_id}, qty={persisted_qty}, price={persisted_price}) != incoming(order={incoming_internal_id}, qty={}, price={})",
-                        fill.qty, fill.price
-                    ),
-                });
-            }
 
-            let fills_sum = tx.query_row(
-                "SELECT COALESCE(SUM(qty), 0) FROM fills WHERE internal_id = ?1",
-                [order.internal_id.to_string()],
-                |r| r.get::<_, i64>(0),
-            )? as u64;
+                let fills_sum = session.transaction().query_row(
+                    "SELECT COALESCE(SUM(qty), 0) FROM fills WHERE internal_id = ?1",
+                    [order.internal_id.to_string()],
+                    |r| r.get::<_, i64>(0),
+                )? as u64;
 
-            if fills_sum > order.filled_quantity {
-                tx.rollback()?;
-                return Err(StorageError::FillQuantityExceedsOrder {
-                    fills_sum,
-                    order_filled: order.filled_quantity,
-                });
-            }
-            let completeness = if fills_sum == order.filled_quantity {
-                FillCompleteness::Complete
-            } else {
-                FillCompleteness::Incomplete {
-                    missing: order.filled_quantity - fills_sum,
+                if fills_sum > order.filled_quantity {
+                    session.rollback()?;
+                    return Err(StorageError::FillQuantityExceedsOrder {
+                        fills_sum,
+                        order_filled: order.filled_quantity,
+                    });
                 }
-            };
+                let completeness = if fills_sum == order.filled_quantity {
+                    FillCompleteness::Complete
+                } else {
+                    FillCompleteness::Incomplete {
+                        missing: order.filled_quantity - fills_sum,
+                    }
+                };
 
-            let new_version = persist_order_in_tx(
-                &tx,
-                order,
-                Some(from_state),
-                event_label,
-                detail_json,
-                now_utc,
-            )?;
-            let fill_payload = serde_json::to_string(fill)?;
-            let fill_entry = audit::append_entry_checked(
-                &tx,
-                key_bytes,
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                "FILL_RECORDED",
-                &fill_payload,
-                fill.filled_utc,
-            )?;
-            let audit_payload =
-                build_order_audit_payload(order, Some(from_state), event_label, new_version);
-            let entry = audit::append_entry_checked(
-                &tx,
-                key_bytes,
-                Some((fill_entry.seq, fill_entry.entry_hash.as_str())),
-                "ORDER_TRANSITION",
-                &audit_payload,
-                now_utc,
-            )?;
-            tx.commit()?;
-            Ok(TxOutcome::Applied {
-                new_version,
-                completeness,
-                entry,
-            })
-        })();
+                let new_version = persist_order_in_tx(
+                    session.transaction(),
+                    order,
+                    Some(from_state),
+                    event_label,
+                    detail_json,
+                    now_utc,
+                )?;
+                let fill_payload = serde_json::to_string(fill)?;
+                session.append("FILL_RECORDED", &fill_payload, fill.filled_utc)?;
+                let audit_payload =
+                    build_order_audit_payload(order, Some(from_state), event_label, new_version);
+                Ok(AuditedBody::seal(
+                    TxOutcome::Applied {
+                        new_version,
+                        completeness,
+                    },
+                    audit_payload,
+                ))
+            })?;
 
-        match self.mark_integrity_failed_if_audit_err(res)? {
+        match tx_outcome {
             TxOutcome::Duplicate => Ok(FillWriteOutcome::DuplicateIgnored),
             TxOutcome::Applied {
                 new_version,
                 completeness,
-                entry,
             } => {
                 order.version = new_version;
-                self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-                let write = self.persist_anchor_nonfatal(&entry, anchor_policy);
                 Ok(FillWriteOutcome::Applied {
                     write,
                     fills: completeness,

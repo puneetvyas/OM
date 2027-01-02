@@ -1,9 +1,9 @@
 //! Durable risk decisions, policy blocks, and Migration 003 JSON state blobs.
 
+use super::audited_write::AuditedBody;
 use super::{
     Ledger, RiskConfigStateRow, RiskDecisionRecord, StorageError, TradingLockStateRow, WriteOutcome,
 };
-use crate::audit;
 use chrono::{DateTime, Utc};
 use om_domain::TradingMode;
 use rusqlite::{params, OptionalExtension};
@@ -81,12 +81,8 @@ impl Ledger {
         pending_risk_json: Option<&str>,
         now_utc: DateTime<Utc>,
     ) -> Result<WriteOutcome, StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
-        let res = (|| -> Result<audit::AuditEntry, StorageError> {
-            let tx = self.conn.transaction()?;
-            tx.execute(
+        let (_, outcome) = self.audited_write("RISK_CONFIG_SAVED", now_utc, |session| {
+            session.transaction().execute(
                 "INSERT INTO risk_config_state (account_id, active_risk_json, pending_effective_ist_date, pending_risk_json, updated_utc)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(account_id) DO UPDATE SET
@@ -108,20 +104,9 @@ impl Ledger {
                 "has_pending_update": pending_risk_json.is_some(),
             })
             .to_string();
-            let entry = audit::append_entry_checked(
-                &tx,
-                key.expose_secret().as_bytes(),
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                "RISK_CONFIG_SAVED",
-                &payload,
-                now_utc,
-            )?;
-            tx.commit()?;
-            Ok(entry)
-        })();
-        let entry = self.mark_integrity_failed_if_audit_err(res)?;
-        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+            Ok(AuditedBody::seal((), payload))
+        })?;
+        Ok(outcome)
     }
 
     /// Loads persisted active & pending risk configuration JSON for an account, if present.
@@ -159,12 +144,8 @@ impl Ledger {
         created_utc: DateTime<Utc>,
         now_utc: DateTime<Utc>,
     ) -> Result<WriteOutcome, StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
-        let res = (|| -> Result<audit::AuditEntry, StorageError> {
-            let tx = self.conn.transaction()?;
-            tx.execute(
+        let (_, outcome) = self.audited_write("FLATTEN_SESSION_UPDATED", now_utc, |session| {
+            session.transaction().execute(
                 "INSERT INTO flatten_sessions (flatten_id, account_id, mode, status, state_json, created_utc, updated_utc)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(flatten_id) DO UPDATE SET
@@ -188,20 +169,9 @@ impl Ledger {
                 "status": status,
             })
             .to_string();
-            let entry = audit::append_entry_checked(
-                &tx,
-                key.expose_secret().as_bytes(),
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                "FLATTEN_SESSION_UPDATED",
-                &payload,
-                now_utc,
-            )?;
-            tx.commit()?;
-            Ok(entry)
-        })();
-        let entry = self.mark_integrity_failed_if_audit_err(res)?;
-        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+            Ok(AuditedBody::seal((), payload))
+        })?;
+        Ok(outcome)
     }
 
     /// Loads persisted Flatten session JSON rows for `account_id` (optionally only non-terminal).
@@ -234,53 +204,36 @@ impl Ledger {
         &mut self,
         now_utc: DateTime<Utc>,
     ) -> Result<usize, StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
-        let res = (|| -> Result<(usize, Option<audit::AuditEntry>), StorageError> {
-            let tx = self.conn.transaction()?;
-            let mut ids = Vec::new();
-            {
-                let mut stmt = tx.prepare(
-                    "SELECT flatten_id FROM flatten_sessions
+        let (count, _outcome) =
+            self.audited_write("DISASTER_RECOVERY_FLATTEN_ABANDONED", now_utc, |session| {
+                let mut ids = Vec::new();
+                {
+                    let tx = session.transaction();
+                    let mut stmt = tx.prepare(
+                        "SELECT flatten_id FROM flatten_sessions
                      WHERE status NOT IN ('Completed', 'Abandoned')",
-                )?;
-                let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-                for row in rows {
-                    ids.push(row?);
+                    )?;
+                    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+                    for row in rows {
+                        ids.push(row?);
+                    }
                 }
-            }
-            if ids.is_empty() {
-                tx.commit()?;
-                return Ok((0, None));
-            }
-            let updated = tx.execute(
-                "UPDATE flatten_sessions
+                if ids.is_empty() {
+                    return Ok(AuditedBody::Commit { value: 0 });
+                }
+                let updated = session.transaction().execute(
+                    "UPDATE flatten_sessions
                  SET status = 'Abandoned', updated_utc = ?1
                  WHERE status NOT IN ('Completed', 'Abandoned')",
-                params![now_utc.to_rfc3339()],
-            )?;
-            let payload = serde_json::json!({
-                "abandoned_flatten_ids": ids,
-                "reason": "disaster_recovery_restore",
-            })
-            .to_string();
-            let entry = audit::append_entry_checked(
-                &tx,
-                key.expose_secret().as_bytes(),
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                "DISASTER_RECOVERY_FLATTEN_ABANDONED",
-                &payload,
-                now_utc,
-            )?;
-            tx.commit()?;
-            Ok((updated, Some(entry)))
-        })();
-        let (count, maybe_entry) = self.mark_integrity_failed_if_audit_err(res)?;
-        if let Some(entry) = maybe_entry {
-            self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-            let _ = self.persist_anchor_nonfatal(&entry, anchor_policy);
-        }
+                    params![now_utc.to_rfc3339()],
+                )?;
+                let payload = serde_json::json!({
+                    "abandoned_flatten_ids": ids,
+                    "reason": "disaster_recovery_restore",
+                })
+                .to_string();
+                Ok(AuditedBody::seal(updated, payload))
+            })?;
         Ok(count)
     }
 
@@ -324,12 +277,8 @@ impl Ledger {
         &mut self,
         dec: &RiskDecisionRecord,
     ) -> Result<WriteOutcome, StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
-        let res = (|| -> Result<audit::AuditEntry, StorageError> {
-            let tx = self.conn.transaction()?;
-            tx.execute(
+        let (_, outcome) = self.audited_write("RISK_DECISION", dec.decided_utc, |session| {
+            session.transaction().execute(
                 "INSERT INTO risk_decisions (decision_id, internal_id, result, rules_json, snapshot_json, override_note, decided_utc)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
@@ -343,20 +292,9 @@ impl Ledger {
                 ],
             )?;
             let payload = serde_json::to_string(dec)?;
-            let entry = audit::append_entry_checked(
-                &tx,
-                key.expose_secret().as_bytes(),
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                "RISK_DECISION",
-                &payload,
-                dec.decided_utc,
-            )?;
-            tx.commit()?;
-            Ok(entry)
-        })();
-        let entry = self.mark_integrity_failed_if_audit_err(res)?;
-        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+            Ok(AuditedBody::seal((), payload))
+        })?;
+        Ok(outcome)
     }
 
     /// Records a standalone policy block (such as `ACT-12` on `KiteCliAdapter`) directly in the
@@ -367,31 +305,16 @@ impl Ledger {
         detail_json: &str,
         now_utc: DateTime<Utc>,
     ) -> Result<WriteOutcome, StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
         let payload = serde_json::json!({
             "rule_id": rule_id,
             "detail": serde_json::from_str::<serde_json::Value>(detail_json)
                 .unwrap_or_else(|_| serde_json::Value::String(detail_json.to_string())),
         })
         .to_string();
-        let res = (|| -> Result<audit::AuditEntry, StorageError> {
-            let tx = self.conn.transaction()?;
-            let entry = audit::append_entry_checked(
-                &tx,
-                key.expose_secret().as_bytes(),
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                "POLICY_BLOCK",
-                &payload,
-                now_utc,
-            )?;
-            tx.commit()?;
-            Ok(entry)
-        })();
-        let entry = self.mark_integrity_failed_if_audit_err(res)?;
-        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+        let (_, outcome) = self.audited_write("POLICY_BLOCK", now_utc, move |_session| {
+            Ok(AuditedBody::seal((), payload))
+        })?;
+        Ok(outcome)
     }
 
     /// Persists operator-accepted intraday position differences scoped to `ist_date` (Migration 005).
@@ -406,12 +329,16 @@ impl Ledger {
         note: &str,
         now_utc: DateTime<Utc>,
     ) -> Result<WriteOutcome, StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
-        let res = (|| -> Result<audit::AuditEntry, StorageError> {
-            let tx = self.conn.transaction()?;
-            write_accepted_diffs_tx(&tx, account_id, mode, diffs, ist_date, note, now_utc)?;
+        let (_, outcome) = self.audited_write("ACCEPTED_DIFFS_SAVED", now_utc, |session| {
+            write_accepted_diffs_tx(
+                session.transaction(),
+                account_id,
+                mode,
+                diffs,
+                ist_date,
+                note,
+                now_utc,
+            )?;
             let payload = serde_json::json!({
                 "account_id": account_id,
                 "mode": mode.as_db_str(),
@@ -420,20 +347,9 @@ impl Ledger {
                 "note": note,
             })
             .to_string();
-            let entry = audit::append_entry_checked(
-                &tx,
-                key.expose_secret().as_bytes(),
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                "ACCEPTED_DIFFS_SAVED",
-                &payload,
-                now_utc,
-            )?;
-            tx.commit()?;
-            Ok(entry)
-        })();
-        let entry = self.mark_integrity_failed_if_audit_err(res)?;
-        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+            Ok(AuditedBody::seal((), payload))
+        })?;
+        Ok(outcome)
     }
 
     /// Clears account Halt AND persists the IST-date-scoped accepted position differences in ONE
@@ -448,12 +364,8 @@ impl Ledger {
         operator_note: &str,
         now_utc: DateTime<Utc>,
     ) -> Result<WriteOutcome, StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
-        let res = (|| -> Result<audit::AuditEntry, StorageError> {
-            let tx = self.conn.transaction()?;
-            let changed = tx.execute(
+        let (_, outcome) = self.audited_write("RISK_RESUME", now_utc, |session| {
+            let changed = session.transaction().execute(
                 "UPDATE accounts SET is_halted = 0, halt_reason = ?1, updated_utc = ?2 WHERE account_id = ?3",
                 params![operator_note, now_utc.to_rfc3339(), account_id],
             )?;
@@ -461,7 +373,7 @@ impl Ledger {
                 return Err(StorageError::AccountNotFound(account_id.to_string()));
             }
             write_accepted_diffs_tx(
-                &tx,
+                session.transaction(),
                 account_id,
                 mode,
                 diffs,
@@ -478,20 +390,9 @@ impl Ledger {
                 "accepted_diffs": diffs,
             })
             .to_string();
-            let entry = audit::append_entry_checked(
-                &tx,
-                key.expose_secret().as_bytes(),
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                "RISK_RESUME",
-                &payload,
-                now_utc,
-            )?;
-            tx.commit()?;
-            Ok(entry)
-        })();
-        let entry = self.mark_integrity_failed_if_audit_err(res)?;
-        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+            Ok(AuditedBody::seal((), payload))
+        })?;
+        Ok(outcome)
     }
 
     /// Loads operator-accepted intraday position differences for `(account_id, mode)` matching
@@ -532,12 +433,13 @@ impl Ledger {
         operator_note: Option<&str>,
         now_utc: DateTime<Utc>,
     ) -> Result<WriteOutcome, StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
-        let res = (|| -> Result<audit::AuditEntry, StorageError> {
-            let tx = self.conn.transaction()?;
-            tx.execute(
+        let event = if is_locked {
+            "TRADING_LOCKED"
+        } else {
+            "TRADING_UNLOCKED"
+        };
+        let (_, outcome) = self.audited_write(event, now_utc, |session| {
+            session.transaction().execute(
                 "INSERT INTO trading_lock_state (account_id, mode, is_locked, reason, locked_utc, updated_utc)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(account_id, mode) DO UPDATE SET
@@ -562,24 +464,9 @@ impl Ledger {
                 "note": operator_note,
             })
             .to_string();
-            let entry = audit::append_entry_checked(
-                &tx,
-                key.expose_secret().as_bytes(),
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                if is_locked {
-                    "TRADING_LOCKED"
-                } else {
-                    "TRADING_UNLOCKED"
-                },
-                &payload,
-                now_utc,
-            )?;
-            tx.commit()?;
-            Ok(entry)
-        })();
-        let entry = self.mark_integrity_failed_if_audit_err(res)?;
-        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+            Ok(AuditedBody::seal((), payload))
+        })?;
+        Ok(outcome)
     }
 
     /// Loads durable trading lock state for `(account_id, mode)`, if recorded.
@@ -642,25 +529,10 @@ impl Ledger {
         payload_json: &str,
         now_utc: DateTime<Utc>,
     ) -> Result<WriteOutcome, StorageError> {
-        let anchor_policy = self.ensure_writable_integrity()?;
-        let key = self.audit_hmac_key.clone();
-        let expected = self.expected_head.clone();
-        let res = (|| -> Result<audit::AuditEntry, StorageError> {
-            let tx = self.conn.transaction()?;
-            let entry = audit::append_entry_checked(
-                &tx,
-                key.expose_secret().as_bytes(),
-                expected.as_ref().map(|(s, h)| (*s, h.as_str())),
-                event_type,
-                payload_json,
-                now_utc,
-            )?;
-            tx.commit()?;
-            Ok(entry)
-        })();
-        let entry = self.mark_integrity_failed_if_audit_err(res)?;
-        self.expected_head = Some((entry.seq, entry.entry_hash.clone()));
-        Ok(self.persist_anchor_nonfatal(&entry, anchor_policy))
+        let (_, outcome) = self.audited_write(event_type, now_utc, |_session| {
+            Ok(AuditedBody::seal((), payload_json.to_string()))
+        })?;
+        Ok(outcome)
     }
 }
 
