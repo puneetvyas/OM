@@ -14,6 +14,7 @@ use crate::reconciler::{
     reconcile, AcceptedDifferences, KnownOrders, Merge, MergeFindings, ReconcileContext,
     ReconcileError, ReconciliationReport,
 };
+use chrono::{DateTime, Utc};
 use om_broker::{BrokerAdapter, BrokerError, BrokerExecutionUpdate, SubscriptionPriority};
 use om_domain::Exchange;
 use om_risk::{
@@ -21,7 +22,7 @@ use om_risk::{
     DispatchBatch, ExecutionCommand, ExecutionError, ExecutionEvent, FlattenSession,
     HaltController, HaltReason, HaltReport, RiskConfigManager, SubmissionReceipt,
 };
-use om_storage::{Ledger, StorageError};
+use om_storage::{Ledger, StorageError, WriteOutcome};
 use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -118,38 +119,80 @@ impl AccountRuntime<'_> {
     pub(super) fn check_idle_lock(&mut self) {
         let now = self.now();
         let transitioned = self.trading_lock.check_idle(now.mono, now.utc);
-        if transitioned || (self.trading_lock_dirty && self.trading_lock.is_locked()) {
-            let reason = self
-                .trading_lock
-                .reason()
-                .unwrap_or("idle timeout")
-                .to_string();
-            if transitioned {
-                let withdrawn = self.executor.withdraw_queued_entries_on_lock(
-                    &mut self.ledger,
-                    &reason,
-                    now.utc,
-                );
-                for ord in withdrawn {
-                    self.known_orders.record(&ord);
-                }
-            }
-            match self.ledger.save_trading_lock_state(
-                &self.cfg.account_id,
-                self.cfg.mode,
-                true,
-                self.trading_lock.reason(),
-                self.trading_lock.status().locked_utc,
-                Some(&reason),
-                now.utc,
-            ) {
-                Ok(_) => self.trading_lock_dirty = false,
-                Err(e) => {
-                    self.trading_lock_dirty = true;
-                    self.warn(format!("cannot persist idle trading lock: {e}"));
-                }
-            }
+        if !transitioned && !(self.trading_lock_dirty && self.trading_lock.is_locked()) {
+            return;
         }
+        let reason = self
+            .trading_lock
+            .reason()
+            .unwrap_or("idle timeout")
+            .to_string();
+        let saved = if transitioned {
+            self.lock_trading_now(&reason, now)
+                .map(|(outcome, _)| outcome)
+        } else {
+            self.save_trading_lock(true, Some(&reason), now.utc)
+        };
+        if let Err(e) = saved {
+            self.trading_lock_dirty = true;
+            self.warn(format!("cannot persist idle trading lock: {e}"));
+        }
+    }
+
+    /// Withdraws queued entries for a lock that is already set, then saves it.
+    ///
+    /// The unsaved flag is set before the write so a failed save is retried on a later tick.
+    pub(super) fn lock_trading_now(
+        &mut self,
+        reason: &str,
+        now: Now,
+    ) -> Result<(WriteOutcome, usize), StorageError> {
+        let withdrawn = self.withdraw_queued_entries(reason, now.utc);
+        self.trading_lock_dirty = true;
+        let outcome = self.save_trading_lock(true, Some(reason), now.utc)?;
+        self.trading_lock_dirty = false;
+        Ok((outcome, withdrawn))
+    }
+
+    /// Saves the in-memory lock. An unlock passes `is_locked = false` and does not read the old reason.
+    pub(super) fn save_trading_lock(
+        &mut self,
+        is_locked: bool,
+        operator_note: Option<&str>,
+        now_utc: DateTime<Utc>,
+    ) -> Result<WriteOutcome, StorageError> {
+        let (reason, locked_utc) = if is_locked {
+            (
+                self.trading_lock.reason().map(str::to_string),
+                self.trading_lock.status().locked_utc,
+            )
+        } else {
+            (None, None)
+        };
+        let outcome = self.ledger.save_trading_lock_state(
+            &self.cfg.account_id,
+            self.cfg.mode,
+            is_locked,
+            reason.as_deref(),
+            locked_utc,
+            operator_note,
+            now_utc,
+        )?;
+        if is_locked {
+            self.trading_lock_dirty = false;
+        }
+        Ok(outcome)
+    }
+
+    fn withdraw_queued_entries(&mut self, reason: &str, now_utc: DateTime<Utc>) -> usize {
+        let withdrawn =
+            self.executor
+                .withdraw_queued_entries_on_lock(&mut self.ledger, reason, now_utc);
+        let count = withdrawn.len();
+        for ord in &withdrawn {
+            self.known_orders.record(ord);
+        }
+        count
     }
 
     pub(super) fn warn(&mut self, warning: String) {
@@ -328,12 +371,7 @@ impl AccountRuntime<'_> {
                 .reason()
                 .unwrap_or("trading is locked")
                 .to_string();
-            let withdrawn =
-                self.executor
-                    .withdraw_queued_entries_on_lock(&mut self.ledger, &reason, now.utc);
-            for ord in withdrawn {
-                self.known_orders.record(&ord);
-            }
+            self.withdraw_queued_entries(&reason, now.utc);
             if self.executor.queue_stats(now.mono).total_queued() == 0 {
                 return None;
             }
@@ -612,62 +650,13 @@ fn build_runtime<'a>(
         now.utc,
     )?;
     let reconcile_interval = Duration::from_secs(cfg.periodic_reconcile_secs.max(1));
-    let trading_lock = match ledger
-        .load_trading_lock_state(&cfg.account_id, cfg.mode)
-        .map_err(|e| format!("cannot load trading lock state: {e}"))?
-    {
-        Some(row) => {
-            // Fail closed across restarts: if the persisted row is unlocked but the idle
-            // window has already elapsed since its `updated_utc` (or wall clock rolled backwards),
-            // start locked even if a prior idle-lock write failed before shutdown.
-            let elapsed_secs = (now.utc - row.updated_utc).num_seconds();
-            let idle_expired = !row.is_locked
-                && (elapsed_secs < 0 || (elapsed_secs as u64) >= cfg.idle_lock_timeout_secs.max(1));
-            if idle_expired {
-                TradingLockState::from_persisted(
-                    cfg.idle_lock_timeout_secs,
-                    now.mono,
-                    true,
-                    Some(format!(
-                        "auto-locked on startup: idle timeout ({}s) elapsed since last recorded unlock",
-                        cfg.idle_lock_timeout_secs
-                    )),
-                    Some(now.utc),
-                )
-            } else {
-                TradingLockState::from_persisted(
-                    cfg.idle_lock_timeout_secs,
-                    now.mono,
-                    row.is_locked,
-                    row.reason,
-                    row.locked_utc,
-                )
-            }
-        }
-        None => {
-            // Establish a durable initial authorization timestamp BEFORE enabling trading so
-            // even if the very first idle-lock write fails before restart, startup enforces the
-            // elapsed idle timeout fail-closed.
-            match ledger.save_trading_lock_state(
-                &cfg.account_id,
-                cfg.mode,
-                false,
-                None,
-                None,
-                Some("initial_session_authorization"),
-                now.utc,
-            ) {
-                Ok(_) => TradingLockState::new(cfg.idle_lock_timeout_secs, now.mono),
-                Err(_) => TradingLockState::from_persisted(
-                    cfg.idle_lock_timeout_secs,
-                    now.mono,
-                    true,
-                    Some("auto-locked: could not persist initial trading authorization".into()),
-                    Some(now.utc),
-                ),
-            }
-        }
-    };
+    let trading_lock = TradingLockState::restore(
+        &mut ledger,
+        &cfg.account_id,
+        cfg.mode,
+        cfg.idle_lock_timeout_secs,
+        now,
+    )?;
     Ok(AccountRuntime {
         config_mgr,
         adapter,
