@@ -112,6 +112,8 @@ pub struct FaultyBroker {
     pub place_log: Mutex<Vec<(Instant, String, Side)>>,
     /// Extra unsupported order rows injected into `fetch_orders` for fail-closed tests.
     pub extra_unsupported_orders: Mutex<Vec<om_broker::UnsupportedBrokerRow>>,
+    /// Extra orders `fetch_orders` lists, as if the broker still held them.
+    pub extra_orders: Mutex<Vec<BrokerOrderSnapshot>>,
 }
 
 impl FaultyBroker {
@@ -171,6 +173,9 @@ impl BrokerAdapter for FaultyBroker {
             return Ok(empty());
         }
         let mut batch = self.paper.fetch_orders()?;
+        batch
+            .items
+            .extend(self.extra_orders.lock().unwrap().clone());
         batch
             .unsupported
             .extend(self.extra_unsupported_orders.lock().unwrap().clone());
@@ -281,6 +286,7 @@ impl Rig {
             positions: Mutex::new(None),
             place_log: Mutex::new(Vec::new()),
             extra_unsupported_orders: Mutex::new(Vec::new()),
+            extra_orders: Mutex::new(Vec::new()),
         });
         let engine = Arc::clone(&broker);
         hub.register_tick_observer(Arc::new(move |t| {

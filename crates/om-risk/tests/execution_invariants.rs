@@ -20,11 +20,12 @@ use om_domain::{
 use om_risk::{
     recover_account, AccountExecutionContext, AccountExecutor, AccountRecovery, CancelOrderCommand,
     DequeueDropReason, ExecutionCommand, ExecutionError, ExecutionEvent, ExecutionStateProvider,
-    FlattenLegPhase, FlattenPricing, FlattenSession, FlattenStatus, FlattenTarget, HaltController,
-    HaltReason, HaltReport, PaperBrokerAdapter, PaperEngineConfig, PaperExecutionEvent, PaperFault,
-    PositionSnapshotScope, RecentOrderSignature, ReplaceOrderCommand, ReplaceOutcome,
-    ReplaceReconciliation, RiskMarketSnapshot, RiskOverrides, RiskPortfolioSnapshot,
-    StopControlError, StopOrderAction, StopOrderOutcome, SubmissionReceipt, SymbolPositionSummary,
+    FlattenLegPhase, FlattenPricing, FlattenSession, FlattenStatus, FlattenTarget, FlattenTerms,
+    HaltController, HaltReason, HaltReport, PaperBrokerAdapter, PaperEngineConfig,
+    PaperExecutionEvent, PaperFault, PositionSnapshotScope, RecentOrderSignature,
+    ReplaceOrderCommand, ReplaceOutcome, ReplaceReconciliation, RiskMarketSnapshot, RiskOverrides,
+    RiskPortfolioSnapshot, StopControlError, StopOrderAction, StopOrderOutcome, StopSnapshot,
+    StopTime, SubmissionReceipt, SymbolPositionSummary,
 };
 use om_storage::Ledger;
 use rust_decimal::Decimal;
@@ -676,11 +677,15 @@ impl FlattenFixture {
             FlattenTarget::AllPositions,
             &mut exec,
             &mut self.ledger,
-            &[],
-            &self.positions,
-            &[],
-            sample_utc(),
-            self.mono,
+            StopSnapshot {
+                last_known: &[],
+                positions: &self.positions,
+                holdings: &[],
+            },
+            StopTime {
+                utc: sample_utc(),
+                mono: self.mono,
+            },
         )
         .unwrap();
         let summary = session
@@ -688,11 +693,15 @@ impl FlattenFixture {
                 &mut exec,
                 &mut self.ledger,
                 &self.positions,
-                &self.provider,
-                &self.cfg,
-                pricing,
-                sample_utc(),
-                self.mono,
+                FlattenTerms {
+                    state_provider: &self.provider,
+                    config: &self.cfg,
+                    pricing,
+                },
+                StopTime {
+                    utc: sample_utc(),
+                    mono: self.mono,
+                },
             )
             .unwrap();
         assert_eq!(summary.queued_legs.len(), 3, "{summary:?}");
@@ -776,8 +785,7 @@ fn restart_within_the_deadline_resumes_every_queued_close_once() {
             &mut fx.ledger,
             &flat,
             PositionSnapshotScope::Complete,
-            now,
-            mono,
+            StopTime { utc: now, mono },
         )
         .unwrap();
     assert_eq!(status, FlattenStatus::Completed);
@@ -821,11 +829,15 @@ fn session_used_without_recovery_sends_nothing_and_repairs_itself() {
             exec,
             ledger,
             &fx.positions,
-            &fx.provider,
-            &fx.cfg,
-            &MARKET,
-            sample_utc() + Duration::seconds(6),
-            fx.mono + StdDuration::from_secs(6),
+            FlattenTerms {
+                state_provider: &fx.provider,
+                config: &fx.cfg,
+                pricing: &MARKET,
+            },
+            StopTime {
+                utc: sample_utc() + Duration::seconds(6),
+                mono: fx.mono + StdDuration::from_secs(6),
+            },
         )
     };
     assert!(matches!(
@@ -879,11 +891,15 @@ fn crash_around_the_broker_call_is_reconciled_and_never_resent() {
             &mut exec,
             &mut fx.ledger,
             &fx.positions,
-            &fx.provider,
-            &fx.cfg,
-            &MARKET,
-            sample_utc() + Duration::seconds(1),
-            fx.mono + StdDuration::from_secs(1),
+            FlattenTerms {
+                state_provider: &fx.provider,
+                config: &fx.cfg,
+                pricing: &MARKET,
+            },
+            StopTime {
+                utc: sample_utc() + Duration::seconds(1),
+                mono: fx.mono + StdDuration::from_secs(1),
+            },
         )
         .unwrap();
     assert!(summary.queued_legs.is_empty(), "no second close is created");
@@ -968,11 +984,15 @@ fn flatten_one(
         FlattenTarget::AllPositions,
         exec,
         &mut fx.ledger,
-        &[],
-        &fx.positions,
-        &[],
-        sample_utc(),
-        fx.mono,
+        StopSnapshot {
+            last_known: &[],
+            positions: &fx.positions,
+            holdings: &[],
+        },
+        StopTime {
+            utc: sample_utc(),
+            mono: fx.mono,
+        },
     )
     .unwrap();
     let summary = session
@@ -980,11 +1000,15 @@ fn flatten_one(
             exec,
             &mut fx.ledger,
             &fx.positions,
-            &fx.provider,
-            &fx.cfg,
-            pricing,
-            sample_utc(),
-            fx.mono,
+            FlattenTerms {
+                state_provider: &fx.provider,
+                config: &fx.cfg,
+                pricing,
+            },
+            StopTime {
+                utc: sample_utc(),
+                mono: fx.mono,
+            },
         )
         .unwrap();
     let (key, id) = summary.queued_legs[0].clone();
@@ -1015,8 +1039,10 @@ fn queued_close_is_withdrawn_before_a_flat_session_completes() {
             &mut fx.ledger,
             &flat,
             PositionSnapshotScope::Complete,
-            sample_utc(),
-            fx.mono,
+            StopTime {
+                utc: sample_utc(),
+                mono: fx.mono,
+            },
         )
         .unwrap();
     assert_eq!(status, FlattenStatus::Completed);
@@ -1046,8 +1072,10 @@ fn live_close_is_cancelled_and_confirmed_before_completion() {
                 &mut fx.ledger,
                 &flat,
                 PositionSnapshotScope::Complete,
-                sample_utc(),
-                fx.mono,
+                StopTime {
+                    utc: sample_utc(),
+                    mono: fx.mono,
+                },
             )
             .unwrap();
         assert_eq!(status, FlattenStatus::Active);
@@ -1062,8 +1090,10 @@ fn live_close_is_cancelled_and_confirmed_before_completion() {
             &mut fx.ledger,
             &flat,
             PositionSnapshotScope::Complete,
-            sample_utc(),
-            fx.mono,
+            StopTime {
+                utc: sample_utc(),
+                mono: fx.mono,
+            },
         )
         .unwrap();
     assert_eq!(status, FlattenStatus::Completed);
@@ -1087,8 +1117,10 @@ fn unknown_close_keeps_a_flat_session_active() {
             &mut fx.ledger,
             &flat,
             PositionSnapshotScope::Complete,
-            sample_utc(),
-            fx.mono,
+            StopTime {
+                utc: sample_utc(),
+                mono: fx.mono,
+            },
         )
         .unwrap();
     assert_eq!(status, FlattenStatus::Active);
@@ -1126,8 +1158,10 @@ fn another_open_order_on_the_leg_blocks_completion() {
             &mut fx.ledger,
             &flat,
             PositionSnapshotScope::Complete,
-            sample_utc(),
-            fx.mono,
+            StopTime {
+                utc: sample_utc(),
+                mono: fx.mono,
+            },
         )
         .unwrap();
     assert_eq!(status, FlattenStatus::Active);
@@ -1174,8 +1208,10 @@ fn part_filled_close_reopens_the_leg_only_when_positions_agree() {
                 &mut fx.ledger,
                 &positions,
                 PositionSnapshotScope::Complete,
-                sample_utc(),
-                fx.mono,
+                StopTime {
+                    utc: sample_utc(),
+                    mono: fx.mono,
+                },
             )
             .unwrap();
         assert_eq!(session.legs[&key].phase == FlattenLegPhase::Ready, reopened);
@@ -1526,11 +1562,12 @@ fn failed_account_recovery_leaves_the_executor_unready_until_a_retry_succeeds() 
                 &mut exec,
                 &mut fx.ledger,
                 &fx.positions,
-                &fx.provider,
-                &fx.cfg,
-                &MARKET,
-                now,
-                mono,
+                FlattenTerms {
+                    state_provider: &fx.provider,
+                    config: &fx.cfg,
+                    pricing: &MARKET,
+                },
+                StopTime { utc: now, mono },
             )
             .unwrap();
         let batch = exec.dispatch_ready(&mut fx.ledger, &fx.provider, &fx.cfg, now, mono);
@@ -1559,11 +1596,15 @@ fn halt(
         exec,
         ledger,
         HaltReason::ManualOperator { note: None },
-        last_known,
-        &[],
-        &[],
-        sample_utc(),
-        mono,
+        StopSnapshot {
+            last_known,
+            positions: &[],
+            holdings: &[],
+        },
+        StopTime {
+            utc: sample_utc(),
+            mono,
+        },
     )
 }
 
@@ -1877,11 +1918,15 @@ fn submit_again(
             exec,
             &mut fx.ledger,
             &fx.positions,
-            &fx.provider,
-            &fx.cfg,
-            pricing,
-            sample_utc() + Duration::seconds(after_secs),
-            fx.mono + StdDuration::from_secs(after_secs as u64),
+            FlattenTerms {
+                state_provider: &fx.provider,
+                config: &fx.cfg,
+                pricing,
+            },
+            StopTime {
+                utc: sample_utc() + Duration::seconds(after_secs),
+                mono: fx.mono + StdDuration::from_secs(after_secs as u64),
+            },
         )
         .unwrap()
 }
@@ -1909,11 +1954,15 @@ fn a_close_refused_for_the_same_reason_is_recorded_once() {
         FlattenTarget::AllPositions,
         &mut exec,
         &mut fx.ledger,
-        &[],
-        &fx.positions,
-        &[],
-        sample_utc(),
-        fx.mono,
+        StopSnapshot {
+            last_known: &[],
+            positions: &fx.positions,
+            holdings: &[],
+        },
+        StopTime {
+            utc: sample_utc(),
+            mono: fx.mono,
+        },
     )
     .unwrap();
 

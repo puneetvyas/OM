@@ -19,6 +19,7 @@ use om_domain::{
 use om_risk::{
     recover_account, AccountExecutor, CancelOrderCommand, ExecutionCommand, ExecutionStateProvider,
     FlattenSession, HaltController, HaltReason, PositionSnapshotScope, ReplaceReconciliation,
+    StopSnapshot, StopTime,
 };
 use om_storage::Ledger;
 use std::collections::{HashMap, HashSet};
@@ -569,8 +570,10 @@ impl Cycle<'_, '_> {
                         self.ctx.ledger,
                         &reading.positions.net,
                         scope,
-                        self.ctx.now_utc,
-                        self.ctx.now_mono,
+                        StopTime {
+                            utc: self.ctx.now_utc,
+                            mono: self.ctx.now_mono,
+                        },
                     )
                 });
             if let Err(e) = result {
@@ -590,11 +593,15 @@ impl Cycle<'_, '_> {
             self.ctx.executor,
             self.ctx.ledger,
             reason.clone(),
-            &self.ctx.known_orders.to_vec(),
-            &reading.positions.net,
-            holdings,
-            self.ctx.now_utc,
-            self.ctx.now_mono,
+            StopSnapshot {
+                last_known: &self.ctx.known_orders.to_vec(),
+                positions: &reading.positions.net,
+                holdings,
+            },
+            StopTime {
+                utc: self.ctx.now_utc,
+                mono: self.ctx.now_mono,
+            },
         );
         self.report.auto_halt_triggered = Some(reason);
     }

@@ -2,6 +2,7 @@
 //!
 //! | Module | Responsibility |
 //! | --- | --- |
+//! | `off_thread` | Where a command enters, and the slow work kept off the account's thread |
 //! | `mailbox` | Waiting commands; Halt first |
 //! | `runtime` | The account's state and the work repeated on every tick |
 //! | `commands` | Answering one command |
@@ -18,6 +19,7 @@ mod commands;
 mod flatten;
 mod lock_state;
 mod mailbox;
+mod off_thread;
 mod pnl;
 mod runtime;
 mod schedule;
@@ -36,16 +38,13 @@ use mailbox::{Envelope, InternalAuditEvent, Mailbox, Refused};
 use om_broker::{BrokerAdapter, MarketCalendar, SntpMeasurement};
 use om_domain::{OmConfig, TradingMode};
 use om_ipc::{exit_codes, IpcCommand, IpcResponse};
-use om_storage::{
-    create_encrypted_backup_from_paths_with_paper, verify_encrypted_backup, BackupSnapshotSource,
-    Ledger, SecretString,
-};
+use om_storage::{Ledger, SecretString};
 use runtime::{run_account_thread, AccountParts};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tokio::sync::oneshot;
 
 /// Optional provider that captures a consistent Paper Engine snapshot `(filename, bytes)` for
@@ -165,273 +164,6 @@ impl AccountActorHandle {
                 user_id,
                 session_state,
             });
-    }
-
-    /// Sends one command and waits for the answer.
-    ///
-    /// Interactive and heavy I/O work — OAuth login/logout, OS device authentication for unlock,
-    /// and encrypted backup creation/verification — executes on `spawn_blocking` off the account's
-    /// thread so Halt, Cancel, Flatten, and reconciliation stay responsive at all times.
-    pub async fn execute(&self, request_id: String, command: IpcCommand) -> IpcResponse {
-        match &command {
-            IpcCommand::SessionLogin { timeout_secs, .. } => {
-                return self.execute_session_login(request_id, *timeout_secs).await;
-            }
-            IpcCommand::SessionLogout { .. } => {
-                return self.execute_session_logout(request_id).await;
-            }
-            IpcCommand::RiskUnlock {
-                confirm: true,
-                note,
-                ..
-            } => {
-                if note.trim().is_empty() {
-                    return IpcResponse::err(
-                        request_id,
-                        exit_codes::INVALID_INPUT,
-                        "UNLOCK_NOTE_REQUIRED",
-                        "unlocking trading requires a non-empty --note for the audit log",
-                        None,
-                    );
-                }
-                let auth = Arc::clone(&self.device_authenticator);
-                let reason = format!(
-                    "Unlock OM trading for {} ({:?})",
-                    self.account_id, self.mode
-                );
-                let auth_res =
-                    tokio::task::spawn_blocking(move || auth.authenticate(&reason)).await;
-                match auth_res {
-                    Ok(Ok(())) => {}
-                    Ok(Err(msg)) => {
-                        return IpcResponse::err(
-                            request_id,
-                            exit_codes::BLOCKED,
-                            "DEVICE_AUTH_FAILED",
-                            msg,
-                            None,
-                        );
-                    }
-                    Err(e) => {
-                        return IpcResponse::err(
-                            request_id,
-                            exit_codes::INFRA_ERROR,
-                            "DEVICE_AUTH_ERROR",
-                            format!("device authentication worker failed: {e}"),
-                            None,
-                        );
-                    }
-                }
-            }
-            IpcCommand::BackupVerify { path, .. } => {
-                if let Some(svc) = self.backup_service.clone() {
-                    return self
-                        .execute_backup_verify_off_actor(request_id, svc, path.clone())
-                        .await;
-                }
-            }
-            IpcCommand::BackupCreate { out_path, .. } => {
-                if let Some(svc) = self.backup_service.clone() {
-                    return self
-                        .execute_backup_create_off_actor(request_id, svc, out_path.clone())
-                        .await;
-                }
-            }
-            _ => {}
-        }
-        self.post_to_actor(request_id, command).await
-    }
-
-    async fn execute_session_login(&self, request_id: String, timeout_secs: u64) -> IpcResponse {
-        let Some(ctl) = self.session_controller.clone() else {
-            return IpcResponse::err(
-                request_id,
-                exit_codes::INVALID_INPUT,
-                "LOGIN_NOT_CONFIGURED",
-                "no broker session controller is configured for this account (store app credentials via `om-core --store-kite-credentials` and set OM_KITE_API_KEY)",
-                None,
-            );
-        };
-        let account_id = self.account_id.clone();
-        let mode = self.mode;
-        let timeout = Duration::from_secs(timeout_secs.clamp(5, 600));
-        let res = tokio::task::spawn_blocking(move || {
-            ctl.start_login(&account_id, mode, timeout, Utc::now())
-        })
-        .await;
-        match res {
-            Ok(Ok(started)) => IpcResponse::ok(request_id, serde_json::json!(started)),
-            Ok(Err(e)) => IpcResponse::err(
-                request_id,
-                crate::exit_code::exit_code_for_broker_error(&e),
-                "SESSION_LOGIN_FAILED",
-                e.to_string(),
-                None,
-            ),
-            Err(e) => IpcResponse::err(
-                request_id,
-                exit_codes::INFRA_ERROR,
-                "SESSION_LOGIN_FAILED",
-                format!("session login task failed: {e}"),
-                None,
-            ),
-        }
-    }
-
-    async fn execute_session_logout(&self, request_id: String) -> IpcResponse {
-        let Some(ctl) = self.session_controller.clone() else {
-            return IpcResponse::err(
-                request_id,
-                exit_codes::INVALID_INPUT,
-                "LOGOUT_NOT_AVAILABLE",
-                "no broker session controller is configured for this account, so nothing was logged out",
-                None,
-            );
-        };
-        let account_id = self.account_id.clone();
-        let mode = self.mode;
-        let res =
-            tokio::task::spawn_blocking(move || ctl.logout(&account_id, mode, Utc::now())).await;
-        match res {
-            Ok(Ok(result)) => {
-                // Record a tiny fast internal audit event on the account actor.
-                let _ = self
-                    .mailbox
-                    .post_internal(InternalAuditEvent::SessionLoggedOut);
-                IpcResponse::ok(request_id, serde_json::json!(result))
-            }
-            Ok(Err(e)) => IpcResponse::err(
-                request_id,
-                crate::exit_code::exit_code_for_broker_error(&e),
-                "SESSION_LOGOUT_FAILED",
-                e.to_string(),
-                None,
-            ),
-            Err(e) => IpcResponse::err(
-                request_id,
-                exit_codes::INFRA_ERROR,
-                "SESSION_LOGOUT_FAILED",
-                format!("session logout task failed: {e}"),
-                None,
-            ),
-        }
-    }
-
-    async fn execute_backup_verify_off_actor(
-        &self,
-        request_id: String,
-        svc: BackupServiceConfig,
-        path: String,
-    ) -> IpcResponse {
-        let trimmed = path.trim().to_string();
-        if trimmed.is_empty() {
-            return IpcResponse::err(
-                request_id,
-                exit_codes::INVALID_INPUT,
-                "INVALID_BACKUP_PATH",
-                "backup path must not be empty",
-                None,
-            );
-        }
-        let res = tokio::task::spawn_blocking(move || {
-            verify_encrypted_backup(Path::new(&trimmed), &svc.audit_key)
-        })
-        .await;
-        match res {
-            Ok(Ok(ver)) => IpcResponse::ok(request_id, serde_json::json!(ver)),
-            Ok(Err(e)) => IpcResponse::err(
-                request_id,
-                exit_codes::INFRA_ERROR,
-                "BACKUP_VERIFY_FAILED",
-                format!("encrypted backup verification failed: {e}"),
-                None,
-            ),
-            Err(e) => IpcResponse::err(
-                request_id,
-                exit_codes::INFRA_ERROR,
-                "BACKUP_VERIFY_FAILED",
-                format!("backup verify worker failed: {e}"),
-                None,
-            ),
-        }
-    }
-
-    async fn execute_backup_create_off_actor(
-        &self,
-        request_id: String,
-        svc: BackupServiceConfig,
-        out_path: String,
-    ) -> IpcResponse {
-        let trimmed = out_path.trim().to_string();
-        if trimmed.is_empty() {
-            return IpcResponse::err(
-                request_id,
-                exit_codes::INVALID_INPUT,
-                "INVALID_BACKUP_PATH",
-                "backup output path must not be empty",
-                None,
-            );
-        }
-        let res = tokio::task::spawn_blocking(move || {
-            let now = Utc::now();
-            let source = BackupSnapshotSource {
-                db_path: svc.db_path,
-                anchor_path: svc.anchor_path,
-                protected_dir: svc.protected_dir,
-            };
-            // Capture anchor -> VACUUM INTO -> Paper snapshot in strictly consistent order.
-            let provider_closure = svc.paper_snapshot_provider.as_ref().map(|p| {
-                let p = Arc::clone(p);
-                move |ts: chrono::DateTime<Utc>| p(ts).map_err(om_storage::StorageError::Domain)
-            });
-            create_encrypted_backup_from_paths_with_paper(
-                &source,
-                &svc.audit_key,
-                Path::new(&trimmed),
-                now,
-                provider_closure.as_ref().map(|f| {
-                    f as &dyn Fn(
-                        chrono::DateTime<Utc>,
-                    )
-                        -> Result<(String, Vec<u8>), om_storage::StorageError>
-                }),
-            )
-        })
-        .await;
-        match res {
-            Ok(Ok(mut summary)) => {
-                // Record the audit row via private internal mailbox event (never public IPC).
-                let (tx, rx) = oneshot::channel();
-                match self
-                    .mailbox
-                    .post_internal(InternalAuditEvent::BackupCreated {
-                        path: summary.path.display().to_string(),
-                        reply: tx,
-                    }) {
-                    Ok(()) => match rx.await {
-                        Ok(Ok(wo)) => summary.write_outcome = wo,
-                        Ok(Err(e)) => summary.write_outcome = format!("AuditFailed: {e}"),
-                        Err(_) => summary.write_outcome = "AuditFailed: actor closed".into(),
-                    },
-                    Err(_) => summary.write_outcome = "AuditFailed: actor unavailable".into(),
-                }
-                IpcResponse::ok(request_id, serde_json::json!(summary))
-            }
-            Ok(Err(e)) => IpcResponse::err(
-                request_id,
-                exit_codes::INFRA_ERROR,
-                "BACKUP_FAILED",
-                format!("encrypted backup failed: {e}"),
-                None,
-            ),
-            Err(e) => IpcResponse::err(
-                request_id,
-                exit_codes::INFRA_ERROR,
-                "BACKUP_FAILED",
-                format!("backup worker failed: {e}"),
-                None,
-            ),
-        }
     }
 
     async fn post_to_actor(&self, request_id: String, command: IpcCommand) -> IpcResponse {

@@ -16,7 +16,7 @@ use om_risk::{
     AccountExecutionContext, AccountExecutor, ExecutionCommand, ExecutionEvent,
     ExecutionStateProvider, HaltController, HaltReason, PaperBrokerAdapter, PaperEngineConfig,
     RiskAction, RiskEvaluationRequest, RiskMarketSnapshot, RiskOverrides, RiskPortfolioSnapshot,
-    SubmissionReceipt,
+    StopSnapshot, StopTime, SubmissionReceipt,
 };
 use om_storage::{AccountRecord, FileAuditAnchor, Ledger, SecretString};
 use rust_decimal::Decimal;
@@ -558,11 +558,15 @@ fn nfr2_batched_50_order_halt_completes_under_budget() {
         HaltReason::ManualOperator {
             note: Some("50-order batched halt benchmark".into()),
         },
-        &[],
-        &[],
-        &[],
-        now_utc,
-        now_mono,
+        StopSnapshot {
+            last_known: &[],
+            positions: &[],
+            holdings: &[],
+        },
+        StopTime {
+            utc: now_utc,
+            mono: now_mono,
+        },
     );
     let halt_ms = t0.elapsed().as_secs_f64() * 1000.0;
     eprintln!(

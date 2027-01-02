@@ -116,7 +116,7 @@ See the [account identity tests](../crates/om-core/tests/account_behaviour/ident
   must not hold `&mut Ledger` across a network call.
 - Process `DispatchBatch::events` before looking at `interruption`.
 - Include every order from `RiskCheck` onwards in `RiskPortfolioSnapshot::working_orders`.
-- Pass Halt and Flatten the orders held in memory as `last_known`, above all any order from an event
+- Pass Halt and Flatten the orders held in memory as `StopSnapshot::last_known`, above all any order from an event
   that had a `ledger_error`. One unreadable row makes the whole ledger list unavailable.
 - Save broker fills and closures to the ledger before calling `refresh_barriers` or
   `reconcile_positions`.

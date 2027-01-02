@@ -18,10 +18,11 @@ pub mod paper;
 mod rate_limiter;
 
 pub use controls::{
-    classify_fsm_auto_halt, holdings_to_risk_summaries, leg_key, recover_account, AccountRecovery,
-    ConsecutiveRejectTracker, FlattenApplyResult, FlattenLegPhase, FlattenLegState, FlattenPricing,
-    FlattenSession, FlattenStatus, FlattenSubmitSummary, FlattenTarget, HaltController, HaltReason,
-    HaltReport, PositionSnapshotScope, StopControlError, StopOrderAction, StopOrderOutcome,
+    classify_fsm_auto_halt, holdings_to_risk_summaries, leg_key, recover_account, AcceptedDiffs,
+    AccountRecovery, ConsecutiveRejectTracker, FlattenApplyResult, FlattenLegPhase,
+    FlattenLegState, FlattenPricing, FlattenSession, FlattenStatus, FlattenSubmitSummary,
+    FlattenTarget, FlattenTerms, HaltController, HaltReason, HaltReport, PositionSnapshotScope,
+    StopControlError, StopOrderAction, StopOrderOutcome, StopSnapshot, StopTime,
 };
 pub use execution::{
     AccountExecutionContext, AccountExecutor, AdmissionMismatch, CancelDispatchResult,

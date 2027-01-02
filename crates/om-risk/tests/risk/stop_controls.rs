@@ -191,11 +191,15 @@ fn halt_handles_retryable_429_stale_version_audit_failure_holdings_oversized_sto
         HaltReason::ManualOperator {
             note: Some("Drill 1".into()),
         },
-        &[stale_copy],
-        &positions,
-        &holdings,
-        now,
-        now_mono,
+        StopSnapshot {
+            last_known: &[stale_copy],
+            positions: &positions,
+            holdings: &holdings,
+        },
+        StopTime {
+            utc: now,
+            mono: now_mono,
+        },
     );
 
     assert!(matches!(
@@ -230,11 +234,15 @@ fn halt_handles_retryable_429_stale_version_audit_failure_holdings_oversized_sto
         HaltReason::ManualOperator {
             note: Some("Retry cancel".into()),
         },
-        &[],
-        &positions,
-        &holdings,
-        now,
-        now_mono,
+        StopSnapshot {
+            last_known: &[],
+            positions: &positions,
+            holdings: &holdings,
+        },
+        StopTime {
+            utc: now,
+            mono: now_mono,
+        },
     );
     assert!(matches!(
         rep2.order_outcomes[0].action,
@@ -271,11 +279,15 @@ fn halt_handles_retryable_429_stale_version_audit_failure_holdings_oversized_sto
         HaltReason::AuditIntegrityFailure {
             detail: "tampered".into(),
         },
-        &[],
-        &[],
-        &[],
-        now,
-        now_mono,
+        StopSnapshot {
+            last_known: &[],
+            positions: &[],
+            holdings: &[],
+        },
+        StopTime {
+            utc: now,
+            mono: now_mono,
+        },
     );
     assert!(!rep_broken.halt_persisted);
     assert!(!rep_broken.ledger_errors.is_empty());
@@ -370,11 +382,15 @@ fn durable_per_leg_flatten_all_edge_cases() {
         FlattenTarget::AllPositions,
         &mut executor,
         &mut ledger,
-        &[],
-        &positions,
-        &[],
-        now,
-        now_mono,
+        StopSnapshot {
+            last_known: &[],
+            positions: &positions,
+            holdings: &[],
+        },
+        StopTime {
+            utc: now,
+            mono: now_mono,
+        },
     )
     .unwrap();
 
@@ -428,8 +444,10 @@ fn durable_per_leg_flatten_all_edge_cases() {
             &mut ledger,
             &[],
             PositionSnapshotScope::Partial,
-            now,
-            now_mono,
+            StopTime {
+                utc: now,
+                mono: now_mono,
+            },
         )
         .unwrap();
     assert_eq!(session.status, FlattenStatus::Active);
@@ -497,13 +515,17 @@ fn durable_per_leg_flatten_all_edge_cases() {
             &mut executor,
             &mut ledger,
             &positions,
-            &provider,
-            &cfg,
-            &FlattenPricing::Market {
-                market_protection: MarketProtection::Auto,
+            FlattenTerms {
+                state_provider: &provider,
+                config: &cfg,
+                pricing: &FlattenPricing::Market {
+                    market_protection: MarketProtection::Auto,
+                },
             },
-            now,
-            now_mono,
+            StopTime {
+                utc: now,
+                mono: now_mono,
+            },
         )
         .unwrap();
     assert!(sum_stale_mkt.queued_legs.is_empty());
@@ -520,14 +542,18 @@ fn durable_per_leg_flatten_all_edge_cases() {
             &mut executor,
             &mut ledger,
             &positions,
-            &provider,
-            &cfg,
-            &FlattenPricing::BoundedLimit {
-                prices: limit_prices.clone(),
-                operator_note: "Stale feed emergency bounded limit flatten".into(),
+            FlattenTerms {
+                state_provider: &provider,
+                config: &cfg,
+                pricing: &FlattenPricing::BoundedLimit {
+                    prices: limit_prices.clone(),
+                    operator_note: "Stale feed emergency bounded limit flatten".into(),
+                },
             },
-            now,
-            now_mono,
+            StopTime {
+                utc: now,
+                mono: now_mono,
+            },
         )
         .unwrap();
     assert_eq!(sum_lim.queued_legs.len(), 3);
@@ -575,13 +601,17 @@ fn durable_per_leg_flatten_all_edge_cases() {
             &mut executor,
             &mut ledger,
             &positions,
-            &provider,
-            &cfg,
-            &FlattenPricing::Market {
-                market_protection: MarketProtection::Auto,
+            FlattenTerms {
+                state_provider: &provider,
+                config: &cfg,
+                pricing: &FlattenPricing::Market {
+                    market_protection: MarketProtection::Auto,
+                },
             },
-            t2_utc,
-            t2_mono,
+            StopTime {
+                utc: t2_utc,
+                mono: t2_mono,
+            },
         )
         .unwrap();
     assert_eq!(sum2.queued_legs.len(), 3);
@@ -653,8 +683,10 @@ fn durable_per_leg_flatten_all_edge_cases() {
                 &mut ledger,
                 &flat_positions,
                 PositionSnapshotScope::Complete,
-                t2_utc,
-                t2_mono
+                StopTime {
+                    utc: t2_utc,
+                    mono: t2_mono
+                }
             )
             .unwrap(),
         FlattenStatus::Active
@@ -666,8 +698,10 @@ fn durable_per_leg_flatten_all_edge_cases() {
             &mut ledger,
             &flat_positions,
             PositionSnapshotScope::Complete,
-            t2_utc,
-            t2_mono,
+            StopTime {
+                utc: t2_utc,
+                mono: t2_mono,
+            },
         )
         .unwrap();
     assert_eq!(final_status, FlattenStatus::Completed);
@@ -682,13 +716,17 @@ fn durable_per_leg_flatten_all_edge_cases() {
             &mut executor,
             &mut ledger,
             &positions,
-            &provider,
-            &cfg,
-            &FlattenPricing::Market {
-                market_protection: MarketProtection::Auto,
+            FlattenTerms {
+                state_provider: &provider,
+                config: &cfg,
+                pricing: &FlattenPricing::Market {
+                    market_protection: MarketProtection::Auto,
+                }
             },
-            t2_utc,
-            t2_mono,
+            StopTime {
+                utc: t2_utc,
+                mono: t2_mono
+            }
         ),
         Err(StopControlError::FlattenAlreadyCompleted { .. })
     ));
@@ -737,11 +775,15 @@ fn two_products_on_same_symbol_mis_429_leaves_session_active_while_cnc_submits()
         FlattenTarget::AllPositions,
         &mut exec,
         &mut ledger,
-        &[],
-        &positions,
-        &[],
-        now,
-        now_mono,
+        StopSnapshot {
+            last_known: &[],
+            positions: &positions,
+            holdings: &[],
+        },
+        StopTime {
+            utc: now,
+            mono: now_mono,
+        },
     )
     .unwrap();
 
@@ -766,13 +808,17 @@ fn two_products_on_same_symbol_mis_429_leaves_session_active_while_cnc_submits()
             &mut exec,
             &mut ledger,
             &positions,
-            &provider,
-            &cfg,
-            &FlattenPricing::Market {
-                market_protection: MarketProtection::Auto,
+            FlattenTerms {
+                state_provider: &provider,
+                config: &cfg,
+                pricing: &FlattenPricing::Market {
+                    market_protection: MarketProtection::Auto,
+                },
             },
-            now,
-            now_mono,
+            StopTime {
+                utc: now,
+                mono: now_mono,
+            },
         )
         .unwrap();
     paper.inject_place_fault(PaperFault::RateLimited("429 on first leg".into()));
@@ -799,8 +845,10 @@ fn two_products_on_same_symbol_mis_429_leaves_session_active_while_cnc_submits()
                 &mut ledger,
                 &mid_positions,
                 PositionSnapshotScope::Complete,
-                now,
-                now_mono
+                StopTime {
+                    utc: now,
+                    mono: now_mono
+                }
             )
             .unwrap(),
         FlattenStatus::Active
@@ -1013,11 +1061,15 @@ fn flatten_uses_instrument_meta_for_mcx_underlying_and_multiplier() {
         FlattenTarget::AllPositions,
         &mut exec,
         &mut ledger,
-        &[],
-        &positions,
-        &[],
-        now,
-        now_mono,
+        StopSnapshot {
+            last_known: &[],
+            positions: &positions,
+            holdings: &[],
+        },
+        StopTime {
+            utc: now,
+            mono: now_mono,
+        },
     )
     .unwrap();
     let summary = session
@@ -1025,13 +1077,17 @@ fn flatten_uses_instrument_meta_for_mcx_underlying_and_multiplier() {
             &mut exec,
             &mut ledger,
             &positions,
-            &provider,
-            &cfg,
-            &FlattenPricing::Market {
-                market_protection: MarketProtection::Auto,
+            FlattenTerms {
+                state_provider: &provider,
+                config: &cfg,
+                pricing: &FlattenPricing::Market {
+                    market_protection: MarketProtection::Auto,
+                },
             },
-            now,
-            now_mono,
+            StopTime {
+                utc: now,
+                mono: now_mono,
+            },
         )
         .unwrap();
     assert_eq!(summary.queued_legs.len(), 1);

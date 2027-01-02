@@ -14,12 +14,12 @@ use om_domain::{
 use om_risk::{
     classify_fsm_auto_halt, leg_key, AccountExecutionContext, AccountExecutor, CancelOrderCommand,
     ConsecutiveRejectTracker, DequeueDropReason, ExecutionCommand, ExecutionError, ExecutionEvent,
-    FlattenLegPhase, FlattenPricing, FlattenSession, FlattenStatus, FlattenTarget, HaltController,
-    HaltReason, HoldingPositionSummary, IndianChargeSchedule, PaperBrokerAdapter,
+    FlattenLegPhase, FlattenPricing, FlattenSession, FlattenStatus, FlattenTarget, FlattenTerms,
+    HaltController, HaltReason, HoldingPositionSummary, IndianChargeSchedule, PaperBrokerAdapter,
     PaperEngineConfig, PaperExecutionEvent, PaperFault, PositionSnapshotScope, ReplaceOrderCommand,
     ReplaceOutcome, RiskAction, RiskConfigManager, RiskDecisionOutcome, RiskGate,
     RiskMarketSnapshot, RiskOverrides, RuleId, RuleStatus, StopControlError, StopOrderAction,
-    SubmissionReceipt, SymbolPositionSummary, WorkingOrderSummary,
+    StopSnapshot, StopTime, SubmissionReceipt, SymbolPositionSummary, WorkingOrderSummary,
 };
 use om_storage::{AccountRecord, FileAuditAnchor, Ledger, SecretString};
 use rust_decimal::Decimal;

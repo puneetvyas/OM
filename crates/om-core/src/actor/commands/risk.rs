@@ -5,7 +5,9 @@ use crate::actor::runtime::AccountRuntime;
 use crate::exit_code::exit_code_for_stop_error;
 use om_domain::{Exchange, Price};
 use om_ipc::exit_codes;
-use om_risk::{FlattenPricing, FlattenTarget, HaltController, HaltReason, StopControlError};
+use om_risk::{
+    AcceptedDiffs, FlattenPricing, FlattenTarget, HaltController, HaltReason, StopControlError,
+};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -144,8 +146,10 @@ impl AccountRuntime<'_> {
             &mut self.ledger,
             &self.cfg.account_id,
             self.cfg.mode,
-            &next_diffs,
-            &today_ist,
+            AcceptedDiffs {
+                by_instrument: &next_diffs,
+                ist_date: &today_ist,
+            },
             true,
             note,
             now.utc,

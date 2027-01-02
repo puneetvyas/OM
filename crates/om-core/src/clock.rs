@@ -1,6 +1,7 @@
 //! The two clocks, read together.
 
 use chrono::{DateTime, Utc};
+use om_risk::StopTime;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -21,6 +22,15 @@ impl Now {
         Self {
             utc: clock.map_or_else(Utc::now, |f| f()),
             mono: Instant::now(),
+        }
+    }
+}
+
+impl From<Now> for StopTime {
+    fn from(now: Now) -> Self {
+        Self {
+            utc: now.utc,
+            mono: now.mono,
         }
     }
 }

@@ -21,6 +21,7 @@ pub(crate) use accepted::AcceptedDifferences;
 pub(crate) use cycle::{
     position_scope, reconcile, ReconcileContext, ReconcileError, ReconciledState,
 };
+pub(crate) use eod::OrderDay;
 pub(crate) use merge::{KnownOrders, Merge, MergeFindings};
 pub(crate) use positions::start_of_ist_day;
 
