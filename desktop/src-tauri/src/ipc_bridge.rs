@@ -215,9 +215,20 @@ mod tests {
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::net::UnixListener;
 
-        let dir = std::env::temp_dir().join(format!("om-desk-sock-{}", uuid::Uuid::new_v4()));
+        // macOS `sockaddr_un.sun_path` is 104 bytes including the NUL. `$TMPDIR`
+        // (`/var/folders/.../T`) plus a UUID directory is longer than that, so this
+        // safety test would fail before it could prove a garbled order reply is exit 7.
+        let dir = std::path::PathBuf::from(format!(
+            "/tmp/om-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
         std::fs::create_dir_all(&dir).unwrap();
-        let sock = dir.join("fake.sock");
+        let sock = dir.join("s");
+        assert!(
+            sock.as_os_str().len() < 104,
+            "socket path must be shorter than SUN_LEN, got {}",
+            sock.display()
+        );
         let listener = UnixListener::bind(&sock).unwrap();
         let handle = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();

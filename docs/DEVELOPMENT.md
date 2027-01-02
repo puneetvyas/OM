@@ -37,6 +37,18 @@ python3 scripts/traceability.py --check
 python3 scripts/check_links.py
 ```
 
+The desktop shell is excluded from that workspace (`ADR-23`, `ADR-28`). Run its checks from the repository root as well. `cargo test` here includes the garbled-reply order test, which must use a socket path shorter than macOS `SUN_LEN` (104 bytes):
+
+```sh
+cargo fmt --manifest-path desktop/src-tauri/Cargo.toml -- --check
+cargo clippy --manifest-path desktop/src-tauri/Cargo.toml --all-targets --locked --offline -- -D warnings
+cargo test --manifest-path desktop/src-tauri/Cargo.toml --locked --offline --lib
+
+cd desktop
+npm run typecheck
+npm test
+```
+
 If you change the market-history contract, also check the optional DuckDB store. It is outside the default build because its C++ code takes minutes to compile (`ADR-23`):
 
 ```sh
