@@ -311,3 +311,28 @@ The next review covers only the fixes for `M2-1` and `M2-2`, and any of the othe
 | **X1-1** | P1, correctness | `desktop/src/services/orderDispatch.ts:373-391` | If placement rejects after native code accepts the order and removes its reservation, the ticket shows an unknown-outcome warning while the persisted latch remains `in_flight`. Once the sending window closes, an empty native read deletes that latch and allows the operator to submit the same trade under a fresh request ID. | Handle placement rejection in `confirmPreviewedOrder` through the same durable unknown-outcome path as exit 7. Extend the throw test to reopen the ticket with an empty native store and verify that confirmation stays blocked until the operator clears the latch. | Closed. A thrown placement forces the latch to `unknown` on the same path as exit 7. The throw test reopens the ticket against an empty native store and keeps confirm blocked until the operator clears the latch. Commit `578a558`. |
 
 Codex reported no resolved or unresolved prior finding IDs. The pull request is not merged.
+
+## 9. Re-review of pull request 18 at `538e77f`
+
+- **Date:** 2027-01-02
+- **Scope:** pull request 18, branch `maintainability-m1` at `538e77f`, against `origin/main` (`efec7ab`). Claude reviewed the delta since `30a4a0c`. Codex reviewed the delta since `e1416ed`.
+- **Claude verdict:** approved. `blocking_count` is 0. Claude resolved `M3-1` and `M3-2`, and reported no unresolved prior finding IDs.
+- **Codex verdict:** changes requested. `blocking_count` is 1. Codex did not approve this tree. Codex resolved no prior finding IDs and left `X1-1` unresolved.
+- **Claude summary:** M3-1 and M3-2 are resolved. A thrown placement now takes the same durable unknown-latch path as exit 7, keeps its request ID, and stays blocked across a ticket remount with an empty native store; one non-blocking docs inconsistency remains.
+- **Codex summary:** X1-1 remains unresolved on `538e77f`. An empty native store preserves the new unknown latch, but a native read while the order is still in flight can make the next empty read erase it.
+
+Desktop `tsc --noEmit` passed and `vitest` passed 67 tests on this tree before the review. Rust was not re-run. The last root `cargo test` on `30a4a0c` was 234 passed and 9 ignored, and desktop `cargo test` was 11 passed.
+
+### Blocking
+
+| ID | Severity | Where | Finding | Required fix | Status |
+| --- | --- | --- | --- | --- | --- |
+| **X1-1** | P1, correctness | `desktop/src/services/orderDispatch.ts:277-290` | After placement throws, a surviving window can read the same request's live native reservation and overwrite the durable unknown latch with in_flight and nativeAck=true. If native then accepts the order and removes its reservation, the next read clears the local latch without operator confirmation. A read-only probe reproduced this sequence. | Preserve the locally recorded unknown outcome when refreshing the same request's native reservation, and keep the native live-lease check for operator clears. Extend the throw test to return a matching in_flight reservation followed by null after the sender closes, and assert that the latch remains until the operator clears it. | Open |
+
+### Not blocking
+
+| ID | Severity | Where | Finding | Suggested fix | Status |
+| --- | --- | --- | --- | --- | --- |
+| **M4-1** | P2, docs | `docs/DESIGN.md:513`; `docs/history/README.md:18`; `docs/history/phase-1e-1-review.md:5,48-50` | Section 7 now records the operator's Phase 1E-1 sign-off and IMPLEMENTATION-STATUS.md agrees, but the DESIGN.md roadmap row, the history index and the review file's own status header still say the phase is awaiting sign-off. Section 3 of the review also still lists sign-off and merge as required. Readers get conflicting release status. | Update the DESIGN.md row, the history README row and the review status header to say signed off on 2027-01-02 and merged in pull request 17. Mark section 3 as completed, pointing to section 7. | Open |
+
+The pull request is not merged.
