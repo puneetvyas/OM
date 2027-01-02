@@ -2,7 +2,7 @@
 
 - **Branch:** `phase-1e-1` (from `main` @ `dfc7e67`)
 - **Date:** 2027-01-02
-- **Status:** Implemented, locally verified, and **APPROVED by both Claude CLI and Codex CLI (0 blocking)** on tree `8d464aa88399`. Awaiting explicit operator sign-off and PR merge.
+- **Status:** Implemented, locally verified, and **APPROVED by both Claude CLI and Codex CLI (0 blocking)** on tree `8d464aa88399`. Signed off on 2027-01-02 and merged in pull request 17.
 - **Trading:** paper only. The desktop holds no broker credentials.
 
 ## 1. Deliverables
@@ -47,7 +47,7 @@ Rounds 9–16 kept a pending reservation until native code could see the owner, 
 
 ## 3. Still required before the next phase
 
-Operator sign-off and merge of the `phase-1e-1` pull request. Do not start the rest of Phase 1E until that sign-off.
+Completed. The operator signed off on 2027-01-02 and pull request 17 is merged. See section 7.
 
 ## 4. Maintainability review (Claude, senior reviewer)
 
