@@ -12,7 +12,7 @@ use std::path::Path;
 use std::time::Duration;
 
 impl AccountRuntime<'_> {
-    /// Returns the trading adapter's authoritative session for readiness checks (`C2-8`).
+    /// Returns the trading adapter's authoritative session for readiness checks.
     ///
     /// In Paper mode, trading uses the offline Paper Engine even when Kite OAuth is not logged in;
     /// the optional Kite market-data session is reported separately as `kite_session`.

@@ -6,7 +6,7 @@ import type { ShortcutAction } from "../../types/workspace";
 
 /**
  * Health, OAuth (`ACC-1..2`), Pre-Market (`ACC-3`), Audit, Backup (`SEC-3`), Reconcile
- * & draft-based Shortcuts editor (`WSP-5`, `C1-9`: edits saved on explicit Save only).
+ * & draft-based Shortcuts editor (`WSP-5`: edits saved on explicit Save only).
  */
 export function HealthPanel() {
   const ws = useWorkspace();

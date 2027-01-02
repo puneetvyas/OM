@@ -63,7 +63,7 @@ export interface WorkspaceContextValue {
   setActiveWatchlistId(id: string): void;
   updateWatchlists(next: Watchlist[]): void;
   shortcuts: ShortcutMap;
-  /** Commits shortcut ONLY after native OS registration succeeds for `halt` (`C1-9`). */
+  /** Commits shortcut ONLY after native OS registration succeeds for `halt`. */
   commitShortcut(action: ShortcutAction, value: string): Promise<{ ok: boolean; error?: string }>;
   ticketPrefill: TicketDraftPrefill | null;
   setTicketPrefill(prefill: TicketDraftPrefill | null): void;
@@ -79,7 +79,7 @@ export interface WorkspaceContextValue {
   setEmergencyModal(state: EmergencyModalState): void;
   haltAlert: HaltAlertState | null;
   clearHaltAlert(): void;
-  /** Durable exit-7 / in-flight latch for the active account (`C1-3`, `C4-1`). */
+  /** Durable exit-7 / in-flight latch for the active account. */
   windowInstanceId: string;
   activeUnknownLatch: UnknownLatchEntry | null;
   tryAcquireUnknownLatch(entry: UnknownLatchEntry): LatchAcquireResult;
@@ -294,8 +294,8 @@ export function WorkspaceProvider({
         const key = `${event.payload.layoutId ?? ""}:${event.payload.slotId}`;
         const existing = boundsTimersRef.current.get(key);
         if (existing !== undefined) window.clearTimeout(existing);
-        // Debounce bounds persistence so window drags do not spam localStorage writes (`C4-3`),
-        // and merge geometry into existing metadata so `panelType`/`linkGroup` survive (`X1-14`).
+        // Debounce bounds persistence so window drags do not spam localStorage writes
+        // and merge geometry into existing metadata so `panelType`/`linkGroup` survive.
         // Each layout and slot keeps its own timer so one window cannot drop another's position.
         const timer = window.setTimeout(() => {
           boundsTimersRef.current.delete(key);
@@ -328,7 +328,7 @@ export function WorkspaceProvider({
             ackPendingPrefill(myWindowLabel, event.payload.prefill.nonce);
           },
           () => {
-            // Re-check pending storage AFTER listener registration to close startup race window (`X1-14`).
+            // Re-check pending storage AFTER listener registration to close startup race window.
             const pending = readPendingPrefill(myWindowLabel);
             if (!pending) return;
             setTicketPrefill(pending);
@@ -349,14 +349,14 @@ export function WorkspaceProvider({
     };
   }, [isPopoutWindow, myWindowLabel, env.account_id, refreshHeaderStatus]);
 
-  // Acknowledge initial mount prefill in non-Tauri / Vitest popout environments too (`X1-14`).
+  // Acknowledge initial mount prefill in non-Tauri / Vitest popout environments too.
   useEffect(() => {
     if (myWindowLabel && ticketPrefill) {
       ackPendingPrefill(myWindowLabel, ticketPrefill.nonce);
     }
   }, [myWindowLabel, ticketPrefill]);
 
-  // Restore detached windows belonging to the active layout on startup (`X1-11`).
+  // Restore detached windows belonging to the active layout on startup.
   useEffect(() => {
     if (!envReady || isPopoutWindow || client.isPreview || startupReconciledRef.current) return;
     startupReconciledRef.current = true;

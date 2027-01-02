@@ -879,7 +879,7 @@ describe("trading safety & emergency controls (STP-1..6, CLI-6, EXIT-7, POS-1)",
     expect(screen.getByText(/CONFIRM IN FLIGHT/i)).toBeInTheDocument();
 
     // Simulate crash/restart before reply arrives -> reservation STILL blocks fresh submission!
-    // Another window sees a live in-flight reservation and CANNOT clear it while recent (`C1-3`, `C4-1`).
+    // Another window sees a live in-flight reservation and CANNOT clear it while recent.
     view1.unmount();
     render(<App clientOverride={client} />);
     await waitFor(() =>
@@ -1191,7 +1191,7 @@ describe("trading safety & emergency controls (STP-1..6, CLI-6, EXIT-7, POS-1)",
     expect(stored.requestId).toBe("req-window-A");
   });
 
-  it("replaces rejected optimistic latch with authoritative native holder on ORDER_DISPATCH_IN_FLIGHT (X6-1)", async () => {
+  it("replaces rejected optimistic latch with authoritative native holder on ORDER_DISPATCH_IN_FLIGHT", async () => {
     let nativeOwner: { request_id: string; summary: string; status: string; latched_utc: string } | null = null;
     const client = makeStubClient({
       getOrderLatch: async () => nativeOwner,
@@ -1236,7 +1236,7 @@ describe("trading safety & emergency controls (STP-1..6, CLI-6, EXIT-7, POS-1)",
     });
   });
 
-  it("keeps latch and shows error when native clearOrderLatch fails (C6-1)", async () => {
+  it("keeps latch and shows error when native clearOrderLatch fails", async () => {
     localStorage.setItem(
       "om-desktop-latch-v1:TEST-ACC",
       JSON.stringify({

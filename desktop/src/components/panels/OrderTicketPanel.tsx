@@ -16,7 +16,7 @@ import type { LinkGroup } from "../../types/workspace";
 const OTHER_DISPATCH_REFRESH_MS = 1000;
 
 /**
- * Strictly preview-first Order Ticket (`ORD-1..3`, `CLI-1..2`, `CLI-6`, `C1-2`, `C1-3`, `C2-1`):
+ * Strictly preview-first Order Ticket (`ORD-1..3`, `CLI-1..2`, `CLI-6`):
  * - EVERY draft/scope edit bumps `previewSeqRef` and clears any stored preview (even if reverted!).
  * - Keeps `request_id` on exit 7 or pre-send error; rotates `request_id` on definite refusal (2/3/4/5) or success.
  * - Exit-7 latch is durable per account across windows and restarts via `WorkspaceProvider`.
@@ -53,15 +53,15 @@ export function OrderTicketPanel({ linkGroup }: { linkGroup: LinkGroup }) {
   useEffect(() => {
     const prev = prevLinkedRef.current;
     // Keep the previous scope while confirm is in flight so a link change is applied once
-    // the pending confirm aborts, instead of being swallowed (`X13-1`).
+    // the pending confirm aborts, instead of being swallowed.
     if (!confirmInFlight) {
       prevLinkedRef.current = { exchange: linked.exchange, tradingsymbol: linked.tradingsymbol };
     }
-    // Never change ticket draft while Confirm is in flight or latched (`C3-1`, `C1-3`).
+    // Never change ticket draft while Confirm is in flight or latched.
     if (confirmInFlight || ws.activeUnknownLatch !== null) {
       return;
     }
-    // Ignore initial mount and same-symbol link events so popout `ticketPrefill` is never wiped (`X1-14`).
+    // Ignore initial mount and same-symbol link events so popout `ticketPrefill` is never wiped.
     if (prev.exchange === linked.exchange && prev.tradingsymbol === linked.tradingsymbol) {
       return;
     }
@@ -181,8 +181,8 @@ export function OrderTicketPanel({ linkGroup }: { linkGroup: LinkGroup }) {
   const prevDraftKeyRef = useRef(currentDraftKey);
 
   // Invalidate stored preview AND any in-flight preview reply on EVERY draft/scope change,
-  // even if the operator edits a field and reverts it back (`C1-2`). Never clear `confirmInFlight`
-  // or rotate `request_id` while a Confirm is in flight or latched (`C3-1`, `C1-3`).
+  // even if the operator edits a field and reverts it back. Never clear `confirmInFlight`
+  // or rotate `request_id` while a Confirm is in flight or latched.
   useEffect(() => {
     if (prevDraftKeyRef.current === currentDraftKey) return;
     prevDraftKeyRef.current = currentDraftKey;
@@ -427,7 +427,7 @@ export function OrderTicketPanel({ linkGroup }: { linkGroup: LinkGroup }) {
       </fieldset>
 
       {isLatched && activeLatch && (() => {
-        // Never use wall-clock timeouts to unlock a live dispatch (`X7-1`): native OS lease decides.
+        // Never use wall-clock timeouts to unlock a live dispatch: native OS lease decides.
         const otherWindowLive = activeLatch.status === "in_flight" && !confirmInFlight;
         const canClear = !confirmInFlight && activeLatch.status !== "in_flight";
         return (

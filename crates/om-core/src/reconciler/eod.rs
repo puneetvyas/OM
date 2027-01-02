@@ -1,4 +1,4 @@
-//! Safe handling of prior-day open orders absent from today's broker order book (`C1-6`, `X1-1`).
+//! Safe handling of prior-day open orders absent from today's broker order book.
 //!
 //! Zerodha's `GET /orders` lists only today's orders, so yesterday's order disappearing from
 //! today's list proves it is no longer open today — it does **NOT** prove that its final fill

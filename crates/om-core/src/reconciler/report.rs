@@ -32,7 +32,7 @@ pub struct ReconciliationReport {
     pub pending_replaces_resolved: usize,
     pub cancel_latches_fired: Vec<Uuid>,
     pub external_orders_imported: Vec<String>,
-    /// Prior-day open orders absent from today's broker book whose final fill is unverified (`C1-6`, `X1-1`).
+    /// Prior-day open orders absent from today's broker book whose final fill is unverified.
     pub unverified_prior_day_orders: Vec<Uuid>,
     pub fills_recorded: usize,
     pub fill_shortfalls: Vec<FillShortfallSummary>,

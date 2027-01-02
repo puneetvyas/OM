@@ -52,9 +52,9 @@ pub fn resolve_socket_from_env() -> Result<PathBuf, String> {
 }
 
 /// Maps a typed transport error into a deterministic `CLI-5` `IpcResponse` envelope.
-/// Matches `tt`'s invariant (`C1-1`, `X1-1`): ANY error after delivery (including malformed JSON)
+/// Matches `tt`'s invariant: ANY error after delivery (including malformed JSON)
 /// returns `exit_codes::UNKNOWN_ORDER` (`7`) when `may_change_orders` is true.
-/// Uses command-specific wording so an unconfirmed Halt is never discouraged from retrying (`C2-4`).
+/// Uses command-specific wording so an unconfirmed Halt is never discouraged from retrying.
 pub fn map_transport_error(
     request_id: String,
     may_change_orders: bool,

@@ -9,7 +9,7 @@ export interface EmergencyModalState {
   payload?: unknown;
 }
 
-/** Dedicated Halt alert state so Unlock/Flatten completions can NEVER overwrite a Halt warning (`C1-8`). */
+/** Dedicated Halt alert state so Unlock/Flatten completions can NEVER overwrite a Halt warning. */
 export interface HaltAlertState {
   title: string;
   warning: string | null;

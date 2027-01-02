@@ -610,7 +610,7 @@ impl BrokerAdapter for KiteConnectAdapter<'_> {
         if resp.status != 200 {
             return None;
         }
-        // Single-pass typed deserialization with `RawValue` for `total` (`X1-19`, `X3-1`, `C3-5`):
+        // Single-pass typed deserialization with `RawValue` for `total`:
         // - Automatically rejects duplicate `data` or duplicate `total` JSON keys.
         // - Never passes unquoted numeric `total` tokens through IEEE-754 `f64`.
         #[derive(serde::Deserialize)]

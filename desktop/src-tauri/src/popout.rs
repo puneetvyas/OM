@@ -8,7 +8,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
 static WINDOW_SEQ: AtomicU64 = AtomicU64::new(1);
 
-/// Tracks programmatic window closes so `WindowEvent::Destroyed` does not emit `om://panel-reattach` (`X1-11`).
+/// Tracks programmatic window closes so `WindowEvent::Destroyed` does not emit `om://panel-reattach`.
 #[derive(Default)]
 pub struct ExpectedCloses(Mutex<HashSet<String>>);
 
@@ -28,7 +28,7 @@ impl ExpectedCloses {
 }
 
 /// RFC 3986 percent-encoding for query parameter values so symbols like `M&M`, `J&KBANK`, or
-/// index names containing spaces (`NIFTY 50`) round-trip without truncation (`C2-3`, `X1-11`).
+/// index names containing spaces (`NIFTY 50`) round-trip without truncation.
 pub fn encode_query_component(raw: &str) -> Result<String, String> {
     if raw.chars().any(|c| c.is_control()) {
         return Err("query parameter must not contain control characters".into());
@@ -90,7 +90,7 @@ pub(crate) fn sanitize_label_part(raw: &str) -> String {
 }
 
 /// Computes a deterministic window label scoped by `(layout_id, slot_id)` so two layouts
-/// sharing a slot ID never collide, and standalone order tickets reuse one window (`X1-11`, `X1-14`).
+/// sharing a slot ID never collide, and standalone order tickets reuse one window.
 pub fn resolve_panel_window_label(
     panel_id: &str,
     layout_id: Option<&str>,
@@ -122,7 +122,7 @@ pub fn resolve_panel_window_label(
 }
 
 /// Opens a secondary multi-monitor window for any panel (`WSP-1`), forwarding its encoded symbol
-/// and optionally restoring/tracking layout-scoped detached slot bounds (`X1-11`, `X1-14`).
+/// and optionally restoring/tracking layout-scoped detached slot bounds.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn open_panel_window(
@@ -207,7 +207,7 @@ pub(crate) async fn open_panel_window(
                 }
             }
             tauri::WindowEvent::Destroyed => {
-                // Skip reattach emit on programmatic closes (e.g., layout switches) (`X1-11`).
+                // Skip reattach emit on programmatic closes (e.g., layout switches).
                 if app_handle.state::<ExpectedCloses>().take(&label_clone) {
                     return;
                 }
@@ -222,7 +222,7 @@ pub(crate) async fn open_panel_window(
     Ok(label)
 }
 
-/// Closes a detached panel popout window by `(layout_id, slot_id)` when re-attaching or switching layouts (`X1-11`).
+/// Closes a detached panel popout window by `(layout_id, slot_id)` when re-attaching or switching layouts.
 #[tauri::command]
 pub(crate) async fn close_panel_window(
     app: AppHandle,

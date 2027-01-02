@@ -59,7 +59,7 @@ export function useWorkspaceLayout(args: {
     () => (isPopoutWindow && popoutPanel === "order_ticket" ? computePopoutWindowLabel(popoutPanel) : null),
     [isPopoutWindow, popoutPanel],
   );
-  // Popout ticket windows read addressed draft WITHOUT erasing it until acknowledged (`X1-14`).
+  // Popout ticket windows read addressed draft WITHOUT erasing it until acknowledged.
   const [ticketPrefill, setTicketPrefill] = useState<TicketDraftPrefill | null>(() =>
     myWindowLabel ? readPendingPrefill(myWindowLabel) : null,
   );
@@ -78,7 +78,7 @@ export function useWorkspaceLayout(args: {
       ...base,
       panels: base.panels.map((p) => {
         const ov = panelOverrides[p.id];
-        // `detachedByLayout` is the SOLE source of detached state (`X1-11`).
+        // `detachedByLayout` is the SOLE source of detached state.
         const detached = detachedMap[p.id] ?? null;
         return {
           ...p,
@@ -90,7 +90,7 @@ export function useWorkspaceLayout(args: {
     };
   }, [layouts, prefs.activeLayoutId, prefs.detachedByLayout, panelOverrides]);
 
-  // Shared window reconciliation helper used by startup, selectLayout, and deleteCustomLayout (`C4-2`, `X1-11`).
+  // Shared window reconciliation helper used by startup, selectLayout, and deleteCustomLayout.
   const reconcileDetachedWindows = useCallback(
     (prevLayoutId: string | null, targetLayout: LayoutPreset, detachedByLayout: Record<string, Record<string, WindowBounds>>) => {
       if (client.isPreview) return;
@@ -130,7 +130,7 @@ export function useWorkspaceLayout(args: {
     }
   }, []);
 
-  // Determine whether a ticket is docked in the CURRENT window (`X1-14`).
+  // Determine whether a ticket is docked in the CURRENT window.
   const hasTicketHere = isPopoutWindow
     ? popoutPanel === "order_ticket"
     : activeLayout.panels.some((p) => p.type === "order_ticket" && !p.detached);
@@ -142,13 +142,13 @@ export function useWorkspaceLayout(args: {
         return;
       }
       if (!client.isPreview) {
-        // Always resolve the active layout's detached ticket from EVERY source window (`X1-14`).
+        // Always resolve the active layout's detached ticket from EVERY source window.
         const latest = loadPrefs();
         const layout =
           [...BUILTIN_LAYOUTS, ...latest.customLayouts].find((l) => l.id === latest.activeLayoutId) ??
           BUILTIN_LAYOUTS[0];
         const detachedMap = latest.detachedByLayout[layout.id] || {};
-        // Resolve detached ticket using effective persisted panelType so converted slots are found (`X1-14`).
+        // Resolve detached ticket using effective persisted panelType so converted slots are found.
         const detachedTicket = layout.panels.find((p) => {
           const entry = detachedMap[p.id];
           if (!entry) return false;
@@ -239,7 +239,7 @@ export function useWorkspaceLayout(args: {
     [activeLayout.id],
   );
 
-  // Only persist Halt shortcut AFTER native OS registration succeeds (`C1-9`).
+  // Only persist Halt shortcut AFTER native OS registration succeeds.
   const commitShortcut = useCallback(
     async (action: ShortcutAction, value: string): Promise<{ ok: boolean; error?: string }> => {
       if (action === "halt") {
@@ -277,7 +277,7 @@ export function useWorkspaceLayout(args: {
     const clean = name.trim();
     if (!clean) return;
     const id = `custom-${Date.now()}`;
-    // Strip `detached` from saved panel slots so `detachedByLayout` is the sole authority (`X1-11`).
+    // Strip `detached` from saved panel slots so `detachedByLayout` is the sole authority.
     const saved: LayoutPreset = {
       ...activeLayout,
       id,

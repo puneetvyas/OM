@@ -52,7 +52,7 @@ describe("commandParser (WSP-4)", () => {
     expect(parsePaletteCommand("BUY INFY 10 LIMIT 1e3")?.kind).toBe("error");
     expect(parsePaletteCommand("BUY NFO:NIFTY 65 MARKET CNC")?.kind).toBe("error");
     expect(parsePaletteCommand("BUY NSE:INFY 10 LIMIT -5")?.kind).toBe("error");
-    // Explicit invalid exchange must NOT silently fall back to NSE (`X1-15`).
+    // Explicit invalid exchange must NOT silently fall back to NSE.
     expect(parsePaletteCommand("BUY NSEE:INFY 10 LIMIT 1500")?.kind).toBe("error");
     expect(parsePaletteCommand("BUY :INFY 10 LIMIT 1500")?.kind).toBe("error");
     expect(parsePaletteCommand("BUY NSE:INFY 10 LIMIT 1500 TTL 0")?.kind).toBe("error");

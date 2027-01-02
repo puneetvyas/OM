@@ -19,13 +19,13 @@ export interface PersistedPrefs {
   watchlists: Watchlist[];
   activeWatchlistId: string;
   shortcuts: ShortcutMap;
-  /** Detached panel window bounds & effective type/link per layout ID and slot ID — SOLE source of detached state (`X1-11`, `X1-14`). */
+  /** Detached panel window bounds & effective type/link per layout ID and slot ID — SOLE source of detached state. */
   detachedByLayout: Record<string, Record<string, WindowBounds>>;
 }
 
 /**
  * Applies a native `om://panel-reattach` event only when it targets the currently active layout,
- * so a delayed `Destroyed` event from an inactive layout never erases its saved detached state (`X1-11`).
+ * so a delayed `Destroyed` event from an inactive layout never erases its saved detached state.
  */
 export function applyPanelReattachEvent(
   prefs: PersistedPrefs,
@@ -47,7 +47,7 @@ export function applyPanelReattachEvent(
 
 /**
  * Merges geometry updates from `om://panel-bounds` into an existing detached slot entry
- * so effective `panelType` and `linkGroup` metadata are never overwritten (`X1-14`).
+ * so effective `panelType` and `linkGroup` metadata are never overwritten.
  */
 export function applyPanelBoundsEvent(
   prefs: PersistedPrefs,

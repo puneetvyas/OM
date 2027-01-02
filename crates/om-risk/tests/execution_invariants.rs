@@ -1789,7 +1789,7 @@ fn paper_delta_journal_replays_compacts_and_rejects_tamper() {
     let recovered = new_paper().with_auto_save_path(&save_path).unwrap();
     assert_eq!(recovered.fetch_orders().unwrap().items.len(), 261);
 
-    // Compaction crash simulation (C1-3 / X1-7): restore the pre-compaction journal beside the
+    // Compaction crash simulation: restore the pre-compaction journal beside the
     // newly compacted base snapshot -> previous_generation_id match MUST discard it cleanly
     // without duplicating orders/trades or rolling back state!
     drop(recovered);
@@ -1798,7 +1798,7 @@ fn paper_delta_journal_replays_compacts_and_rejects_tamper() {
     assert_eq!(after_crash_replay.fetch_orders().unwrap().items.len(), 261);
     drop(after_crash_replay);
 
-    // Orphan journal without base snapshot (X1-8) MUST be refused and leave journal untouched!
+    // Orphan journal without base snapshot MUST be refused and leave journal untouched!
     let orphan_dir = temp_dir();
     let orphan_base = orphan_dir.join("paper.json");
     let orphan_journal = orphan_dir.join("paper.json.journal.ndjson");
@@ -1998,7 +1998,7 @@ fn paper_stale_journal_survives_two_consecutive_crashes_and_export_does_not_hold
 
     // Simulate Crash #1 between base B rename and journal A unlink by putting journal A back.
     std::fs::write(&journal_path, &stale_journal_bytes).unwrap();
-    // Restart #2 durably removes journal A BEFORE publishing base C (`X2-5`).
+    // Restart #2 durably removes journal A BEFORE publishing base C.
     let restarted2 = new_paper().with_auto_save_path(&base_path).unwrap();
     assert!(
         !journal_path.exists(),

@@ -377,7 +377,7 @@ async fn accepted_position_differences_persist_prune_on_resolve_and_expire_next_
             "re-introduced diff after pruning must halt even across restart"
         );
         // Re-run reconciliation after clearing cold-boot halt so `position_mismatches` records +5,
-        // then accept +5 again on Day 1 and test continuous-run IST rollover to Day 2 WITHOUT restart (`X1-3`)!
+        // then accept +5 again on Day 1 and test continuous-run IST rollover to Day 2 WITHOUT restart!
         assert!(
             rig.send(IpcCommand::RiskResume {
                 account_id: ACCOUNT.into(),
@@ -620,7 +620,7 @@ async fn encrypted_backup_runs_off_actor_enforces_no_clobber_and_home_lock() {
     );
 
     let backup_path = out_dir.join("daily.ombackup");
-    // Fire concurrent order placement while off-actor backup runs (`C2-2`, `X1-13`, `X2-3`):
+    // Fire concurrent order placement while off-actor backup runs:
     // anchor is read before VACUUM INTO and Paper snapshot after, so backup verifies cleanly!
     let (created, placed) = tokio::join!(
         rig.send(IpcCommand::BackupCreate {
@@ -762,7 +762,7 @@ async fn oauth_login_is_non_blocking_updates_status_supervises_feed_and_surfaces
         })
     }));
 
-    // Wire login audit hook (just like production `main.rs`, `C2-4`, `X2-6`).
+    // Wire login audit hook (just like production `main.rs`).
     let audit_actor: Arc<std::sync::OnceLock<om_core::AccountActorHandle>> =
         Arc::new(std::sync::OnceLock::new());
     let audit_actor_hook = Arc::clone(&audit_actor);
@@ -909,7 +909,7 @@ async fn oauth_login_is_non_blocking_updates_status_supervises_feed_and_surfaces
                 },
             )
             .await;
-        // Paper mode keeps `session` = Paper adapter (`C2-8`), and surfaces Kite OAuth in `kite_session`!
+        // Paper mode keeps `session` = Paper adapter, and surfaces Kite OAuth in `kite_session`!
         if st
             .data
             .as_ref()
@@ -963,7 +963,7 @@ async fn oauth_login_is_non_blocking_updates_status_supervises_feed_and_surfaces
         "live feed driver must stop on logout"
     );
 
-    // 4b) Logout invalidates an in-flight OAuth login BEFORE callback (`X2-2`): a late callback
+    // 4b) Logout invalidates an in-flight OAuth login BEFORE callback: a late callback
     //     cannot persist a token or restart the live feed!
     let login2 = acct
         .execute(
@@ -1073,7 +1073,7 @@ async fn resolve_eod_refuses_broker_listed_or_unsupported_order_and_recovery_enf
     let yesterday = now - Duration::days(2);
 
     // 1) Seed a prior-day Day order whose broker ID is absent at startup (so flagged unverified),
-    //    then inject an unsupported broker order row -> resolve-eod MUST refuse (`C3-3`, `X2-1`)!
+    // then inject an unsupported broker order row -> resolve-eod MUST refuse!
     {
         let mut led = ledger();
         let flagged_prior = save_open_order(
@@ -1121,7 +1121,7 @@ async fn resolve_eod_refuses_broker_listed_or_unsupported_order_and_recovery_enf
         );
     }
 
-    // 2) Real approved, unexpired RiskCheck entry (`X3-3`):
+    // 2) Real approved, unexpired RiskCheck entry:
     //    First create a genuinely approved queued entry via a saturated 1/s rate limiter and save
     //    it to disk. Prove an UNLOCKED restart dispatches it to the broker, while a LOCKED restart
     //    withdraws it (`Blocked`, zero broker dispatch)!
@@ -1140,7 +1140,7 @@ async fn resolve_eod_refuses_broker_listed_or_unsupported_order_and_recovery_enf
             if l.get_account(ACCOUNT).unwrap().is_none() {
                 l.upsert_account(&AccountRecord {
                     account_id: ACCOUNT.into(),
-                    label: "X3-3".into(),
+                    label: "queued-risk-check".into(),
                     color_hex: "#2563EB".into(),
                     mode_default: PAPER,
                     bod_capital: Money::from_str_exact("1000000.00").unwrap(),
@@ -1338,7 +1338,7 @@ async fn resolve_eod_refuses_broker_listed_or_unsupported_order_and_recovery_enf
     }
 
     // 3) Fail-closed startup lock when persisted unlocked row's `updated_utc` is older than
-    //    `idle_lock_timeout_secs` (simulating a failed first idle-lock write before restart, `X1-5`).
+    // `idle_lock_timeout_secs` (simulating a failed first idle-lock write before restart).
     {
         let mut stale_led = Ledger::open(
             &db_path,
@@ -1349,7 +1349,7 @@ async fn resolve_eod_refuses_broker_listed_or_unsupported_order_and_recovery_enf
         stale_led
             .upsert_account(&AccountRecord {
                 account_id: ACCOUNT.into(),
-                label: "X1-5".into(),
+                label: "stale-idle-unlock".into(),
                 color_hex: "#2563EB".into(),
                 mode_default: PAPER,
                 bod_capital: Money::from_str_exact("1000000.00").unwrap(),
@@ -1382,7 +1382,7 @@ async fn resolve_eod_refuses_broker_listed_or_unsupported_order_and_recovery_enf
         );
     }
 
-    // 4) Unclean exit without clean-shutdown sentinel (`X1-3`): a raw DB row in
+    // 4) Unclean exit without clean-shutdown sentinel: a raw DB row in
     //    `accepted_position_diffs` lacking `__SESSION_CLEAN__` (as after a crash or failed prune)
     //    MUST NOT suppress a mismatch halt on restart!
     {
@@ -1396,7 +1396,7 @@ async fn resolve_eod_refuses_broker_listed_or_unsupported_order_and_recovery_enf
         .unwrap();
         led.upsert_account(&AccountRecord {
             account_id: ACCOUNT.into(),
-            label: "X1-3".into(),
+            label: "unclean-exit".into(),
             color_hex: "#2563EB".into(),
             mode_default: PAPER,
             bod_capital: Money::from_str_exact("1000000.00").unwrap(),
@@ -1435,7 +1435,7 @@ async fn resolve_eod_refuses_broker_listed_or_unsupported_order_and_recovery_enf
         );
     }
 
-    // 4b) If clearing the clean-shutdown sentinel fails at startup (`X1-3`, `C4-3`, `X5-1`, `C5-1`),
+    // 4b) If clearing the clean-shutdown sentinel fails at startup
     //     startup MUST fail closed with the sentinel-clear error rather than continuing with stale
     //     accepted differences, and removing the trigger allows the exact same ledger to start!
     {
@@ -1533,7 +1533,7 @@ async fn resolve_eod_refuses_broker_listed_or_unsupported_order_and_recovery_enf
         guard_ok.shutdown();
     }
 
-    // 5) Logout DURING a paused OAuth token exchange (`X2-2`, `C3-2`) MUST prevent the exchanged
+    // 5) Logout DURING a paused OAuth token exchange MUST prevent the exchanged
     //    token from ever being written to Keychain or starting the live feed!
     {
         let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();

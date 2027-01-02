@@ -141,7 +141,7 @@ fn get_runtime_env() -> RuntimeEnvInfo {
     resolve_runtime_env(location::environment)
 }
 
-/// Registers (or atomically replaces) the OS-wide global Halt shortcut (`STP-3`, `C1-9`, `X1-6`).
+/// Registers (or atomically replaces) the OS-wide global Halt shortcut (`STP-3`).
 /// Registers the new shortcut BEFORE removing the old one so a failed rebind never disarms Halt.
 #[tauri::command]
 fn register_halt_shortcut(

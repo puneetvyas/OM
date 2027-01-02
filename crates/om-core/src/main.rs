@@ -49,8 +49,7 @@ async fn run() -> Result<(), String> {
         .map_err(|e| format!("cannot make '{home}' private: {e}"))?;
     // Held until the process ends. Two daemons on one ledger would both think they own it.
     let _home_lock = ExclusiveFileLock::acquire_om_home(&settings.home)?;
-    // Refuse to start or create an empty ledger if an earlier `--restore` cutover was interrupted
-    // (`C2-1`, `X1-11`).
+    // Refuse to start or create an empty ledger if an earlier `--restore` cutover was interrupted.
     check_incomplete_restore_cutover(&settings.home)
         .map_err(|e| format!("refusing startup: {e}"))?;
 
@@ -362,7 +361,7 @@ fn maybe_run_cli_utility(settings: &Settings) -> Result<Option<i32>, String> {
         )
     })?;
     // Acquire the OM home lock before touching live ledger files so restore is refused while
-    // `om-core` is running against the same directory (`C1-2`, `X1-10`).
+    // `om-core` is running against the same directory.
     let _home_lock = ExclusiveFileLock::acquire_om_home(&target_dir)?;
     let key = if settings.demo {
         demo::audit_key()

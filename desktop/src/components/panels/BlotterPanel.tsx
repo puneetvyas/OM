@@ -26,7 +26,7 @@ const INITIAL_TAB_STATUS: Record<Tab, TabStatus> = {
 
 /**
  * Tabbed Orders, Positions (`POS-1`), Holdings (`POS-5`), and Funds (`POS-6`) blotter.
- * Tracks load state PER TAB and ignores superseded responses across tab/account switches (`X1-9`).
+ * Tracks load state PER TAB and ignores superseded responses across tab/account switches.
  */
 export function BlotterPanel() {
   const ws = useWorkspace();
@@ -116,7 +116,7 @@ export function BlotterPanel() {
   };
 
   useEffect(() => {
-    // Clear cached rows and per-tab status whenever account or mode changes (`X1-9`).
+    // Clear cached rows and per-tab status whenever account or mode changes.
     loadSeqRef.current += 1;
     inFlightRef.current = false;
     setOrders([]);
@@ -129,7 +129,7 @@ export function BlotterPanel() {
   }, [ws.env.account_id, ws.mode]);
 
   useEffect(() => {
-    // Single refresh in flight per scope; schedule next AFTER settlement (`C3-2`, `X3-1`).
+    // Single refresh in flight per scope; schedule next AFTER settlement.
     let active = true;
     let timer: number | undefined;
     inFlightRef.current = false;

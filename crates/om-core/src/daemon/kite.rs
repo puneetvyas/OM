@@ -1,4 +1,4 @@
-//! Supervising the live Kite price feed across login and logout (`C1-8`, `X1-17`).
+//! Supervising the live Kite price feed across login and logout.
 
 use om_core::{supervise_feed, KiteWsDriver, LiveFeedAuth, MarketHub, KITE_WS_URL};
 use std::sync::Arc;

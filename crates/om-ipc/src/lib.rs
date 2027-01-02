@@ -258,7 +258,7 @@ pub enum IpcCommand {
         confirm: bool,
     },
     /// Audited operator resolution of a prior-day order absent from today's broker order book,
-    /// using the verified final fill quantity (`C1-6`, `X1-1`).
+    /// using the verified final fill quantity.
     OrderResolvePriorDay {
         account_id: String,
         mode: TradingMode,

@@ -229,7 +229,7 @@ impl Ledger {
     }
 
     /// Marks every non-terminal Flatten session as `Abandoned` during disaster-recovery restore
-    /// so an interrupted pre-backup Flatten can never auto-resume and close new positions (`C2-7`).
+    /// so an interrupted pre-backup Flatten can never auto-resume and close new positions.
     pub fn abandon_active_flatten_sessions_for_disaster_recovery(
         &mut self,
         now_utc: DateTime<Utc>,
@@ -520,7 +520,7 @@ impl Ledger {
     }
 
     /// Persists durable trading lock state (`SEC-2`, Migration 005) atomically with an audit row
-    /// containing the operator note (single transaction, `X2-4`).
+    /// containing the operator note (single transaction).
     #[allow(clippy::too_many_arguments)]
     pub fn save_trading_lock_state(
         &mut self,

@@ -49,11 +49,11 @@ use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 /// Optional provider that captures a consistent Paper Engine snapshot `(filename, bytes)` for
-/// bundling into an encrypted backup (`SEC-3`, `C1-16`, `X1-13`).
+/// bundling into an encrypted backup (`SEC-3`).
 pub type PaperSnapshotProvider =
     Arc<dyn Fn(chrono::DateTime<Utc>) -> Result<(String, Vec<u8>), String> + Send + Sync>;
 
-/// Off-actor backup worker configuration (`SEC-3`, `C1-10`, `X1-18`) so SQLite snapshotting,
+/// Off-actor backup worker configuration (`SEC-3`) so SQLite snapshotting
 /// encryption, verification, and file I/O never block Halt/Cancel on the account thread.
 #[derive(Clone)]
 pub struct BackupServiceConfig {
@@ -157,7 +157,7 @@ impl AccountActorHandle {
     }
 
     /// Posts a private `SESSION_LOGGED_IN` audit event to the account thread after a background
-    /// OAuth exchange completes (`C2-4`, `X2-6`). Unreachable from public IPC.
+    /// OAuth exchange completes. Unreachable from public IPC.
     pub fn record_session_logged_in(&self, user_id: Option<String>, session_state: String) {
         let _ = self
             .mailbox
@@ -379,7 +379,7 @@ impl AccountActorHandle {
                 anchor_path: svc.anchor_path,
                 protected_dir: svc.protected_dir,
             };
-            // Capture anchor -> VACUUM INTO -> Paper snapshot in strictly consistent order (`C2-2`, `X1-13`).
+            // Capture anchor -> VACUUM INTO -> Paper snapshot in strictly consistent order.
             let provider_closure = svc.paper_snapshot_provider.as_ref().map(|p| {
                 let p = Arc::clone(p);
                 move |ts: chrono::DateTime<Utc>| p(ts).map_err(om_storage::StorageError::Domain)
@@ -400,7 +400,7 @@ impl AccountActorHandle {
         .await;
         match res {
             Ok(Ok(mut summary)) => {
-                // Record the audit row via private internal mailbox event (never public IPC, `C2-5`).
+                // Record the audit row via private internal mailbox event (never public IPC).
                 let (tx, rx) = oneshot::channel();
                 match self
                     .mailbox

@@ -5,7 +5,7 @@ import type { ThemeMode } from "../types/workspace";
 /**
  * Persistent top bar rendered on EVERY window (main and popout):
  * Paper/Live banner (`ACC-6`), account & session (`ACC-2`), FeedHealth 3-state indicator (`NFR-7`),
- * config_error & globalHaltWarning banners (`C1-9`, `C1-15`), layout & theme switchers,
+ * config_error & globalHaltWarning banners, layout & theme switchers
  * command palette, Lock/Unlock, Flatten, and immediate one-click HALT (`STP-1`, `STP-3`).
  */
 export function TopBar({ popoutLabel }: { popoutLabel?: string }) {

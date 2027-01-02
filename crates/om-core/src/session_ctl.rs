@@ -107,7 +107,7 @@ pub struct KiteOAuthSessionController {
     last_login_error: Arc<Mutex<Option<String>>>,
     /// Monotonic epoch incremented on every `start_login` and `logout`, serializing credential
     /// commit + live-feed notification against logout so an in-flight callback can NEVER commit a
-    /// token or restart the feed after logout (`X2-2`).
+    /// token or restart the feed after logout.
     auth_epoch: Arc<Mutex<u64>>,
 }
 
@@ -245,7 +245,7 @@ impl SessionController for KiteOAuthSessionController {
                         mgr = mgr.with_api_base_url(base);
                     }
                     let now = Utc::now();
-                    // Network exchange runs off-lock with ZERO Keychain writes (`X2-2`, `C3-2`).
+                    // Network exchange runs off-lock with ZERO Keychain writes.
                     let exchanged =
                         mgr.fetch_exchanged_session(transport.as_ref(), &request_token, now)?;
                     // Validate epoch under lock BEFORE committing credentials to Keychain or
@@ -341,7 +341,7 @@ impl SessionController for KiteOAuthSessionController {
     }
 }
 
-/// Supervises a live market-data feed task across login/logout credential transitions (`C1-8`, `X1-17`).
+/// Supervises a live market-data feed task across login/logout credential transitions.
 ///
 /// Whenever `auth_rx` holds `Some(auth)`, spawns the feed driver via `spawn_driver`. When a new
 /// credential arrives (re-login) or `None` is published (logout), cancels the prior driver via its

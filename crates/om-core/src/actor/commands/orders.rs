@@ -400,7 +400,7 @@ impl AccountRuntime<'_> {
         }
     }
 
-    // --- Explicit operator resolution for unverified prior-day Day orders (`C1-6`, `X1-1`) ---
+    // --- Explicit operator resolution for unverified prior-day Day orders ---
 
     pub(super) fn resolve_prior_day_order(
         &mut self,
@@ -503,7 +503,7 @@ impl AccountRuntime<'_> {
 
         // Revalidate live broker absence right before committing so a working order listed by the
         // broker — or obscured by unparseable/unsupported broker rows — can NEVER be closed
-        // locally and removed from exposure (`C2-6`, `C3-3`, `X2-1`).
+        // locally and removed from exposure.
         let broker_orders = self
             .adapter
             .fetch_orders()

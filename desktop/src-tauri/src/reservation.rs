@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
-/// Durable reservation record persisted before confirmed order dispatch and retained across restarts (`C1-3`).
+/// Durable reservation record persisted before confirmed order dispatch and retained across restarts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OrderLatchRecord {
     pub request_id: String,
@@ -29,7 +29,7 @@ pub enum ManualClearOutcome {
     OwnedByOther { request_id: String },
 }
 
-/// Structured error distinguishing reservation conflicts from unreadable/corrupt storage (`C1-3`, `C6-1`).
+/// Structured error distinguishing reservation conflicts from unreadable/corrupt storage.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LatchStoreError {
     Conflict(String),
@@ -46,7 +46,7 @@ impl LatchStoreError {
 
 /// Cross-process atomic native reservation authority preventing concurrent dispatches across
 /// windows AND separate desktop processes, preserving ambiguous (exit-7 / interrupted) outcomes
-/// durably across crashes and restarts (`C1-3`, `C6-2`, `X7-1`).
+/// durably across crashes and restarts.
 /// Uses an OS file lock (`File::lock`), reloads JSON from disk on every operation (no stale cache),
 /// and holds a per-account OS dispatch lease (`<acct>.dispatch.lock`) for the exact lifetime of
 /// every live dispatch so `manual_clear` never relies on wall-clock heuristics.
@@ -311,7 +311,7 @@ impl OrderReservationStore {
     }
 
     /// Manually clears an abandoned or `unknown` reservation ONLY if no live dispatch owns the
-    /// account AND the stored `request_id` matches (`X7-1`). Zero wall-clock heuristics.
+    /// account AND the stored `request_id` matches. Zero wall-clock heuristics.
     /// Ownership is decided before the live-dispatch check: a missing record is `NotFound` and a
     /// different owner is `OwnedByOther`, even if another process currently holds the lease.
     /// A live dispatch is an error only when this `request_id` still owns the record.
@@ -363,7 +363,7 @@ impl OrderReservationStore {
     }
 }
 
-/// Returns the durable native order reservation/latch for `account_id`, if any (`C1-3`).
+/// Returns the durable native order reservation/latch for `account_id`, if any.
 #[tauri::command]
 pub(crate) fn get_order_latch(
     app: AppHandle,
@@ -373,7 +373,7 @@ pub(crate) fn get_order_latch(
 }
 
 /// Manually clears an abandoned/unknown native order reservation only when no live dispatch owns
-/// it AND `request_id` matches (`C1-3`, `X7-1`).
+/// it AND `request_id` matches.
 #[tauri::command]
 pub(crate) fn clear_order_latch(
     app: AppHandle,
@@ -418,7 +418,7 @@ mod tests {
             store_b.try_acquire("ACC-1", rec_b.clone()),
             Err(LatchStoreError::Conflict(_))
         ));
-        // While dispatch lease is live, manual_clear refuses the owning request (`X7-1`)!
+        // While dispatch lease is live, manual_clear refuses the owning request!
         // A different request is OwnedByOther, not a live-dispatch error, even while the lease is held.
         assert!(store_a.manual_clear("ACC-1", "req-A").is_err());
         assert!(store_b.manual_clear("ACC-1", "req-A").is_err());
