@@ -378,7 +378,22 @@ export async function confirmPreviewedOrder(dispatch: ConfirmDispatch): Promise<
   });
   if (!acquired.ok) return blocked(acquired.error, true);
 
-  const resp = await dispatch.place(params);
+  let resp: IpcResponse<Record<string, unknown>>;
+  try {
+    resp = await dispatch.place(params);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    // A thrown placement has no reply. Native may already have accepted the order and
+    // dropped its reservation, so the latch stays unknown until the operator clears it.
+    dispatch.forceUnknown({
+      requestId: reqId,
+      summary,
+      latchedUtc: new Date().toISOString(),
+      status: "unknown",
+    });
+    if (!dispatch.isMounted()) return { state: "unmounted" };
+    return blocked(`UNKNOWN ORDER STATE: ${detail} — DO NOT resend. Check Orders.`, true, true);
+  }
   if (!resp.ok) {
     const isUnknown = resp.exit_code === EXIT_CODES.UNKNOWN_ORDER;
     if (isUnknown) {

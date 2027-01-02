@@ -1824,21 +1824,40 @@ describe("trading safety & emergency controls (STP-1..6, CLI-6, EXIT-7, POS-1)",
   });
 
   it("releases the ticket when confirm throws", async () => {
+    const requestIds: string[] = [];
     const client = makeStubClient({
       getOrderLatch: async () => null,
       clearOrderLatch: async () => ({ outcome: "not_found" }),
       onOrderPlace: (cmd) => {
         if (cmd.op === "order_place" && !cmd.confirm) return previewResponse();
+        if (cmd.op !== "order_place") throw new Error(`unexpected ${cmd.op}`);
+        requestIds.push(cmd.request_id || "");
         throw new Error("confirm transport failed");
       },
     });
-    render(<App clientOverride={client} />);
+    const view = render(<App clientOverride={client} />);
     await previewThenConfirm();
     await waitFor(() => expect(screen.getByText(/CONFIRM IN FLIGHT/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.queryByText(/CONFIRM IN FLIGHT/i)).not.toBeInTheDocument());
     expect(
       screen.getByText("UNKNOWN ORDER STATE: confirm transport failed — DO NOT resend. Check Orders."),
     ).toBeInTheDocument();
+    const latched = JSON.parse(localStorage.getItem(LATCH_KEY) || "{}");
+    expect(latched.status).toBe("unknown");
+    expect(latched.requestId).toBe(requestIds[0]);
+    view.unmount();
+    render(<App clientOverride={client} />);
+    await waitFor(() => expect(screen.getByText(/TICKET LATCHED — UNKNOWN OUTCOME/i)).toBeInTheDocument());
+    expect(JSON.parse(localStorage.getItem(LATCH_KEY) || "{}").requestId).toBe(requestIds[0]);
+    expect(screen.getByRole("button", { name: /Confirm BUY/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /Confirm BUY/i }));
+    expect(requestIds).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: /Clear Latch/i }));
+    await waitFor(() => expect(localStorage.getItem(LATCH_KEY)).toBeNull());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Preview \(Dry-Run\)/i })).not.toBeDisabled());
+    await previewThenConfirm();
+    await waitFor(() => expect(requestIds).toHaveLength(2));
+    expect(requestIds[1]).not.toBe(requestIds[0]);
   });
 
   function hangingNativeRead() {
