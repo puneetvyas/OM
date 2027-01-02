@@ -9,6 +9,7 @@
 //! - Maps every error deterministically to the `CLI-5` exit code table (`0, 2, 3, 4, 5, 6, 7`).
 
 pub mod location;
+pub mod replies;
 
 use chrono::{DateTime, Utc};
 use om_domain::{
