@@ -267,3 +267,32 @@ Recovered from `.om/dev-loop/rounds`. Each row is the finding as it was filed. A
 | **M2-6** | `docs/CODE-MAP.md:47`, `docs/IMPLEMENTATION-STATUS.md` | The code map still sends readers to `lib.rs` for owner locks and does not list `reservation.rs`, `windows.rs`, `popout.rs` or `orderDispatch.ts`. The status page says Phase 1E-1 is approved and awaiting sign-off, but pull request 17 is merged and this review is open. | Update both in the fix commit. | Closed. `CODE-MAP.md` lists `windows.rs`, `reservation.rs`, `popout.rs`, and `orderDispatch.ts`. `IMPLEMENTATION-STATUS.md` records pull request 17 as merged and this review as open. Commit `df0f1b5`. |
 
 The next review covers only the fixes for `M2-1` and `M2-2`, and any of the other items that are changed with them.
+
+## 7. Maintainability re-review, round 3 (Claude, senior reviewer)
+
+- **Date:** 2027-01-02
+- **Scope:** commits `20192a5..30a4a0c`, the head of [pull request 18](https://github.com/puneetvyas/OM/pull/18).
+- **Verdict:** approved by Claude. There are no blocking findings. The merge still needs Codex's approval and the operator's explicit sign-off.
+
+### Checks run on `30a4a0c`
+
+- Root workspace: `cargo fmt`, `cargo clippy -D warnings`, `cargo doc -D warnings`, the blueprint, traceability and link checks pass. `cargo test`: 234 passed, 9 ignored tests not run.
+- Desktop: `tsc --noEmit`, `cargo fmt` and `cargo clippy -D warnings` pass. `vitest`: 67 passed. `cargo test`: 11 passed.
+
+### Earlier findings
+
+| ID | Result | Evidence |
+| --- | --- | --- |
+| **M2-1** | Closed | `runConfirm` releases the ticket in `finally`, and shows the outcome before the native read. The three new tests fail on `20192a5` and pass on `30a4a0c`. |
+| **M2-2** | Closed | The deleted rules are beside the code they explain, without finding numbers. |
+| **M2-6** | Closed for the code map. See `M3-2` for the status page | `CODE-MAP.md` lists the new modules. |
+| **M1-1**, **M1-3** | Closed | `M2-1` and `M2-2` were what remained of them. |
+
+`M2-3` to `M2-5` and `M1-5` to `M1-11` stay open and do not block.
+
+### Not blocking
+
+| ID | Where | Finding | Suggested fix | Status |
+| --- | --- | --- | --- | --- |
+| **M3-1** | `desktop/src/components/panels/OrderTicketPanel.tsx` (`runConfirm`) | The new `catch` block discards the error. If a step throws, the ticket is released but shows no message and logs nothing. The local reservation still blocks a second order, and the current native client does not throw here, so this is not a duplicate-order risk. | Show an error that says the order state is unknown, must not be resent, and should be checked in Orders. Assert that text in the existing "releases the ticket when confirm throws" test. | Open |
+| **M3-2** | `docs/IMPLEMENTATION-STATUS.md` | The page says the operator signed off Phase 1E-1 on 2027-01-02. This review found no record of that sign-off; a merged pull request is not one. | The operator confirms it, and the confirmation is recorded in this file. Otherwise restore "awaiting sign-off". | Open |
