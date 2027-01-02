@@ -1,8 +1,9 @@
 [
   {
+    "id": "2027-01-02-1",
     "date": "2027-01-02",
     "text": "Today's lesson from coding with AI agents: test the second turn.\n\nMy agent ran in a sandbox with no network. I resumed its session, and it was online again.\n\n31 tests with fake agents passed. One live test found it.\n\nNow every turn sets its own sandbox.",
-    "image_url": "https://raw.githubusercontent.com/puneetvyas/OM/tweets/2027-01-02.png",
+    "image_url": "https://raw.githubusercontent.com/puneetvyas/OM/tweets/2027-01-02-1.png",
     "image_alt": "Diagram. In turn 1, a new session, the AI agent's sandbox blocks the internet. In turn 2, a resumed session, a command runs outside the sandbox and reaches the internet. Below, two lines of code set the sandbox mode and approval policy on every turn."
   }
 ]
