@@ -2,6 +2,19 @@
 
 Milestones are Git tags. Crate versions stay at `0.1.0` until Release 1. Each phase has a [review record](docs/history/README.md).
 
+## Phase 1E-1 · 2 January 2027
+
+Awaiting operator sign-off. Not tagged. Paper trading only.
+
+### Added
+- Desktop terminal (`desktop/`): Tauri v2 shell with no broker credentials, layouts, themes, link groups, command palette, shortcuts, watchlists, 5-level depth, preview-first Paper order ticket, blotter, health, and a global Halt shortcut
+- Backwards-compatible IPC: optional instrument-search expiry and strike, `QuotesBatch`, and candle `include_incomplete` (default `false`, so `tt` is unchanged)
+- Per-account order latch: optimistic local reservation, native file reservation, and an OS lock per window so a crash or a second window cannot drop or double-send an in-flight order
+
+### Changed
+- The desktop crate is excluded from the root Cargo workspace (`ADR-23`, `ADR-28`)
+- Confirm refuses the send if the ticket unmounts, the draft changes, or the linked symbol changes after the click. A typed or palette symbol that already differs from the link group still sends
+
 ## v0.6 (Phase 1F) · 1 January 2027
 
 Phase 1F: CLI-first operational hardening, `SEC-2` OS device-authenticated trading lock, `SEC-3` encrypted backup & disaster-recovery restore, live non-blocking OAuth login/logout with feed supervision, Paper Engine O(1) delta journal, exact-decimal Kite margin estimation, `tt` CLI polish, `ACT-1..5` & `ACT-7..12` failure drills (`ACT-6` deferred to R2 with `ORD-9`/`ORD-10`), 10-day clock-advancing soak, and full-session `NFR-3` 3,000-instrument RSS endurance verification.

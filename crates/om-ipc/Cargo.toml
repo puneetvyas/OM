@@ -12,6 +12,7 @@ description = "Local request and reply messages shared by om-core and its client
 chrono.workspace = true
 om-domain = { path = "../om-domain" }
 om-market-history = { path = "../om-market-history" }
+rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true

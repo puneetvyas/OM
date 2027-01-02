@@ -217,6 +217,7 @@ impl AccountRuntime<'_> {
             IpcCommand::Ping
             | IpcCommand::InstrumentsSearch { .. }
             | IpcCommand::QuoteGet { .. }
+            | IpcCommand::QuotesBatch { .. }
             | IpcCommand::HistoryTicks { .. }
             | IpcCommand::HistoryCandles { .. }
             | IpcCommand::HistoryHealth => Err(CommandError::new(

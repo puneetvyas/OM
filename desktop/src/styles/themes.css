@@ -1,0 +1,65 @@
+/* OM Desktop Terminal Theme Tokens (WSP-6: dark, light, high-contrast) */
+
+:root,
+[data-theme="dark"] {
+  --bg: #0b1018;
+  --surface: #121a26;
+  --surface-2: #182334;
+  --border: #26344a;
+  --text: #e6edf7;
+  --muted: #8fa1bc;
+  --accent: #3b82f6;
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --pos: #22c55e;
+  --neg: #ef4444;
+  --warn: #f59e0b;
+  --paper-bg: #1e3a8a;
+  --paper-fg: #eff6ff;
+  --live-bg: #991b1b;
+  --live-fg: #fef2f2;
+  --halt-bg: #dc2626;
+  --halt-fg: #ffffff;
+  --focus: #60a5fa;
+}
+
+[data-theme="light"] {
+  --bg: #f1f5f9;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --border: #cbd5e1;
+  --text: #0f172a;
+  --muted: #475569;
+  --accent: #2563eb;
+  --accent-soft: rgba(37, 99, 235, 0.12);
+  --pos: #15803d;
+  --neg: #b91c1c;
+  --warn: #b45309;
+  --paper-bg: #1d4ed8;
+  --paper-fg: #ffffff;
+  --live-bg: #b91c1c;
+  --live-fg: #ffffff;
+  --halt-bg: #dc2626;
+  --halt-fg: #ffffff;
+  --focus: #2563eb;
+}
+
+[data-theme="high-contrast"] {
+  --bg: #000000;
+  --surface: #0a0a0a;
+  --surface-2: #141414;
+  --border: #ffffff;
+  --text: #ffffff;
+  --muted: #d4d4d4;
+  --accent: #00e5ff;
+  --accent-soft: rgba(0, 229, 255, 0.2);
+  --pos: #00ff66;
+  --neg: #ff4d4d;
+  --warn: #ffea00;
+  --paper-bg: #0033cc;
+  --paper-fg: #ffffff;
+  --live-bg: #cc0000;
+  --live-fg: #ffffff;
+  --halt-bg: #ff0000;
+  --halt-fg: #ffffff;
+  --focus: #ffea00;
+}
