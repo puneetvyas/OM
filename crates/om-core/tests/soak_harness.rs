@@ -50,7 +50,7 @@ fn open_multi_day_calendar(start_utc: chrono::DateTime<Utc>, days: usize) -> Mar
 /// Simulates 10 distinct IST trading days of paper trading with an injectable advancing wall clock
 /// across daemon restarts, overnight resting Day order expirations, multi-day CNC positions,
 /// intraday round-trips, limit order cancellations, Paper Engine delta-journal compaction, and
-/// daily reconciliations (`C1-14`, `X1-22`).
+/// daily reconciliations.
 ///
 /// Verifies the R1 exit criterion: 0 unexplained account differences and 0 audit-chain errors.
 #[tokio::test]
@@ -464,7 +464,7 @@ async fn ten_day_paper_soak_has_zero_unexplained_differences_and_intact_audit_ch
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Bounded-memory `MarketHistoryStore` simulating an on-disk store (`C2-3`, `X1-23`): counts
+/// Bounded-memory `MarketHistoryStore` simulating an on-disk store: counts
 /// every persisted tick per token in O(instruments) memory instead of accumulating unbounded RAM.
 struct BoundedCountingStore {
     counts: Mutex<std::collections::HashMap<u64, usize>>,
@@ -544,7 +544,7 @@ impl MarketHistoryStore for BoundedCountingStore {
 
 /// Sustained time-paced `NFR-3` benchmark test: 3,000 subscribed instruments receiving 20 waves of
 /// ticks (60,000 total updates) at an independent cadence with **ZERO producer-side flushes**
-/// during ingestion (`C2-3`, `X1-23`), verifying:
+/// during ingestion, verifying:
 /// - Zero dropped ticks and zero write errors across a 4,096-slot bounded off-path queue
 /// - 100% latest-tick accuracy across all 3,000 instruments
 /// - Strictly bounded retained state (`3,000` instruments, zero unbounded growth between early and
@@ -694,7 +694,7 @@ fn sample_process_rss_kib() -> u64 {
         .expect("ps RSS output must be numeric KiB")
 }
 
-/// On-request full-session `NFR-3` endurance & steady-state memory bound test (`C4-2`, `X1-23`).
+/// On-request full-session `NFR-3` endurance & steady-state memory bound test.
 ///
 /// Run with:
 /// `cargo test --release -p om-core --test soak_harness -- --ignored nfr3_full_session --nocapture`

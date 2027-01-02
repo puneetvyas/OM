@@ -143,7 +143,7 @@ describe("workspace UI (WSP-1..6, ACC-6)", () => {
       expect.objectContaining({ layoutId: savedId, slotId: "p-depth", width: 760, height: 580 }),
     );
 
-    // Save a second custom layout sharing `p-depth` with a different link group & verify layout-scoped reconciliation (`X1-11`, `C4-2`)
+    // Save a second custom layout sharing `p-depth` with a different link group & verify layout-scoped reconciliation
     const custom1Id = savedId;
     fireEvent.click(screen.getByRole("button", { name: "Save Layout" }));
     fireEvent.change(screen.getByLabelText("New layout name"), { target: { value: "DualMonitor2" } });
@@ -242,7 +242,7 @@ describe("workspace UI (WSP-1..6, ACC-6)", () => {
     expect(savedPrefill.price).toBe("3910.00");
     view4.unmount();
 
-    // Mounting the addressed detached ticket consumes & acknowledges the draft (`X1-14`)
+    // Mounting the addressed detached ticket consumes & acknowledges the draft
     window.history.pushState({}, "", "/?popout=order_ticket&layout=intraday&slot=p-ticket&link=A&ex=NSE&sym=TCS");
     render(<App clientOverride={client} />);
     await waitFor(() => expect(screen.getByRole("button", { name: /Confirm SELL/i })).toBeInTheDocument());
@@ -254,7 +254,7 @@ describe("workspace UI (WSP-1..6, ACC-6)", () => {
     );
   });
 
-  it("ignores delayed Destroyed/reattach event for an inactive layout after switching away (X1-11)", () => {
+  it("ignores delayed Destroyed/reattach event for an inactive layout after switching away", () => {
     const prefs: PersistedPrefs = {
       theme: "dark",
       activeLayoutId: "options",
@@ -282,7 +282,7 @@ describe("workspace UI (WSP-1..6, ACC-6)", () => {
     expect(updated?.detachedByLayout.intraday["p-depth"]).toBeUndefined();
   });
 
-  it("routes palette SELL prefill to a converted-and-detached ticket slot from another window (X1-14)", async () => {
+  it("routes palette SELL prefill to a converted-and-detached ticket slot from another window", async () => {
     const openSpy = vi.fn(async () => "panel-l-intraday-s-p-depth");
     const client = makeNativeStubClient(openSpy);
 
@@ -292,7 +292,7 @@ describe("workspace UI (WSP-1..6, ACC-6)", () => {
     // Now p-depth is an Order Ticket; pop it out
     const popBtns = screen.getAllByRole("button", { name: "Pop out Order Ticket" });
     fireEvent.click(popBtns[0]);
-    // Simulate a native window move/resize event — `panelType` and `linkGroup` MUST survive (`X1-14`)!
+    // Simulate a native window move/resize event — `panelType` and `linkGroup` MUST survive!
     const rawPrefs = JSON.parse(localStorage.getItem("om-desktop-state-v1") || "{}") as PersistedPrefs;
     const afterBounds = applyPanelBoundsEvent(rawPrefs, {
       layoutId: "intraday",

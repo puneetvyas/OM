@@ -435,7 +435,7 @@ impl Cycle<'_, '_> {
     /// Everything is therefore read once more before deciding.
     fn check_positions(&mut self, reading: &mut BrokerReading) -> Result<(), ReconcileError> {
         // Expire accepted intraday differences across IST date rollover even without a daemon
-        // restart (`X1-3`).
+        // restart.
         let today_ist = self
             .ctx
             .now_utc

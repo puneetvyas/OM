@@ -11,7 +11,7 @@ import { PANEL_TITLES, type LinkGroup, type PanelType } from "./types/workspace"
 function TerminalShell({ isPopout, popoutPanel, popoutLink }: { isPopout: boolean; popoutPanel: PanelType | null; popoutLink: LinkGroup }) {
   const ws = useWorkspace();
 
-  // Wire ALL 7 configured shortcut actions (`C1-10`, `X1-14`) — zero silent dead bindings!
+  // Wire ALL 7 configured shortcut actions — zero silent dead bindings!
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       const accel = normalizeAccelerator(eventToAccelerator(event));

@@ -28,7 +28,7 @@ export type ParsedPaletteCommand =
 const EXCHANGES: readonly Exchange[] = ["NSE", "BSE", "NFO", "BFO", "CDS", "MCX"];
 
 /**
- * Defaults to `NSE` ONLY when no exchange prefix is supplied (`X1-15`).
+ * Defaults to `NSE` ONLY when no exchange prefix is supplied.
  * Rejects unknown explicit prefixes such as `NSEE:INFY` or empty symbol parts.
  */
 function parseSymbolToken(raw: string): { exchange: Exchange; tradingsymbol: string } | { error: string } {

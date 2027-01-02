@@ -102,7 +102,7 @@ pub struct KiteSessionManager<'a> {
     secret_store: &'a dyn SecretStore,
 }
 
-/// In-memory result of `POST /session/token` before committing to the OS secure store (`X2-2`, `X4-8`).
+/// In-memory result of `POST /session/token` before committing to the OS secure store.
 ///
 /// Bound strictly to the originating `(account_id, mode)` so a token fetched for one account can
 /// never be committed under another.
@@ -284,7 +284,7 @@ impl<'a> KiteSessionManager<'a> {
 
     /// Exchanges a one-time OAuth `request_token` from Zerodha's redirect callback for a daily
     /// `access_token` (`POST /session/token`) and enforces `user_id` pinning WITHOUT writing to
-    /// Keychain yet (`X2-2`, `C3-2`). Call [`Self::commit_exchanged_session`] once authorized.
+    /// Keychain yet. Call [`Self::commit_exchanged_session`] once authorized.
     pub fn fetch_exchanged_session(
         &self,
         transport: &dyn HttpTransport,
@@ -409,7 +409,7 @@ impl<'a> KiteSessionManager<'a> {
         })
     }
 
-    /// Commits a previously exchanged session to the OS secure store (`X2-2`, `C3-2`, `X4-8`).
+    /// Commits a previously exchanged session to the OS secure store.
     ///
     /// Revalidates originating `(account_id, mode)`, `expected_user_id`, and the current Keychain
     /// `pinned_user_id` right before writing so cross-account commits or concurrent pin changes

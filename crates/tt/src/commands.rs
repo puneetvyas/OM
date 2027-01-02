@@ -307,7 +307,7 @@ pub(crate) fn order_request_id(cmd: &IpcCommand) -> Option<&str> {
 }
 
 /// Resolves a client-supplied path against the caller's working directory so relative paths never
-/// accidentally resolve against `om-core`'s working directory (`C1-9`).
+/// accidentally resolve against `om-core`'s working directory.
 fn resolve_client_path(path: &std::path::Path) -> Result<PathBuf, String> {
     if path.is_absolute() {
         return Ok(path.to_path_buf());

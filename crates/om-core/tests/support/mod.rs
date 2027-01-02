@@ -110,7 +110,7 @@ pub struct FaultyBroker {
     pub positions: Mutex<Option<Vec<PositionEntry>>>,
     /// Recorded `(instant, client_tag, side)` for every `place_order` call reaching the broker.
     pub place_log: Mutex<Vec<(Instant, String, Side)>>,
-    /// Extra unsupported order rows injected into `fetch_orders` for fail-closed tests (`X2-1`).
+    /// Extra unsupported order rows injected into `fetch_orders` for fail-closed tests.
     pub extra_unsupported_orders: Mutex<Vec<om_broker::UnsupportedBrokerRow>>,
 }
 

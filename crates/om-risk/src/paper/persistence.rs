@@ -162,7 +162,7 @@ struct JournalReplayOutcome {
 }
 
 /// Lightweight O(1) descriptor captured under the Paper Engine mutex so backup export can read
-/// and merge the persisted base + journal files completely off-lock without cloning history (`X1-18`).
+/// and merge the persisted base + journal files completely off-lock without cloning history.
 pub(super) struct DiskSaveHandle {
     pub(super) path: PathBuf,
     pub(super) journal_path: PathBuf,
@@ -195,11 +195,11 @@ impl PaperState {
     }
 
     /// Materializes a consistent envelope JSON purely from on-disk base + journal files without
-    /// holding the live Paper Engine mutex (`X1-18`).
+    /// holding the live Paper Engine mutex.
     ///
     /// Verifies that the on-disk base matches `handle.generation_id` and that the delta journal
     /// replays cleanly through at least `handle.expected_journal_seq` so a missing or truncated
-    /// journal can never silently export a stale base (`X4-7`).
+    /// journal can never silently export a stale base.
     pub(super) fn materialize_disk_envelope_off_lock(
         handle: &DiskSaveHandle,
         saved_utc: DateTime<Utc>,
@@ -283,7 +283,7 @@ impl PaperState {
         }
     }
 
-    /// Serializes a previously cloned snapshot outside the Paper Engine mutex (`X1-18`).
+    /// Serializes a previously cloned snapshot outside the Paper Engine mutex.
     pub(super) fn serialize_envelope_json(
         account_id: String,
         charge_schedule_version: String,
@@ -464,7 +464,7 @@ impl PaperState {
             // Generation check:
             // - Matches `base.previous_generation_id`: crash occurred after base rename and before
             //   journal unlink; caller will durably unlink this stale journal BEFORE advancing to
-            //   any newer base generation (`X2-5`).
+            // any newer base generation.
             // - Matches `base.generation_id`: active journal -> replay.
             // - Anything else: mismatched/foreign journal -> refuse fail-closed!
             if base_meta.previous_generation_id == Some(rec.generation_id)
@@ -562,7 +562,7 @@ impl PaperState {
                 if outcome.stale_precompaction {
                     // Durably retire the already-compacted stale journal BEFORE publishing any
                     // newer base generation so a second crash in this window never orphans it
-                    // two generations behind (`X2-5`).
+                    // two generations behind.
                     remove_and_sync_dir(&jpath)?;
                 }
             }

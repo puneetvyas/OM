@@ -54,7 +54,7 @@ struct BackupPayload {
 ///
 /// Paper snapshots MUST be supplied via the live `capture_paper` callback in
 /// [`create_encrypted_backup_from_paths_with_paper`] so SQLite and Paper are always verified at a
-/// shared quiescent checkpoint (`X1-13`).
+/// shared quiescent checkpoint.
 #[derive(Debug, Clone)]
 pub struct BackupSnapshotSource {
     pub db_path: PathBuf,
@@ -146,7 +146,7 @@ fn validate_backup_out_path(
 /// read-only SQLite connection so it can run safely on a background worker thread without blocking
 /// Halt/Cancel on the account actor (`SEC-3`).
 ///
-/// Safe capture ordering (`C2-2`, `X1-13`, `X2-3`):
+/// Safe capture ordering:
 /// 1. Read the signed `audit.anchor` FIRST (an anchor behind the SQLite snapshot is valid when its
 ///    seq/hash matches; reading after `VACUUM INTO` would cause false truncation under live writes).
 /// 2. Snapshot SQLite via `VACUUM INTO` on a read-only connection.
@@ -164,7 +164,7 @@ pub fn create_encrypted_backup_from_paths(
 /// Same as [`create_encrypted_backup_from_paths`], accepting an optional post-snapshot Paper
 /// capture callback.
 ///
-/// Shared quiescent checkpoint (`X1-13`, `C2-2`, `X2-3`):
+/// Shared quiescent checkpoint:
 /// Captures `audit_log` head `seq_before`, reads the signed anchor, runs `VACUUM INTO`, invokes
 /// `capture_paper`, and verifies `audit_log` head `seq_after == seq_before`. If any ledger write
 /// intervened between the SQLite and Paper captures, retries up to 4 times so SQLite and Paper
@@ -219,7 +219,7 @@ pub fn create_encrypted_backup_from_paths_with_paper(
             None => (None, None),
         };
 
-        // 4. Verify zero ledger mutations intervened during capture (`X1-13`).
+        // 4. Verify zero ledger mutations intervened during capture.
         let verify_conn = Connection::open_with_flags(&source.db_path, ro_flags)?;
         verify_conn.pragma_update(None, "busy_timeout", 5000)?;
         let seq_after = read_audit_head_seq(&verify_conn)?;
@@ -280,7 +280,7 @@ impl Ledger {
     ///
     /// Refuses relative paths, existing destinations (no-clobber), and paths inside `protected_dir`.
     /// Paper-bundled backups must go through [`create_encrypted_backup_from_paths_with_paper`],
-    /// which enforces a shared quiescent audit-sequence checkpoint between SQLite and Paper (`X1-13`).
+    /// which enforces a shared quiescent audit-sequence checkpoint between SQLite and Paper.
     pub fn create_encrypted_backup(
         &mut self,
         out_path: &Path,
@@ -381,8 +381,8 @@ struct RestoreCutoverManifest {
     files_to_move: Vec<String>,
 }
 
-/// Checks whether a previous `om-core --restore` cutover was interrupted before completing
-/// (`C2-1`, `X1-11`). Both daemon startup and restore refuse to proceed when a cutover manifest
+/// Checks whether a previous `om-core --restore` cutover was interrupted before completing.
+/// Both daemon startup and restore refuse to proceed when a cutover manifest
 /// or `.restore-prev-*` rollback directory exists so startup can NEVER silently create a new empty
 /// ledger over an interrupted restore.
 pub fn check_incomplete_restore_cutover(home_dir: &Path) -> Result<(), StorageError> {
@@ -463,7 +463,7 @@ pub fn restore_encrypted_backup(
     // 1) Halt all accounts so operator must reconcile post-backup state before resuming.
     // 2) Promote any `RiskCheck`/`Submitting` orders to `Unknown` so startup recovery cannot
     //    auto-redispatch an order that may have been sent after this backup was taken.
-    // 3) Abandon any active Flatten sessions captured mid-flight (`C2-7`).
+    // 3) Abandon any active Flatten sessions captured mid-flight.
     mark_staged_ledger_disaster_recovery(
         &staged_db,
         &staged_anchor,
@@ -503,7 +503,7 @@ pub fn restore_encrypted_backup(
     }
 
     // Recoverable cutover: create rollback dir BEFORE persisting cutover manifest; clean up
-    // the empty rollback dir if mode setup or manifest write fails before any file moves (`C3-4`, `C4-5`).
+    // the empty rollback dir if mode setup or manifest write fails before any file moves.
     let existing: Vec<PathBuf> = candidates.into_iter().filter(|p| p.exists()).collect();
     if !existing.is_empty() {
         fs::create_dir_all(&rollback_dir).map_err(io_err)?;
@@ -586,7 +586,7 @@ pub fn restore_encrypted_backup(
 /// Attempts to remove every newly installed file and restore every file moved into `rollback_dir`.
 ///
 /// NEVER deletes `rollback_dir` or clears the cutover manifest if ANY installed-file removal or
-/// rollback rename fails, preventing a mixed generation from passing as clean (`X3-2`, `C2-1`).
+/// rollback rename fails, preventing a mixed generation from passing as clean.
 fn abort_cutover_with_rollback(
     moved_aside: &[(PathBuf, PathBuf)],
     installed: &[PathBuf],
@@ -708,7 +708,7 @@ fn mark_staged_ledger_disaster_recovery(
     }
 
     // Abandon any mid-flight Flatten sessions captured in the backup so they cannot auto-resume
-    // on startup and close positions opened after the backup (`C2-7`).
+    // on startup and close positions opened after the backup.
     let abandoned_flattens = ledger.abandon_active_flatten_sessions_for_disaster_recovery(now)?;
 
     let restore_payload = serde_json::json!({
@@ -1071,7 +1071,7 @@ mod tests {
         let key = SecretString::new("backup-test-hmac-key-32-bytes-ok");
         let mut ledger = sample_ledger(src.path(), &key);
 
-        // Save a queued RiskCheck order so restore MUST promote it to Unknown (X1-12)!
+        // Save a queued RiskCheck order so restore MUST promote it to Unknown!
         let now = Utc::now();
         let mut queued = Order::new_draft(
             "PAPER-BKP",
@@ -1121,7 +1121,7 @@ mod tests {
             .create_encrypted_backup(&ledger_only_file, Some(src.path()), now)
             .is_err());
 
-        // Paper-bundled backups go through the checked quiescent-checkpoint path (`X1-13`).
+        // Paper-bundled backups go through the checked quiescent-checkpoint path.
         let backup_file = out_dir.path().join("om.ombackup");
         let source = BackupSnapshotSource {
             db_path: src.path().join("ledger.db"),
@@ -1172,7 +1172,7 @@ mod tests {
         ));
 
         // Restore into fresh directory succeeds, restores paper file, halts account, and promotes
-        // RiskCheck order to Unknown (X1-12)!
+        // RiskCheck order to Unknown!
         let restored = restore_encrypted_backup(&backup_file, dst.path(), &key, false).unwrap();
         assert_eq!(restored.audit_entries_checked, summary.audit_entries);
         assert_eq!(
@@ -1217,7 +1217,7 @@ mod tests {
         let mut ledger = sample_ledger(src.path(), &key);
         let now = Utc::now();
 
-        // Persist an active Flatten session before backup (`C2-7`).
+        // Persist an active Flatten session before backup.
         let flat_id = Uuid::new_v4();
         ledger
             .save_flatten_session_state(
@@ -1231,7 +1231,7 @@ mod tests {
             )
             .unwrap();
 
-        // Anchor-before-VACUUM ordering (`C2-2`, `X2-3`): even if a new audited write lands on the
+        // Anchor-before-VACUUM ordering: even if a new audited write lands on the
         // live ledger right before/during backup, off-actor backup captures anchor first and passes
         // verification cleanly.
         let backup_file = out_dir.path().join("with-flatten.ombackup");
@@ -1255,7 +1255,7 @@ mod tests {
         assert!(paper_captured_after_db.load(std::sync::atomic::Ordering::SeqCst));
         assert!(summary.has_paper_snapshot);
 
-        // Restore marks active Flatten session as Abandoned so startup cannot auto-resume it (`C2-7`).
+        // Restore marks active Flatten session as Abandoned so startup cannot auto-resume it.
         restore_encrypted_backup(&backup_file, dst.path(), &key, false).unwrap();
         let restored_ledger = Ledger::open(
             dst.path().join("ledger.db"),
@@ -1271,7 +1271,7 @@ mod tests {
             "active Flatten sessions must be abandoned on disaster-recovery restore"
         );
 
-        // Interrupted cutover detection (`C2-1`, `X1-11`): a leftover manifest or rollback dir
+        // Interrupted cutover detection: a leftover manifest or rollback dir
         // MUST cause both startup check and restore to fail closed.
         let manifest_path = dst.path().join(RESTORE_MANIFEST_NAME);
         fs::write(&manifest_path, b"{}").unwrap();
@@ -1285,7 +1285,7 @@ mod tests {
         fs::remove_dir(&leftover_rb).unwrap();
         assert!(check_incomplete_restore_cutover(dst.path()).is_ok());
 
-        // Failed rollback preservation (`C2-1`, `X1-11`): when a rollback rename fails, the
+        // Failed rollback preservation: when a rollback rename fails, the
         // rollback directory and surviving original file MUST NOT be deleted.
         let rb_dir = dst
             .path()
@@ -1315,7 +1315,7 @@ mod tests {
             b"precious-original-ledger"
         );
 
-        // Installed-file removal failure (`X3-2`): if removing a newly installed path fails during
+        // Installed-file removal failure: if removing a newly installed path fails during
         // rollback, `.restore-in-progress.json` MUST remain so a mixed generation is not masked!
         let bad_installed_dir = dst.path().join("nonempty-installed-dir");
         fs::create_dir_all(&bad_installed_dir).unwrap();
@@ -1341,7 +1341,7 @@ mod tests {
         let _ = fs::remove_dir_all(&rb_dir2);
         let _ = fs::remove_file(&manifest2);
 
-        // Shared quiescent checkpoint (`X1-13`): if a ledger write lands between SQLite capture
+        // Shared quiescent checkpoint: if a ledger write lands between SQLite capture
         // and Paper capture, the checkpoint retries and succeeds cleanly on the next quiescent try.
         let src_db = src.path().join("ledger.db");
         let retry_backup = out_dir.path().join("checkpoint-retry.ombackup");
@@ -1381,7 +1381,7 @@ mod tests {
         );
         assert!(summary2.has_paper_snapshot);
 
-        // Unsettled checkpoint (`X1-13`): if the ledger keeps advancing relative to Paper capture
+        // Unsettled checkpoint: if the ledger keeps advancing relative to Paper capture
         // on every attempt, backup MUST fail closed and write NO mismatched archive.
         let never_settled_backup = out_dir.path().join("never-settled.ombackup");
         let unsettled = create_encrypted_backup_from_paths_with_paper(

@@ -6,7 +6,7 @@ import type { LinkGroup } from "../../types/workspace";
 
 /**
  * 5-level BID/ASK depth ladder (`MKT-4`) & stale-price banner (`MKT-5`).
- * Only renders and enables level clicks for a quote matching the CURRENT symbol (`C1-14`, `X1-7`).
+ * Only renders and enables level clicks for a quote matching the CURRENT symbol.
  */
 export function DepthPanel({ linkGroup }: { linkGroup: LinkGroup }) {
   const ws = useWorkspace();
@@ -15,7 +15,7 @@ export function DepthPanel({ linkGroup }: { linkGroup: LinkGroup }) {
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
-    // Immediately clear stale previous-symbol ladder on symbol switch (`C1-14`, `X1-7`).
+    // Immediately clear stale previous-symbol ladder on symbol switch.
     setQuote(null);
     setErr(null);
     let active = true;
@@ -48,7 +48,7 @@ export function DepthPanel({ linkGroup }: { linkGroup: LinkGroup }) {
 
   const fillPrice = (price: string, side: "Buy" | "Sell") => {
     if (!matchesCurrent || !quote) return;
-    // Prefill strictly from the QUOTE's own exchange & symbol (`C1-14`, `X1-7`).
+    // Prefill strictly from the QUOTE's own exchange & symbol.
     ws.openOrFocusTicket({
       exchange: quote.exchange,
       tradingsymbol: quote.tradingsymbol,

@@ -643,7 +643,7 @@ async fn act_11_50_order_burst_respects_rate_cap_with_exits_first() {
     );
 
     // Queue 5 risk-reducing exits while entries are waiting behind the 8/s rate cap, recording the
-    // exact dispatch count boundary right before the exits enter the priority lane (`X1-25`).
+    // exact dispatch count boundary right before the exits enter the priority lane.
     let mut exit_boundary = rig.broker.place_log.lock().unwrap().len();
     for j in 0..5u32 {
         let px = format!("{}.00", 1550 + j);
@@ -697,7 +697,7 @@ async fn act_11_50_order_burst_respects_rate_cap_with_exits_first() {
         );
     }
 
-    // 2) Exact exit precedence (`X1-25`): once the 5 exits enter the queue behind the initial
+    // 2) Exact exit precedence: once the 5 exits enter the queue behind the initial
     //    burst (`exit_boundary`), ALL 5 exits (`Side::Sell`) must be dispatched strictly ahead of
     //    all remaining waiting entries (positions `exit_boundary..exit_boundary + 5`, with at most
     //    a single entry racing on the tick while exits are being submitted).

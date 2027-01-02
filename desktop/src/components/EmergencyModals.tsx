@@ -7,9 +7,9 @@ const VALID_EXCHANGES: readonly Exchange[] = ["NSE", "BSE", "NFO", "BFO", "CDS",
 
 /**
  * Safety modals:
- * - Independent Halt alert modal (`C1-8`: never overwritten by Unlock/Flatten completions!)
- * - Confirmed Flatten (`C1-12`, `X1-5`, `C2-4`: derives warnings from `flatten_error`, `blocked_or_warn_legs`, `still_waiting_legs`)
- * - Confirmed Cancel All (`X2-1`: distinguishes withdrawn, deferred, broker-accepted, failed, and unknown)
+ * - Independent Halt alert modal (never overwritten by Unlock/Flatten completions!)
+ * - Confirmed Flatten (derives warnings from `flatten_error`, `blocked_or_warn_legs`, `still_waiting_legs`)
+ * - Confirmed Cancel All (distinguishes withdrawn, deferred, broker-accepted, failed, and unknown)
  * - Confirmed Resume (`STP-5`) & Unlock (`SEC-2`)
  */
 export function EmergencyModals() {
@@ -42,7 +42,7 @@ export function EmergencyModals() {
     ws.setEmergencyModal({ kind: "none" });
   };
 
-  // Dedicated independent Halt alert renders ABOVE any other modal (`C1-8`).
+  // Dedicated independent Halt alert renders ABOVE any other modal.
   const haltDialog = ws.haltAlert ? (
     <div className="modal-backdrop" role="dialog" aria-label={ws.haltAlert.title} style={{ zIndex: 200 }}>
       <div className="modal">
@@ -173,7 +173,7 @@ export function EmergencyModals() {
         bounded_limit_prices: parsedLimits.value,
       });
       void ws.refreshHeaderStatus();
-      // Derive prominent Flatten warnings from `flatten_error`, `blocked_or_warn_legs`, `still_waiting_legs` (`C2-4`).
+      // Derive prominent Flatten warnings from `flatten_error`, `blocked_or_warn_legs`, `still_waiting_legs`.
       const warnings: string[] = [];
       if (!resp.ok) {
         warnings.push(resp.error?.message || "Flatten failed");
@@ -235,10 +235,10 @@ export function EmergencyModals() {
         } else if (r.data?.status === "cancel_submitted" && r.data?.broker_accepted === true) {
           status = "broker_accepted";
         } else if (r.data?.status === "cancel_submitted" && r.data?.broker_accepted === false) {
-          // Deferred cancel latch: order is NOT yet confirmed cancelled at broker (`X2-1`).
+          // Deferred cancel latch: order is NOT yet confirmed cancelled at broker.
           status = "deferred";
         } else {
-          // Fail closed on any unrecognized successful envelope (`X2-1`).
+          // Fail closed on any unrecognized successful envelope.
           status = "unknown";
         }
         outcomes.push({

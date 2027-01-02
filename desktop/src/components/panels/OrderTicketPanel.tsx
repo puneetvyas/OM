@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isPositiveDecimalString, validProductsForExchange } from "../../services/format";
+import { confirmPreviewedOrder } from "../../services/orderDispatch";
 import { useWorkspace } from "../../state/workspaceStore";
 import {
-  EXIT_CODES,
   type Exchange,
   type MarketProtection,
   type OrderType,
@@ -16,7 +16,7 @@ import type { LinkGroup } from "../../types/workspace";
 const OTHER_DISPATCH_REFRESH_MS = 1000;
 
 /**
- * Strictly preview-first Order Ticket (`ORD-1..3`, `CLI-1..2`, `CLI-6`, `C1-2`, `C1-3`, `C2-1`):
+ * Strictly preview-first Order Ticket (`ORD-1..3`, `CLI-1..2`, `CLI-6`):
  * - EVERY draft/scope edit bumps `previewSeqRef` and clears any stored preview (even if reverted!).
  * - Keeps `request_id` on exit 7 or pre-send error; rotates `request_id` on definite refusal (2/3/4/5) or success.
  * - Exit-7 latch is durable per account across windows and restarts via `WorkspaceProvider`.
@@ -53,15 +53,15 @@ export function OrderTicketPanel({ linkGroup }: { linkGroup: LinkGroup }) {
   useEffect(() => {
     const prev = prevLinkedRef.current;
     // Keep the previous scope while confirm is in flight so a link change is applied once
-    // the pending confirm aborts, instead of being swallowed (`X13-1`).
+    // the pending confirm aborts, instead of being swallowed.
     if (!confirmInFlight) {
       prevLinkedRef.current = { exchange: linked.exchange, tradingsymbol: linked.tradingsymbol };
     }
-    // Never change ticket draft while Confirm is in flight or latched (`C3-1`, `C1-3`).
+    // Never change ticket draft while Confirm is in flight or latched.
     if (confirmInFlight || ws.activeUnknownLatch !== null) {
       return;
     }
-    // Ignore initial mount and same-symbol link events so popout `ticketPrefill` is never wiped (`X1-14`).
+    // Ignore initial mount and same-symbol link events so popout `ticketPrefill` is never wiped.
     if (prev.exchange === linked.exchange && prev.tradingsymbol === linked.tradingsymbol) {
       return;
     }
@@ -181,8 +181,8 @@ export function OrderTicketPanel({ linkGroup }: { linkGroup: LinkGroup }) {
   const prevDraftKeyRef = useRef(currentDraftKey);
 
   // Invalidate stored preview AND any in-flight preview reply on EVERY draft/scope change,
-  // even if the operator edits a field and reverts it back (`C1-2`). Never clear `confirmInFlight`
-  // or rotate `request_id` while a Confirm is in flight or latched (`C3-1`, `C1-3`).
+  // even if the operator edits a field and reverts it back. Never clear `confirmInFlight`
+  // or rotate `request_id` while a Confirm is in flight or latched.
   useEffect(() => {
     if (prevDraftKeyRef.current === currentDraftKey) return;
     prevDraftKeyRef.current = currentDraftKey;
@@ -280,123 +280,52 @@ export function OrderTicketPanel({ linkGroup }: { linkGroup: LinkGroup }) {
     };
     // Lock the ticket before registration resolves. A later edit must not ride the click's preview.
     setConfirmInFlight(true);
+    let releaseTicket = true;
     try {
-      await ws.awaitWindowRegistration();
-    } catch (err) {
-      if (!ticketMountedRef.current) return;
-      setConfirmInFlight(false);
-      setErrorMsg({
-        text: `Could not register this window (${err instanceof Error ? err.message : String(err)}); order NOT sent.`,
-        isUnknown: true,
+      const result = await confirmPreviewedOrder({
+        isMounted: () => ticketMountedRef.current,
+        linkedAtClick,
+        linkedNow: () => linkedScopeRef.current,
+        draftKey: () => draftKeyRef.current,
+        previewedKey: () => previewedKeyRef.current,
+        previewedParams: () => previewedParamsRef.current,
+        fallbackRequestId: requestId,
+        mode: ws.mode,
+        awaitWindowRegistration: () => ws.awaitWindowRegistration(),
+        tryAcquire: (entry) => ws.tryAcquireUnknownLatch(entry),
+        place: (params) => ws.client.call({ op: "order_place", ...params, confirm: true }),
+        forceUnknown: (entry) => ws.forceLatchUnknownOrder(entry),
+        reconcileRejected: (id) => ws.reconcileRejectedLatch(id),
+        noteSettled: (id, outcome) => ws.noteDispatchSettled(id, outcome),
+        clear: (id) => ws.clearUnknownLatch(id),
+        refreshHeader: () => {
+          void ws.refreshHeaderStatus();
+        },
       });
-      return;
-    }
-    // The click's ticket may have unmounted, or the linked symbol may have changed without a draft edit.
-    if (!ticketMountedRef.current) return;
-    const params = previewedParamsRef.current;
-    if (!params || previewedKeyRef.current == null || previewedKeyRef.current !== draftKeyRef.current) {
-      setConfirmInFlight(false);
-      setErrorMsg({
-        text: "Preview changed while registering this window; order NOT sent.",
-        isUnknown: false,
-      });
-      return;
-    }
-    const linkedNow = linkedScopeRef.current;
-    if (linkedNow.exchange !== linkedAtClick.exchange || linkedNow.tradingsymbol !== linkedAtClick.tradingsymbol) {
-      setConfirmInFlight(false);
-      setErrorMsg({
-        text: "Linked symbol changed while registering this window; order NOT sent.",
-        isUnknown: false,
-      });
-      return;
-    }
-    const reqId = params.request_id || requestId;
-    const summary = `${params.side} ${params.quantity} ${params.exchange}:${params.tradingsymbol}`;
-    // Atomically acquire durable per-account reservation BEFORE dispatch; refuse send if acquisition fails (`C1-3`, `C4-1`).
-    const acquired = ws.tryAcquireUnknownLatch({
-      requestId: reqId,
-      summary,
-      latchedUtc: new Date().toISOString(),
-      status: "in_flight",
-    });
-    if (!acquired.ok) {
-      setConfirmInFlight(false);
-      setErrorMsg({ text: acquired.error, isUnknown: true });
-      return;
-    }
-    try {
-      const resp = await ws.client.call<Record<string, unknown>>({
-        op: "order_place",
-        ...params,
-        confirm: true,
-      });
-      if (!resp.ok) {
-        const isUnknown = resp.exit_code === EXIT_CODES.UNKNOWN_ORDER;
-        if (isUnknown) {
-          // ALWAYS latch exit-7 outcomes even if another window overwrote or cleared localStorage (`C1-3`).
-          ws.forceLatchUnknownOrder({
-            requestId: reqId,
-            summary,
-            latchedUtc: new Date().toISOString(),
-            status: "unknown",
-          });
-        } else if (
-          resp.error?.code === "ORDER_DISPATCH_IN_FLIGHT" ||
-          resp.error?.code === "ORDER_LATCH_STORE_ERROR"
-        ) {
-          // Replace rejected optimistic latch with authoritative native holder without touching unrelated locks (`X6-1`, `C6-1`).
-          await ws.reconcileRejectedLatch(reqId);
-        } else {
-          ws.noteDispatchSettled(reqId, "refused");
-          const cleared = await ws.clearUnknownLatch(reqId);
-          if (cleared.ok && resp.exit_code !== EXIT_CODES.INFRA_ERROR) {
-            // Definite refusal (2/3/4/5): rotate request_id so retries start a fresh intent (`C2-1`).
-            setRequestId(crypto.randomUUID());
-          }
-          const outcome = `[exit ${resp.exit_code}] ${resp.error?.message || "Order refused"}`;
-          setPreviewedKey(null);
-          setPreviewedParams(null);
-          setPreviewResult(null);
-          setErrorMsg({
-            text: cleared.ok ? outcome : `${outcome} — ${cleared.error || "Failed to clear native order latch"}`,
-            isUnknown: !cleared.ok,
-          });
-          if (!cleared.ok) await ws.refreshNativeOrderLatch();
-          return;
-        }
+      if (result.state === "unmounted") {
+        releaseTicket = false;
+        return;
+      }
+      if (result.clearPreview) {
         setPreviewedKey(null);
         setPreviewedParams(null);
         setPreviewResult(null);
-        setErrorMsg({
-          text: isUnknown
-            ? `UNKNOWN ORDER STATE (exit 7, request_id=${reqId}): ${resp.error?.message || "Reply lost"} — DO NOT resend. Check Orders / Reconcile.`
-            : `[exit ${resp.exit_code}] ${resp.error?.message || "Order refused"}`,
-          isUnknown,
-        });
-        return;
       }
-      ws.noteDispatchSettled(reqId, "accepted");
-      const cleared = await ws.clearUnknownLatch(reqId);
-      // The daemon already accepted the order. Report that and drop the used preview even if
-      // cleanup fails; a remaining reservation keeps the ticket blocked until a native read agrees.
-      setPreviewedKey(null);
-      setPreviewedParams(null);
-      setPreviewResult(null);
-      setSuccessMsg(
-        `Order submitted (${ws.mode}): ${summary} (req=${reqId})`,
-      );
-      setRequestId(crypto.randomUUID());
-      if (!cleared.ok) {
+      if (result.success) setSuccessMsg(result.success);
+      if (result.error) setErrorMsg(result.error);
+      if (result.rotateRequestId) setRequestId(crypto.randomUUID());
+      if (result.readNative) await ws.refreshNativeOrderLatch();
+    } catch (err) {
+      // A thrown step has no reply. The order may have reached the daemon, so say so, and finally still releases the ticket.
+      if (ticketMountedRef.current) {
+        const detail = err instanceof Error ? err.message : String(err);
         setErrorMsg({
-          text: cleared.error || "Failed to clear native order latch",
+          text: `UNKNOWN ORDER STATE: ${detail} — DO NOT resend. Check Orders.`,
           isUnknown: true,
         });
-        await ws.refreshNativeOrderLatch();
       }
-      void ws.refreshHeaderStatus();
     } finally {
-      setConfirmInFlight(false);
+      if (releaseTicket && ticketMountedRef.current) setConfirmInFlight(false);
     }
   };
 
@@ -514,7 +443,7 @@ export function OrderTicketPanel({ linkGroup }: { linkGroup: LinkGroup }) {
       </fieldset>
 
       {isLatched && activeLatch && (() => {
-        // Never use wall-clock timeouts to unlock a live dispatch (`X7-1`): native OS lease decides.
+        // Never use wall-clock timeouts to unlock a live dispatch: native OS lease decides.
         const otherWindowLive = activeLatch.status === "in_flight" && !confirmInFlight;
         const canClear = !confirmInFlight && activeLatch.status !== "in_flight";
         return (

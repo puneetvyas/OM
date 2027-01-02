@@ -52,9 +52,9 @@ pub fn resolve_socket_from_env() -> Result<PathBuf, String> {
 }
 
 /// Maps a typed transport error into a deterministic `CLI-5` `IpcResponse` envelope.
-/// Matches `tt`'s invariant (`C1-1`, `X1-1`): ANY error after delivery (including malformed JSON)
+/// Matches `tt`'s invariant: ANY error after delivery (including malformed JSON)
 /// returns `exit_codes::UNKNOWN_ORDER` (`7`) when `may_change_orders` is true.
-/// Uses command-specific wording so an unconfirmed Halt is never discouraged from retrying (`C2-4`).
+/// Uses command-specific wording so an unconfirmed Halt is never discouraged from retrying.
 pub fn map_transport_error(
     request_id: String,
     may_change_orders: bool,
@@ -215,9 +215,20 @@ mod tests {
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::net::UnixListener;
 
-        let dir = std::env::temp_dir().join(format!("om-desk-sock-{}", uuid::Uuid::new_v4()));
+        // macOS `sockaddr_un.sun_path` is 104 bytes including the NUL. `$TMPDIR`
+        // (`/var/folders/.../T`) plus a UUID directory is longer than that, so this
+        // safety test would fail before it could prove a garbled order reply is exit 7.
+        let dir = std::path::PathBuf::from(format!(
+            "/tmp/om-{}",
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        ));
         std::fs::create_dir_all(&dir).unwrap();
-        let sock = dir.join("fake.sock");
+        let sock = dir.join("s");
+        assert!(
+            sock.as_os_str().len() < 104,
+            "socket path must be shorter than SUN_LEN, got {}",
+            sock.display()
+        );
         let listener = UnixListener::bind(&sock).unwrap();
         let handle = std::thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();

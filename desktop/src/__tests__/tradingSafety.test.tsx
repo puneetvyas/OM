@@ -879,7 +879,7 @@ describe("trading safety & emergency controls (STP-1..6, CLI-6, EXIT-7, POS-1)",
     expect(screen.getByText(/CONFIRM IN FLIGHT/i)).toBeInTheDocument();
 
     // Simulate crash/restart before reply arrives -> reservation STILL blocks fresh submission!
-    // Another window sees a live in-flight reservation and CANNOT clear it while recent (`C1-3`, `C4-1`).
+    // Another window sees a live in-flight reservation and CANNOT clear it while recent.
     view1.unmount();
     render(<App clientOverride={client} />);
     await waitFor(() =>
@@ -1191,7 +1191,7 @@ describe("trading safety & emergency controls (STP-1..6, CLI-6, EXIT-7, POS-1)",
     expect(stored.requestId).toBe("req-window-A");
   });
 
-  it("replaces rejected optimistic latch with authoritative native holder on ORDER_DISPATCH_IN_FLIGHT (X6-1)", async () => {
+  it("replaces rejected optimistic latch with authoritative native holder on ORDER_DISPATCH_IN_FLIGHT", async () => {
     let nativeOwner: { request_id: string; summary: string; status: string; latched_utc: string } | null = null;
     const client = makeStubClient({
       getOrderLatch: async () => nativeOwner,
@@ -1236,7 +1236,7 @@ describe("trading safety & emergency controls (STP-1..6, CLI-6, EXIT-7, POS-1)",
     });
   });
 
-  it("keeps latch and shows error when native clearOrderLatch fails (C6-1)", async () => {
+  it("keeps latch and shows error when native clearOrderLatch fails", async () => {
     localStorage.setItem(
       "om-desktop-latch-v1:TEST-ACC",
       JSON.stringify({
@@ -1821,6 +1821,201 @@ describe("trading safety & emergency controls (STP-1..6, CLI-6, EXIT-7, POS-1)",
     });
     await waitFor(() => expect(localStorage.getItem(LATCH_KEY)).toBeNull());
     expect(screen.getByRole("button", { name: /Preview \(Dry-Run\)/i })).not.toBeDisabled();
+  });
+
+  it("keeps a thrown confirm latched through live and empty native reads until the operator clears it", async () => {
+    const requestIds: string[] = [];
+    let native: OrderLatchWire | null = null;
+    let live = false;
+    let reads = 0;
+    const client = makeStubClient({
+      getOrderLatch: async () => {
+        reads += 1;
+        return native;
+      },
+      clearOrderLatch: async () => {
+        if (live) {
+          throw new Error("cannot clear reservation while order dispatch is still actively in flight");
+        }
+        native = null;
+        return { outcome: "not_found" };
+      },
+      onOrderPlace: (cmd) => {
+        if (cmd.op === "order_place" && !cmd.confirm) return previewResponse();
+        if (cmd.op !== "order_place") throw new Error(`unexpected ${cmd.op}`);
+        requestIds.push(cmd.request_id || "");
+        native = {
+          request_id: cmd.request_id || "",
+          summary: `${cmd.side} ${cmd.quantity} ${cmd.exchange}:${cmd.tradingsymbol}`,
+          status: "in_flight",
+          latched_utc: new Date().toISOString(),
+        };
+        live = true;
+        throw new Error("confirm transport failed");
+      },
+    });
+    const view = render(<App clientOverride={client} />);
+    await previewThenConfirm();
+    await waitFor(() => expect(screen.getByText(/CONFIRM IN FLIGHT/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(/CONFIRM IN FLIGHT/i)).not.toBeInTheDocument());
+    expect(
+      screen.getByText("UNKNOWN ORDER STATE: confirm transport failed — DO NOT resend. Check Orders."),
+    ).toBeInTheDocument();
+    const latched = JSON.parse(localStorage.getItem(LATCH_KEY) || "{}");
+    expect(latched.status).toBe("unknown");
+    expect(latched.requestId).toBe(requestIds[0]);
+    const readsBeforeRefresh = reads;
+    fireEvent.focus(window);
+    await waitFor(() => expect(reads).toBeGreaterThan(readsBeforeRefresh));
+    const afterLiveRead = JSON.parse(localStorage.getItem(LATCH_KEY) || "{}");
+    expect(afterLiveRead.status).toBe("unknown");
+    expect(afterLiveRead.nativeAck).not.toBe(true);
+    expect(afterLiveRead.requestId).toBe(requestIds[0]);
+    fireEvent.click(screen.getByRole("button", { name: /Clear Latch/i }));
+    await waitFor(() =>
+      expect(screen.getByText(/still actively in flight/i)).toBeInTheDocument(),
+    );
+    expect(JSON.parse(localStorage.getItem(LATCH_KEY) || "{}").requestId).toBe(requestIds[0]);
+    view.unmount();
+    native = null;
+    live = false;
+    render(<App clientOverride={client} />);
+    await waitFor(() => expect(screen.getByText(/TICKET LATCHED — UNKNOWN OUTCOME/i)).toBeInTheDocument());
+    expect(JSON.parse(localStorage.getItem(LATCH_KEY) || "{}").requestId).toBe(requestIds[0]);
+    expect(screen.getByRole("button", { name: /Confirm BUY/i })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: /Confirm BUY/i }));
+    expect(requestIds).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: /Clear Latch/i }));
+    await waitFor(() => expect(localStorage.getItem(LATCH_KEY)).toBeNull());
+    await waitFor(() => expect(screen.getByRole("button", { name: /Preview \(Dry-Run\)/i })).not.toBeDisabled());
+    await previewThenConfirm();
+    await waitFor(() => expect(requestIds).toHaveLength(2));
+    expect(requestIds[1]).not.toBe(requestIds[0]);
+  });
+
+  it("keeps an unknown latch when a rejected confirm reconciles a live reservation", async () => {
+    const pending = makeDeferred<OrderLatchWire | null>();
+    let reads = 0;
+    let native: OrderLatchWire | null = null;
+    const client = makeStubClient({
+      getOrderLatch: async () => {
+        reads += 1;
+        if (reads === 1) return null;
+        if (reads === 2) return pending.promise;
+        return native;
+      },
+      clearOrderLatch: async () => ({ outcome: "not_found" }),
+      onOrderPlace: (cmd) => {
+        if (cmd.op === "order_place" && !cmd.confirm) return previewResponse();
+        if (cmd.op !== "order_place") throw new Error(`unexpected ${cmd.op}`);
+        return {
+          schema_version: IPC_SCHEMA_VERSION,
+          id: "reconcile-unknown",
+          ok: false,
+          exit_code: EXIT_CODES.BLOCKED,
+          error: {
+            code: "ORDER_DISPATCH_IN_FLIGHT",
+            message: "owned by the same request",
+            exit_code: EXIT_CODES.BLOCKED,
+          },
+        };
+      },
+    });
+    render(<App clientOverride={client} />);
+    await waitFor(() => expect(reads).toBe(1));
+    await previewThenConfirm();
+    await waitFor(() => expect(reads).toBe(2));
+    const acquired = JSON.parse(localStorage.getItem(LATCH_KEY) || "{}");
+    expect(acquired.status).toBe("in_flight");
+    localStorage.setItem(LATCH_KEY, JSON.stringify({ ...acquired, status: "unknown" }));
+    pending.resolve({
+      request_id: acquired.requestId,
+      summary: acquired.summary,
+      status: "in_flight",
+      latched_utc: acquired.latchedUtc,
+    });
+    await waitFor(() => expect(screen.getByText(/owned by the same request/i)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/TICKET LATCHED — UNKNOWN OUTCOME/i)).toBeInTheDocument());
+    const preserved = JSON.parse(localStorage.getItem(LATCH_KEY) || "{}");
+    expect(preserved.status).toBe("unknown");
+    expect(preserved.nativeAck).not.toBe(true);
+    expect(preserved.requestId).toBe(acquired.requestId);
+    native = null;
+    fireEvent.focus(window);
+    await waitFor(() => expect(reads).toBeGreaterThan(2));
+    expect(JSON.parse(localStorage.getItem(LATCH_KEY) || "{}").status).toBe("unknown");
+    expect(screen.getByRole("button", { name: /Confirm BUY/i })).toBeDisabled();
+  });
+
+  function hangingNativeRead() {
+    let reads = 0;
+    const slowRead = makeDeferred<OrderLatchWire | null>();
+    const client = {
+      getOrderLatch: async () => {
+        reads += 1;
+        if (reads === 1) return null;
+        return slowRead.promise;
+      },
+      clearOrderLatch: async () => {
+        throw new Error("latch disk full");
+      },
+    };
+    return { reads: () => reads, slowRead, client };
+  }
+
+  it("shows a submitted order before the native read when latch cleanup fails", async () => {
+    const native = hangingNativeRead();
+    const client = makeStubClient({
+      ...native.client,
+      onOrderPlace: (cmd) => {
+        if (cmd.op === "order_place" && !cmd.confirm) return previewResponse();
+        return {
+          schema_version: IPC_SCHEMA_VERSION,
+          id: "ok-before-read",
+          ok: true,
+          exit_code: EXIT_CODES.OK,
+          data: { preview: false, broker_order_id: "kept-off-screen" },
+        };
+      },
+    });
+    render(<App clientOverride={client} />);
+    try {
+      await waitFor(() => expect(native.reads()).toBe(1));
+      await previewThenConfirm();
+      await waitFor(() => expect(screen.getByText(/Order submitted/i)).toBeInTheDocument());
+      expect(screen.getByText(/latch disk full/i)).toBeInTheDocument();
+      expect(screen.queryByText(/risk_verdict/i)).not.toBeInTheDocument();
+      expect(screen.queryByText(/kept-off-screen/i)).not.toBeInTheDocument();
+    } finally {
+      native.slowRead.resolve(null);
+    }
+  });
+
+  it("shows a refusal before the native read when latch cleanup fails", async () => {
+    const native = hangingNativeRead();
+    const client = makeStubClient({
+      ...native.client,
+      onOrderPlace: (cmd) => {
+        if (cmd.op === "order_place" && !cmd.confirm) return previewResponse();
+        return {
+          schema_version: IPC_SCHEMA_VERSION,
+          id: "refused-before-read",
+          ok: false,
+          exit_code: EXIT_CODES.BROKER_REJECTED,
+          error: { code: "BROKER_REJECTED", message: "margin", exit_code: EXIT_CODES.BROKER_REJECTED },
+        };
+      },
+    });
+    render(<App clientOverride={client} />);
+    try {
+      await waitFor(() => expect(native.reads()).toBe(1));
+      await previewThenConfirm();
+      await waitFor(() => expect(screen.getByText(/\[exit 4\] margin/i)).toBeInTheDocument());
+      expect(screen.getByText(/latch disk full/i)).toBeInTheDocument();
+      expect(screen.queryByText(/risk_verdict/i)).not.toBeInTheDocument();
+    } finally {
+      native.slowRead.resolve(null);
+    }
   });
 
   it("does not clear the ticket when the native reservation belongs to another request", async () => {

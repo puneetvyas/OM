@@ -9,7 +9,7 @@ const BATCH_LIMIT = 200;
 /**
  * Unlimited named watchlists (`MKT-3`) + full `MKT-2` instrument search.
  * Chunks `quotes_batch` requests to `<= 200` items, drops symbols reported `missing` (never
- * keeping stale `Fresh` values!), and guards against out-of-order poll responses (`C2-2`, `X1-12`).
+ * keeping stale `Fresh` values!), and guards against out-of-order poll responses.
  */
 export function WatchlistPanel({ linkGroup }: { linkGroup: LinkGroup }) {
   const ws = useWorkspace();
@@ -17,7 +17,7 @@ export function WatchlistPanel({ linkGroup }: { linkGroup: LinkGroup }) {
   const [quotes, setQuotes] = useState<Record<string, QuoteSnapshot>>({});
   const [pollError, setPollError] = useState<string | null>(null);
   const [failedKeys, setFailedKeys] = useState<Set<string>>(new Set());
-  /** Monotonic receipt timestamp per symbol key recorded when THAT symbol's chunk arrived (`X4-1`). */
+  /** Monotonic receipt timestamp per symbol key recorded when THAT symbol's chunk arrived. */
   const [quoteReceivedAt, setQuoteReceivedAt] = useState<Record<string, number>>({});
   const [nowMs, setNowMs] = useState<number>(() => performance.now());
   const pollSeqRef = useRef(0);
@@ -30,7 +30,7 @@ export function WatchlistPanel({ linkGroup }: { linkGroup: LinkGroup }) {
   const [results, setResults] = useState<InstrumentRow[]>([]);
   const [noteEdit, setNoteEdit] = useState("");
 
-  // Stable key so unrelated prefs writes (e.g., dragging a window) never restart the poll (`C4-3`).
+  // Stable key so unrelated prefs writes (e.g., dragging a window) never restart the poll.
   const watchlistKey = useMemo(
     () =>
       wl.items
@@ -48,8 +48,8 @@ export function WatchlistPanel({ linkGroup }: { linkGroup: LinkGroup }) {
   }, []);
 
   useEffect(() => {
-    // Allow at most ONE poll in flight per watchlist scope; schedule the next AFTER completion (`C3-2`, `X3-1`).
-    // Commit each chunk immediately with its own receipt timestamp so slow later chunks never refresh earlier ones (`X4-1`).
+    // Allow at most ONE poll in flight per watchlist scope; schedule the next AFTER completion.
+    // Commit each chunk immediately with its own receipt timestamp so slow later chunks never refresh earlier ones.
     let active = true;
     let timer: number | undefined;
     const seq = ++pollSeqRef.current;
@@ -86,7 +86,7 @@ export function WatchlistPanel({ linkGroup }: { linkGroup: LinkGroup }) {
           for (const q of resp.data.quotes) {
             chunkQuotes[`${q.exchange}:${q.tradingsymbol}`] = q;
           }
-          // Every key in a successful chunk is authoritative — omitted/missing keys drop old values (`C2-2`, `X1-12`).
+          // Every key in a successful chunk is authoritative — omitted/missing keys drop old values.
           setQuotes((prev) => {
             const next = { ...prev };
             for (const k of chunkKeys) {

@@ -420,7 +420,7 @@ impl MarketHub {
             return;
         };
         // Check and raise priority under ONE write lock so a low-priority Watchlist batch
-        // can never race and downgrade an OpenPositionOrOrder subscription (`X1-13`).
+        // can never race and downgrade an OpenPositionOrOrder subscription.
         let mut live = self.live_mut();
         if live
             .subscriptions

@@ -55,12 +55,12 @@ pub(super) struct AccountRuntime<'a> {
     pub(super) held_unknown_symbols: Vec<(Exchange, String)>,
     /// Position differences the operator accepted by resuming, by instrument.
     pub(super) accepted_differences: BTreeMap<String, i64>,
-    /// IST date (`YYYY-MM-DD`) to which `accepted_differences` apply (`X1-3`).
+    /// IST date (`YYYY-MM-DD`) to which `accepted_differences` apply.
     pub(super) accepted_differences_date: String,
-    /// True when a prune/rollover DB write failed and must be retried on the next cycle (`X1-3`).
+    /// True when a prune/rollover DB write failed and must be retried on the next cycle.
     pub(super) accepted_differences_dirty: bool,
     pub(super) trading_lock: TradingLockState,
-    /// True when persisting an idle-lock transition failed and must be retried (`X1-5`).
+    /// True when persisting an idle-lock transition failed and must be retried.
     pub(super) trading_lock_dirty: bool,
     pub(super) last_reconciliation: ReconciliationReport,
     pub(super) last_reconcile_error: Option<String>,
@@ -73,7 +73,7 @@ pub(super) struct AccountRuntime<'a> {
 }
 
 /// Reserved sentinel key persisted alongside `accepted_position_diffs` ONLY on a clean shutdown
-/// with zero pending prune failures (`X1-3`). Removed immediately while a session is active so an
+/// with zero pending prune failures. Removed immediately while a session is active so an
 /// unclean exit or failed prune fails closed on next startup.
 const ACCEPTED_DIFFS_CLEAN_SENTINEL: &str = "__SESSION_CLEAN__";
 
@@ -117,7 +117,7 @@ impl AccountRuntime<'_> {
         self.absorb_broker_updates();
         self.follow_up_on_news();
         // Check idle trading lock BEFORE dispatching queued entries so an expired idle timer
-        // withdraws queued entries instead of sending them (`X1-6`, `SEC-2`).
+        // withdraws queued entries instead of sending them (`SEC-2`).
         self.check_idle_lock();
         self.dispatch_queue();
         self.halt_on_daily_loss();
@@ -331,7 +331,7 @@ impl AccountRuntime<'_> {
         }
         // Enforce the active trading lock at EVERY dispatch — including RiskCheck orders recovered
         // after a restart under a persisted lock — withdrawing queued Entry orders while leaving
-        // strictly risk-reducing Exits and Flatten legs free to dispatch (`X1-6`, `SEC-2`).
+        // strictly risk-reducing Exits and Flatten legs free to dispatch (`SEC-2`).
         if self.trading_lock.is_locked() {
             let reason = self
                 .trading_lock
@@ -571,7 +571,7 @@ pub(super) fn run_account_thread(
 
 impl AccountRuntime<'_> {
     /// Seals `accepted_position_diffs` with the clean-shutdown sentinel on graceful exit ONLY when
-    /// no prune/rollover DB write failed during this session (`X1-3`).
+    /// no prune/rollover DB write failed during this session.
     fn persist_clean_shutdown_state(&mut self) {
         if self.accepted_differences_dirty || self.accepted_differences.is_empty() {
             return;
@@ -624,7 +624,7 @@ fn build_runtime<'a>(
         .date_naive()
         .to_string();
     // Only trust persisted accepted differences if the prior session recorded a clean shutdown
-    // sentinel for today's IST date (`X1-3`). Immediately strip the sentinel in DB while this
+    // sentinel for today's IST date. Immediately strip the sentinel in DB while this
     // session is live so any failed prune or crash fails closed on the next restart.
     let mut loaded_diffs = ledger
         .load_accepted_position_diffs(&cfg.account_id, cfg.mode, &today_ist)
@@ -632,7 +632,7 @@ fn build_runtime<'a>(
     let clean_prior = loaded_diffs.remove(ACCEPTED_DIFFS_CLEAN_SENTINEL) == Some(1);
     let accepted_differences = if clean_prior {
         // Require the sentinel-clear transaction to succeed before trusting loaded acceptances
-        // (`X1-3`, `C4-3`): if the sentinel cannot be cleared, fail startup closed rather than
+        // if the sentinel cannot be cleared, fail startup closed rather than
         // leaving an obsolete clean sentinel in SQLite!
         ledger
             .save_accepted_position_diffs(
@@ -654,7 +654,7 @@ fn build_runtime<'a>(
         .map_err(|e| format!("cannot load trading lock state: {e}"))?
     {
         Some(row) => {
-            // Fail closed across restarts (`X1-5`): if the persisted row is unlocked but the idle
+            // Fail closed across restarts: if the persisted row is unlocked but the idle
             // window has already elapsed since its `updated_utc` (or wall clock rolled backwards),
             // start locked even if a prior idle-lock write failed before shutdown.
             let elapsed_secs = (now.utc - row.updated_utc).num_seconds();
@@ -684,7 +684,7 @@ fn build_runtime<'a>(
         None => {
             // Establish a durable initial authorization timestamp BEFORE enabling trading so
             // even if the very first idle-lock write fails before restart, startup enforces the
-            // elapsed idle timeout fail-closed (`X1-5`).
+            // elapsed idle timeout fail-closed.
             match ledger.save_trading_lock_state(
                 &cfg.account_id,
                 cfg.mode,

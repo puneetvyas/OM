@@ -18,7 +18,7 @@ pub(super) struct Envelope {
 }
 
 /// Private internal actor events posted only by trusted `om-core` off-actor workers
-/// (never constructible over public IPC, `C2-4`, `C2-5`, `X2-6`).
+/// (never constructible over public IPC).
 pub(super) enum InternalAuditEvent {
     BackupCreated {
         path: String,

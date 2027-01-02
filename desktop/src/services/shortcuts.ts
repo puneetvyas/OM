@@ -78,7 +78,7 @@ export function findShortcutConflicts(
 }
 
 /**
- * Validates a shortcut update before commit (`WSP-5`, `C1-9`).
+ * Validates a shortcut update before commit (`WSP-5`).
  * Requires a modifier + non-modifier key (prevents modifier-only or bare-key safety bindings)
  * and blocks any conflict touching an order/safety action.
  */

@@ -216,7 +216,7 @@ impl PaperBrokerAdapter {
     /// When an auto-save file is configured and healthy, acquires the mutex only long enough to
     /// copy the file paths and generation ID (O(1), zero order/trade/fill cloning!), then reads
     /// and serializes the persisted base + journal completely off-lock so Halt/Cancel latency is
-    /// independent of history size (`X1-18`). Falls back to in-memory snapshot for memory-only
+    /// independent of history size. Falls back to in-memory snapshot for memory-only
     /// adapters.
     pub fn export_saved_json(&self, now_utc: DateTime<Utc>) -> Result<String, StorageError> {
         let is_disk_backed = {
@@ -258,7 +258,7 @@ impl PaperBrokerAdapter {
                 }
             }
             // Never fall back to a full-history clone under the broker mutex for a disk-backed
-            // engine (`X1-18`); return a retryable backup error so Halt/Cancel stay O(1).
+            // engine; return a retryable backup error so Halt/Cancel stay O(1).
             return Err(StorageError::Domain(format!(
                 "paper off-lock backup export did not settle cleanly ({}); retry backup",
                 last_err.unwrap_or_else(|| "concurrent compaction".into())

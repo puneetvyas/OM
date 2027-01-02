@@ -71,7 +71,7 @@ impl AccountRuntime<'_> {
             .lock_reason
             .clone()
             .unwrap_or_else(|| "manual lock".into());
-        // Withdraw any queued Entry orders waiting in the rate-limit queue (`X1-6`).
+        // Withdraw any queued Entry orders waiting in the rate-limit queue.
         let withdrawn =
             self.executor
                 .withdraw_queued_entries_on_lock(&mut self.ledger, &reason, now.utc);
@@ -79,9 +79,9 @@ impl AccountRuntime<'_> {
             self.known_orders.record(ord);
         }
         // Mark dirty BEFORE attempting persistence so if the write fails, `check_idle_lock`
-        // retries persisting the manual lock on subsequent ticks (`C3-1`).
+        // retries persisting the manual lock on subsequent ticks.
         self.trading_lock_dirty = true;
-        // Persist the lock durably in ONE atomic transaction with its audit event (`X1-5`, `X2-4`).
+        // Persist the lock durably in ONE atomic transaction with its audit event.
         let outcome = self.ledger.save_trading_lock_state(
             &self.cfg.account_id,
             self.cfg.mode,
@@ -122,7 +122,7 @@ impl AccountRuntime<'_> {
         }
         let now = self.now();
         // Persist unlocked row + audited note in ONE atomic transaction, then update memory
-        // immediately after commit (zero split-brain window, `X2-4`).
+        // immediately after commit (zero split-brain window).
         let outcome = self.ledger.save_trading_lock_state(
             &self.cfg.account_id,
             self.cfg.mode,
@@ -149,7 +149,7 @@ impl AccountRuntime<'_> {
     }
 
     /// Resumes trading. Position differences in the latest reconciliation are accepted atomically
-    /// in the same SQLite transaction (`C1-15`, `X1-2`), scoped to today's IST trading date.
+    /// in the same SQLite transaction, scoped to today's IST trading date.
     pub(super) fn resume(&mut self, confirm: bool, note: &str) -> CommandResult {
         let accepted = &self.last_reconciliation.position_mismatches;
         if !confirm {

@@ -659,12 +659,12 @@ fn kite_connect_estimate_margin_parses_exact_decimal_and_fails_closed() {
             status: 503,
             body: b"unavailable".to_vec(),
         }),
-        // 5) Duplicate `total` key fails closed (`X3-1`) -> None
+        // 5) Duplicate `total` key fails closed -> None
         Ok(HttpResponse {
             status: 200,
             body: br#"{"status":"success","data":[{"total":100,"total":99999}]}"#.to_vec(),
         }),
-        // 6) Duplicate `data` key fails closed (`X3-1`) -> None
+        // 6) Duplicate `data` key fails closed -> None
         Ok(HttpResponse {
             status: 200,
             body: br#"{"status":"success","data":[{"total":100}],"data":[{"total":99999}]}"#
@@ -699,7 +699,7 @@ fn kite_connect_estimate_margin_parses_exact_decimal_and_fails_closed() {
     assert_eq!(adapter.estimate_margin(&query), None);
     assert_eq!(adapter.estimate_margin(&query), None);
     assert_eq!(adapter.estimate_margin(&query), None);
-    // Duplicate `total` and duplicate `data` keys MUST fail closed (`X3-1`).
+    // Duplicate `total` and duplicate `data` keys MUST fail closed.
     assert_eq!(adapter.estimate_margin(&query), None);
     assert_eq!(adapter.estimate_margin(&query), None);
 

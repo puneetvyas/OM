@@ -141,7 +141,7 @@ const PREVIEW_QUOTES: Record<string, QuoteSnapshot> = {
 function createPreviewClient(): IpcClient {
   let halted = false;
   let locked = false;
-  // Seed exact daemon-shaped fixtures (incl. partial fill & Unknown{escalated:true}) per C1-5/X1-10.
+  // Seed exact daemon-shaped fixtures (incl. partial fill & Unknown{escalated:true}).
   let orders: OrderWireRow[] = [
     {
       internal_id: "00000000-0000-0000-0000-000000000001",
