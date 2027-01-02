@@ -1,13 +1,25 @@
 import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { emit } from "@tauri-apps/api/event";
-import { ownerWindowIsAlive, registerLiveWindow, unregisterLiveWindow, windowRegistration } from "./desktopWindows";
+import { registerLiveWindow, unregisterLiveWindow, windowRegistration } from "./desktopWindows";
 import { subscribeUntilCleanup } from "./tauriListen";
 import {
   createDefaultIpcClient,
   isTauriRuntime,
   type IpcClient,
-  type OrderLatchWire,
 } from "../services/ipcClient";
+import {
+  clearLatch,
+  forceUnknownLatch,
+  latchStorageKey,
+  loadLatchForAccount,
+  noteDispatchSettled as noteLatchSettled,
+  reconcileRejectedLatch as reconcileRejectedReservation,
+  refreshLatchFromNative,
+  tryAcquireLatch,
+  updateLatchStatus,
+  type LatchAcquireResult,
+  type UnknownLatchEntry,
+} from "../services/orderDispatch";
 import type { FeedHealth, HaltReportWire, IpcResponse, RuntimeEnvInfo, TradingMode } from "../types/ipc";
 import {
   BUILTIN_LAYOUTS,
@@ -28,57 +40,8 @@ import {
 
 const STORAGE_KEY = "om-desktop-state-v1";
 const PREFILL_KEY_PREFIX = "om-desktop-pending-prefill-v1:";
-const LATCH_KEY_PREFIX = "om-desktop-latch-v1:";
 
-export interface UnknownLatchEntry {
-  requestId: string;
-  summary: string;
-  latchedUtc: string;
-  status?: "in_flight" | "abandoned" | "unknown";
-  ownerWindowId?: string;
-  /** True only after a native read has shown this request. Until then a null read must not delete it. */
-  nativeAck?: boolean;
-  /** Set when this window has already seen a definite dispatch result, before cleanup. */
-  dispatchSettled?: "accepted" | "refused";
-}
-
-export type LatchAcquireResult =
-  | { ok: true }
-  | { ok: false; error: string; existing?: UnknownLatchEntry };
-
-function mapNativeLatch(nativeLatch: OrderLatchWire, ownerWindowId?: string): UnknownLatchEntry {
-  const status =
-    nativeLatch.status === "in_flight"
-      ? "in_flight"
-      : nativeLatch.status === "abandoned"
-        ? "abandoned"
-        : "unknown";
-  return {
-    requestId: nativeLatch.request_id,
-    summary: nativeLatch.summary,
-    latchedUtc: nativeLatch.latched_utc,
-    status,
-    ownerWindowId,
-    nativeAck: true,
-  };
-}
-
-function sameLatch(a: UnknownLatchEntry, b: UnknownLatchEntry): boolean {
-  return (
-    a.requestId === b.requestId &&
-    a.summary === b.summary &&
-    a.latchedUtc === b.latchedUtc &&
-    a.status === b.status &&
-    a.ownerWindowId === b.ownerWindowId &&
-    a.nativeAck === b.nativeAck &&
-    a.dispatchSettled === b.dispatchSettled
-  );
-}
-
-function sameStoredLatch(a: UnknownLatchEntry | null, b: UnknownLatchEntry | null): boolean {
-  if (!a || !b) return a === b;
-  return sameLatch(a, b);
-}
+export type { LatchAcquireResult, UnknownLatchEntry };
 
 export interface PersistedPrefs {
   theme: ThemeMode;
@@ -162,31 +125,6 @@ const DEFAULT_WATCHLISTS: Watchlist[] = [
 
 function sanitizeSlotId(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, "");
-}
-
-function latchStorageKey(accountId: string): string {
-  return `${LATCH_KEY_PREFIX}${accountId}`;
-}
-
-function loadLatchForAccount(accountId: string): UnknownLatchEntry | null {
-  if (!accountId) return null;
-  try {
-    const raw = localStorage.getItem(latchStorageKey(accountId));
-    if (!raw) return null;
-    return JSON.parse(raw) as UnknownLatchEntry;
-  } catch {
-    return null;
-  }
-}
-
-function saveLatchForAccount(accountId: string, entry: UnknownLatchEntry | null): void {
-  if (!accountId) return;
-  try {
-    if (entry) localStorage.setItem(latchStorageKey(accountId), JSON.stringify(entry));
-    else localStorage.removeItem(latchStorageKey(accountId));
-  } catch {
-    // Ignore storage issues.
-  }
 }
 
 function prefillStorageKey(targetLabel: string): string {
@@ -895,209 +833,61 @@ export function WorkspaceProvider({
     [client, mode, prefs.shortcuts.halt],
   );
 
-  // Atomic fail-closed reservation: refuses if storage fails OR another request already holds it (`C1-3`, `C4-1`).
   const tryAcquireUnknownLatch = useCallback(
-    (entry: UnknownLatchEntry): LatchAcquireResult => {
-      if (!env.account_id) return { ok: false, error: "Account not resolved yet" };
-      const existing = loadLatchForAccount(env.account_id);
-      if (existing && existing.requestId !== entry.requestId) {
-        setActiveUnknownLatch(existing);
-        return {
-          ok: false,
-          error: `Another unresolved order (${existing.summary}, req=${existing.requestId}) already holds the dispatch lock.`,
-          existing,
-        };
-      }
-      const ownedEntry: UnknownLatchEntry = {
-        ...entry,
-        ownerWindowId: windowInstanceId,
-        nativeAck: false,
-      };
-      try {
-        localStorage.setItem(latchStorageKey(env.account_id), JSON.stringify(ownedEntry));
-        const verify = loadLatchForAccount(env.account_id);
-        if (!verify || verify.requestId !== ownedEntry.requestId) {
-          return { ok: false, error: "Order reservation verification failed (concurrent write detected)." };
-        }
-      } catch (err) {
-        return {
-          ok: false,
-          error: `Could not persist durable order reservation (${err instanceof Error ? err.message : String(err)}); order NOT sent.`,
-        };
-      }
-      setActiveUnknownLatch(ownedEntry);
-      if (isTauriRuntime()) {
-        void emit("om://unknown-latch", { accountId: env.account_id, latched: true });
-      }
-      return { ok: true };
-    },
+    (entry: UnknownLatchEntry): LatchAcquireResult =>
+      tryAcquireLatch(env.account_id, windowInstanceId, entry, setActiveUnknownLatch),
     [env.account_id, windowInstanceId],
   );
 
   const updateUnknownLatch = useCallback(
     (requestId: string, status: "in_flight" | "unknown") => {
-      if (!env.account_id) return;
-      const existing = loadLatchForAccount(env.account_id);
-      if (!existing || existing.requestId !== requestId) return;
-      const updated: UnknownLatchEntry = { ...existing, status };
-      saveLatchForAccount(env.account_id, updated);
-      setActiveUnknownLatch(updated);
-      if (isTauriRuntime()) {
-        void emit("om://unknown-latch", { accountId: env.account_id, latched: true });
-      }
+      updateLatchStatus(env.account_id, requestId, status, setActiveUnknownLatch);
     },
     [env.account_id],
   );
 
-  // Unconditionally persists an exit-7 unknown-outcome latch even if localStorage was overwritten (`C1-3`).
   const forceLatchUnknownOrder = useCallback(
     (entry: UnknownLatchEntry) => {
-      if (!env.account_id) return;
-      const ownedEntry: UnknownLatchEntry = { ...entry, status: "unknown", ownerWindowId: windowInstanceId };
-      saveLatchForAccount(env.account_id, ownedEntry);
-      setActiveUnknownLatch(ownedEntry);
-      if (isTauriRuntime()) {
-        void emit("om://unknown-latch", { accountId: env.account_id, latched: true });
-      }
+      forceUnknownLatch(env.account_id, windowInstanceId, entry, setActiveUnknownLatch);
     },
     [env.account_id, windowInstanceId],
   );
 
-  // Replaces a rejected optimistic local latch with the authoritative native holder (`X6-1`),
-  // never erasing an unrelated request's latch.
   const reconcileRejectedLatch = useCallback(
-    async (rejectedRequestId: string) => {
-      const accountId = env.account_id;
-      if (!accountId) return;
-      if (client.getOrderLatch) {
-        try {
-          const nativeLatch = await client.getOrderLatch(accountId);
-          if (nativeLatch) {
-            const local = loadLatchForAccount(accountId);
-            const ownerWindowId =
-              local?.requestId === nativeLatch.request_id ? local.ownerWindowId : undefined;
-            const mapped = mapNativeLatch(nativeLatch, ownerWindowId);
-            saveLatchForAccount(accountId, mapped);
-            setActiveUnknownLatch(mapped);
-            return;
-          }
-        } catch {
-          // Fall through to local cleanup of ONLY the rejected optimistic entry.
-        }
-      }
-      const local = loadLatchForAccount(accountId);
-      if (local && local.requestId === rejectedRequestId) {
-        saveLatchForAccount(accountId, null);
-        setActiveUnknownLatch(null);
-      } else {
-        setActiveUnknownLatch(local);
-      }
-    },
+    (rejectedRequestId: string) =>
+      reconcileRejectedReservation(
+        env.account_id,
+        rejectedRequestId,
+        client.getOrderLatch?.bind(client),
+        setActiveUnknownLatch,
+      ),
     [env.account_id, client],
   );
 
-  // Clears the matching local latch when native confirms `cleared` or `not_found`.
-  // `not_found` is success: a definite finish already removed the reservation (`C1-3`).
-  // Refuses `owned_by_other`, a live dispatch, and read/write errors (`C6-1`, `X7-1`).
   const clearUnknownLatch = useCallback(
-    async (expectedRequestId?: string): Promise<{ ok: boolean; error?: string }> => {
-      const accountId = env.account_id;
-      if (!accountId) return { ok: false, error: "Account not resolved yet" };
-      if (expectedRequestId && client.clearOrderLatch) {
-        try {
-          const cleared = await client.clearOrderLatch(accountId, expectedRequestId);
-          if (cleared.outcome === "owned_by_other") {
-            return {
-              ok: false,
-              error: "Native latch belongs to a different request or could not be cleared.",
-            };
-          }
-        } catch (err) {
-          return {
-            ok: false,
-            error: `Failed to clear native order latch: ${err instanceof Error ? err.message : String(err)}`,
-          };
-        }
-      }
-      const existing = loadLatchForAccount(accountId);
-      if (existing && expectedRequestId && existing.requestId !== expectedRequestId) {
-        return { ok: false, error: "Stored latch belongs to a different request" };
-      }
-      saveLatchForAccount(accountId, null);
-      setActiveUnknownLatch(null);
-      if (isTauriRuntime()) {
-        void emit("om://unknown-latch", { accountId, latched: false });
-      }
-      return { ok: true };
-    },
+    (expectedRequestId?: string) =>
+      clearLatch(
+        env.account_id,
+        expectedRequestId,
+        client.clearOrderLatch?.bind(client),
+        setActiveUnknownLatch,
+      ),
     [env.account_id, client],
   );
 
-  // Records the daemon's definite result before cleanup. A later empty native read can then
-  // release this latch even while this window is still open (`X11-1`).
   const awaitWindowRegistration = useCallback(
     () => windowRegistration(windowInstanceId),
     [windowInstanceId],
   );
 
   const noteDispatchSettled = useCallback((requestId: string, outcome: "accepted" | "refused") => {
-    const accountId = accountIdRef.current;
-    if (!accountId) return;
-    const existing = loadLatchForAccount(accountId);
-    if (!existing || existing.requestId !== requestId) return;
-    const updated: UnknownLatchEntry = { ...existing, dispatchSettled: outcome };
-    saveLatchForAccount(accountId, updated);
-    setActiveUnknownLatch(updated);
+    noteLatchSettled(accountIdRef.current, requestId, outcome, setActiveUnknownLatch);
   }, []);
 
-  // Native record wins when present. A read error keeps the local latch. A null store releases
-  // `in_flight` only when this window already saw that native record, the dispatch result was
-  // recorded, or the owner window is gone. `unknown` and `abandoned` stay until the operator clears them.
-  const refreshNativeOrderLatch = useCallback(async () => {
-    const accountId = accountIdRef.current;
-    if (!accountId || !client.getOrderLatch) return;
-    // A read that started against an older latch must not clobber a reservation written while it was in flight.
-    const observed = loadLatchForAccount(accountId);
-    let nativeLatch: OrderLatchWire | null;
-    try {
-      nativeLatch = await client.getOrderLatch(accountId);
-    } catch {
-      return;
-    }
-    if (accountIdRef.current !== accountId) return;
-    const current = loadLatchForAccount(accountId);
-    if (!sameStoredLatch(observed, current)) return;
-    const releaseLocal = () => {
-      saveLatchForAccount(accountId, null);
-      setActiveUnknownLatch(null);
-      if (isTauriRuntime()) {
-        void emit("om://unknown-latch", { accountId, latched: false });
-      }
-    };
-    if (nativeLatch) {
-      const ownerWindowId =
-        current?.requestId === nativeLatch.request_id ? current.ownerWindowId : undefined;
-      const mapped = mapNativeLatch(nativeLatch, ownerWindowId);
-      if (!current || !sameLatch(current, mapped)) {
-        saveLatchForAccount(accountId, mapped);
-        if (isTauriRuntime()) {
-          void emit("om://unknown-latch", { accountId, latched: true });
-        }
-      }
-      setActiveUnknownLatch(mapped);
-      return;
-    }
-    if (!current) return;
-    if (current.dispatchSettled || (current.status === "in_flight" && current.nativeAck)) {
-      releaseLocal();
-      return;
-    }
-    if (current.status !== "in_flight") return;
-    if (await ownerWindowIsAlive(current.ownerWindowId)) return;
-    if (accountIdRef.current !== accountId) return;
-    if (!sameStoredLatch(current, loadLatchForAccount(accountId))) return;
-    releaseLocal();
-  }, [client]);
+  const refreshNativeOrderLatch = useCallback(
+    () => refreshLatchFromNative(() => accountIdRef.current, client.getOrderLatch?.bind(client), setActiveUnknownLatch),
+    [client],
+  );
 
   useEffect(() => {
     if (!env.account_id) return;

@@ -74,17 +74,17 @@ function client(): IpcClient {
     async getEnv() {
       return { account_id: "TEST-ACC", is_demo: false, socket_path: "/tmp/om-test.sock", config_error: null };
     },
-    async call(cmd) {
+    async call<T>(cmd: Parameters<IpcClient["call"]>[0]) {
       if (cmd.op === "ping") {
-        return { schema_version: IPC_SCHEMA_VERSION, id: "p", ok: true, exit_code: EXIT_CODES.OK, data: { feed_health: "Healthy" } };
+        return { schema_version: IPC_SCHEMA_VERSION, id: "p", ok: true, exit_code: EXIT_CODES.OK, data: { feed_health: "Healthy" } as T };
       }
       if (cmd.op === "risk_status") {
-        return { schema_version: IPC_SCHEMA_VERSION, id: "r", ok: true, exit_code: EXIT_CODES.OK, data: { is_halted: false, is_locked: false } };
+        return { schema_version: IPC_SCHEMA_VERSION, id: "r", ok: true, exit_code: EXIT_CODES.OK, data: { is_halted: false, is_locked: false } as T };
       }
       if (cmd.op === "session_status") {
-        return { schema_version: IPC_SCHEMA_VERSION, id: "s", ok: true, exit_code: EXIT_CODES.OK, data: { session: { state: "SignedIn" } } };
+        return { schema_version: IPC_SCHEMA_VERSION, id: "s", ok: true, exit_code: EXIT_CODES.OK, data: { session: { state: "SignedIn" } } as T };
       }
-      return { schema_version: IPC_SCHEMA_VERSION, id: "ok", ok: true, exit_code: EXIT_CODES.OK, data: {} };
+      return { schema_version: IPC_SCHEMA_VERSION, id: "ok", ok: true, exit_code: EXIT_CODES.OK, data: {} as T };
     },
     async openPanelWindow() {
       return null;

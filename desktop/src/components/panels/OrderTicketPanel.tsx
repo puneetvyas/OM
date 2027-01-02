@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { isPositiveDecimalString, validProductsForExchange } from "../../services/format";
+import { confirmPreviewedOrder } from "../../services/orderDispatch";
 import { useWorkspace } from "../../state/workspaceStore";
 import {
-  EXIT_CODES,
   type Exchange,
   type MarketProtection,
   type OrderType,
@@ -280,124 +280,37 @@ export function OrderTicketPanel({ linkGroup }: { linkGroup: LinkGroup }) {
     };
     // Lock the ticket before registration resolves. A later edit must not ride the click's preview.
     setConfirmInFlight(true);
-    try {
-      await ws.awaitWindowRegistration();
-    } catch (err) {
-      if (!ticketMountedRef.current) return;
-      setConfirmInFlight(false);
-      setErrorMsg({
-        text: `Could not register this window (${err instanceof Error ? err.message : String(err)}); order NOT sent.`,
-        isUnknown: true,
-      });
-      return;
-    }
-    // The click's ticket may have unmounted, or the linked symbol may have changed without a draft edit.
-    if (!ticketMountedRef.current) return;
-    const params = previewedParamsRef.current;
-    if (!params || previewedKeyRef.current == null || previewedKeyRef.current !== draftKeyRef.current) {
-      setConfirmInFlight(false);
-      setErrorMsg({
-        text: "Preview changed while registering this window; order NOT sent.",
-        isUnknown: false,
-      });
-      return;
-    }
-    const linkedNow = linkedScopeRef.current;
-    if (linkedNow.exchange !== linkedAtClick.exchange || linkedNow.tradingsymbol !== linkedAtClick.tradingsymbol) {
-      setConfirmInFlight(false);
-      setErrorMsg({
-        text: "Linked symbol changed while registering this window; order NOT sent.",
-        isUnknown: false,
-      });
-      return;
-    }
-    const reqId = params.request_id || requestId;
-    const summary = `${params.side} ${params.quantity} ${params.exchange}:${params.tradingsymbol}`;
-    // Atomically acquire durable per-account reservation BEFORE dispatch; refuse send if acquisition fails (`C1-3`, `C4-1`).
-    const acquired = ws.tryAcquireUnknownLatch({
-      requestId: reqId,
-      summary,
-      latchedUtc: new Date().toISOString(),
-      status: "in_flight",
+    const result = await confirmPreviewedOrder({
+      isMounted: () => ticketMountedRef.current,
+      linkedAtClick,
+      linkedNow: () => linkedScopeRef.current,
+      draftKey: () => draftKeyRef.current,
+      previewedKey: () => previewedKeyRef.current,
+      previewedParams: () => previewedParamsRef.current,
+      fallbackRequestId: requestId,
+      mode: ws.mode,
+      awaitWindowRegistration: () => ws.awaitWindowRegistration(),
+      tryAcquire: (entry) => ws.tryAcquireUnknownLatch(entry),
+      place: (params) => ws.client.call({ op: "order_place", ...params, confirm: true }),
+      forceUnknown: (entry) => ws.forceLatchUnknownOrder(entry),
+      reconcileRejected: (id) => ws.reconcileRejectedLatch(id),
+      noteSettled: (id, outcome) => ws.noteDispatchSettled(id, outcome),
+      clear: (id) => ws.clearUnknownLatch(id),
+      refreshNative: () => ws.refreshNativeOrderLatch(),
+      refreshHeader: () => {
+        void ws.refreshHeaderStatus();
+      },
     });
-    if (!acquired.ok) {
-      setConfirmInFlight(false);
-      setErrorMsg({ text: acquired.error, isUnknown: true });
-      return;
-    }
-    try {
-      const resp = await ws.client.call<Record<string, unknown>>({
-        op: "order_place",
-        ...params,
-        confirm: true,
-      });
-      if (!resp.ok) {
-        const isUnknown = resp.exit_code === EXIT_CODES.UNKNOWN_ORDER;
-        if (isUnknown) {
-          // ALWAYS latch exit-7 outcomes even if another window overwrote or cleared localStorage (`C1-3`).
-          ws.forceLatchUnknownOrder({
-            requestId: reqId,
-            summary,
-            latchedUtc: new Date().toISOString(),
-            status: "unknown",
-          });
-        } else if (
-          resp.error?.code === "ORDER_DISPATCH_IN_FLIGHT" ||
-          resp.error?.code === "ORDER_LATCH_STORE_ERROR"
-        ) {
-          // Replace rejected optimistic latch with authoritative native holder without touching unrelated locks (`X6-1`, `C6-1`).
-          await ws.reconcileRejectedLatch(reqId);
-        } else {
-          ws.noteDispatchSettled(reqId, "refused");
-          const cleared = await ws.clearUnknownLatch(reqId);
-          if (cleared.ok && resp.exit_code !== EXIT_CODES.INFRA_ERROR) {
-            // Definite refusal (2/3/4/5): rotate request_id so retries start a fresh intent (`C2-1`).
-            setRequestId(crypto.randomUUID());
-          }
-          const outcome = `[exit ${resp.exit_code}] ${resp.error?.message || "Order refused"}`;
-          setPreviewedKey(null);
-          setPreviewedParams(null);
-          setPreviewResult(null);
-          setErrorMsg({
-            text: cleared.ok ? outcome : `${outcome} — ${cleared.error || "Failed to clear native order latch"}`,
-            isUnknown: !cleared.ok,
-          });
-          if (!cleared.ok) await ws.refreshNativeOrderLatch();
-          return;
-        }
-        setPreviewedKey(null);
-        setPreviewedParams(null);
-        setPreviewResult(null);
-        setErrorMsg({
-          text: isUnknown
-            ? `UNKNOWN ORDER STATE (exit 7, request_id=${reqId}): ${resp.error?.message || "Reply lost"} — DO NOT resend. Check Orders / Reconcile.`
-            : `[exit ${resp.exit_code}] ${resp.error?.message || "Order refused"}`,
-          isUnknown,
-        });
-        return;
-      }
-      ws.noteDispatchSettled(reqId, "accepted");
-      const cleared = await ws.clearUnknownLatch(reqId);
-      // The daemon already accepted the order. Report that and drop the used preview even if
-      // cleanup fails; a remaining reservation keeps the ticket blocked until a native read agrees.
+    if (result.state === "unmounted") return;
+    if (result.clearPreview) {
       setPreviewedKey(null);
       setPreviewedParams(null);
       setPreviewResult(null);
-      setSuccessMsg(
-        `Order submitted (${ws.mode}): ${summary} (req=${reqId})`,
-      );
-      setRequestId(crypto.randomUUID());
-      if (!cleared.ok) {
-        setErrorMsg({
-          text: cleared.error || "Failed to clear native order latch",
-          isUnknown: true,
-        });
-        await ws.refreshNativeOrderLatch();
-      }
-      void ws.refreshHeaderStatus();
-    } finally {
-      setConfirmInFlight(false);
     }
+    if (result.success) setSuccessMsg(result.success);
+    if (result.error) setErrorMsg(result.error);
+    if (result.rotateRequestId) setRequestId(crypto.randomUUID());
+    setConfirmInFlight(false);
   };
 
   const startNewOrderAfterLatch = async () => {
